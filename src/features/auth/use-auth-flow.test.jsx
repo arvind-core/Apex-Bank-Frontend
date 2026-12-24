@@ -80,14 +80,20 @@ it.each([
   ["missing deadline", { consumptionExpiresAt: undefined }],
   ["missing server time", { serverTime: undefined }],
 ])("requires an employee restart for %s", async (_case, overrides) => {
-  const { result, session } = workflow("employee", verified(overrides));
-  await act(() => result.current.initiate(passwords));
-  expect(result.current.view).toMatchObject({
-    step: "uncertain",
-    error: expect.stringContaining("Start again"),
-  });
-  expect(result.current.privateValues.current).toEqual({});
-  expect(session.completePasswordChange).not.toHaveBeenCalled();
+  const clock = vi.spyOn(performance, "now").mockReturnValue(500.0002);
+  try {
+    const { result, session } = workflow("employee", verified(overrides));
+    await act(() => result.current.initiate(passwords));
+    expect(result.current.view).toMatchObject({
+      step: "uncertain",
+      error: expect.stringContaining("Start again"),
+    });
+    expect(result.current.view.proof).toBeUndefined();
+    expect(result.current.privateValues.current).toEqual({});
+    expect(session.completePasswordChange).not.toHaveBeenCalled();
+  } finally {
+    clock.mockRestore();
+  }
 });
 
 it("rejects a different verified challenge returned during employee resend", async () => {

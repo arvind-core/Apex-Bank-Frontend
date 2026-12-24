@@ -116,3 +116,17 @@ describe("form and OTP validation", () => {
     expect(describeError(error(503))).toContain("temporarily unavailable");
   });
 });
+
+it("preserves the exact server deadline boundary with a fractional monotonic clock", () => {
+  const received = 500.0002;
+  const serverTime = "2026-12-15T09:00:00Z";
+  const response = ok({
+    status: "VERIFIED",
+    challengeId: id,
+    serverTime,
+    consumptionExpiresAt: serverTime,
+  });
+  expect(
+    readChallenge(response, 200, "VERIFIED", { proof: true, received }).expires,
+  ).toBe(received);
+});

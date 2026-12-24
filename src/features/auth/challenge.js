@@ -39,7 +39,7 @@ export function readChallenge(
   )
     return null;
   const deadline =
-    server === null || expiry === null ? null : received + expiry - server;
+    server === null || expiry === null ? null : received + (expiry - server);
   // Resending a code preserves its initial verification deadline.
   const expires =
     !proof && previous?.expires != null
@@ -59,7 +59,7 @@ export function readChallenge(
     length: length ?? (outcome === "REUSED" ? previous?.length : undefined),
     expires,
     resend:
-      server === null || resend === null ? null : received + resend - server,
+      server === null || resend === null ? null : received + (resend - server),
     outcome,
   };
 }
