@@ -1,0 +1,41 @@
+# Apex Bank Frontend
+
+A single React SPA for a simulated Indian bank. The public site introduces accounts, cards and loans, with a masked example of account overview. Customer and employee sign-in pages explain current availability. Protected Customer, Manager and Admin shells require a verified session. Account opening, credential entry, banking operations and authenticated business data are outside this foundation.
+
+## Local setup
+
+Use Node.js **24.20.0**, pinned in `.nvmrc`, and npm **11.19.0**, the version used for verification. The package supports Node.js 24.x.
+
+```sh
+nvm use
+npm ci
+npm run dev
+```
+
+Open `http://127.0.0.1:8080`. The public experience works without Java or a backend. Development proxies only the `/api/v1` path segment and `/actuator/health/liveness` to `http://[::1]:8080`. Both listeners use port 8080 on different loopback addresses. If the port is occupied, check which address owns the listener and use the documented addresses. Keep browser requests same-origin and leave the backend's cookie attributes intact.
+
+`npm run preview` serves a prior build on `http://127.0.0.1:4173` without a proxy. Stop any existing preview before running Playwright. Preview serves the SPA on direct links and the transport treats HTML on API routes as an invalid response.
+
+## Architecture
+
+- `src/app` composes route metadata, providers, one Redux store per SPA and the session coordinator. `src/features` exposes public entry points through each feature's `index.js`. ESLint checks those boundaries.
+- `src/shared` owns the Axios transport and RTK Query API, Lato typography, semantic Tailwind tokens, source-owned shadcn-style Radix primitives, layout and INR/date formatting. Supply decimal strings for amounts with paise or values outside the safe integer range.
+- Protected routes verify candidates through `/auth/me` before publishing an access token. A future sign-in feature can call `session.acceptSignIn(audience, exchange)` with a callback that performs the cookie-setting exchange inside the session lock. Read the post-verification destination through `session.returnTarget.consume(verifiedRole)`. Temporary credentials stay in the callback and coordinator. For normal feature data, inject endpoints into `bankApi` and opt individual protected reads into replay with `replay: "safe-read"`. Use targeted tag invalidation after confirmed mutations and endpoint-specific infinite queries with a Load More action for future pageable lists.
+- Cookie-changing operations use a same-origin Web Lock. Storage and BroadcastChannel carry invalidation markers only. If the browser cannot coordinate safely, protected routes explain how to recover. A failed or uncertain rotation clears private data. Documented 429 and 503 responses allow deliberate retry when the server's retry window permits. An ambiguous response requires a new sign-in. When server logout is unconfirmed, a notice remains visible and a deliberate retry is available while the logout intent is still current.
+- Manager URLs identify the selected branch. An assignment source must authorize it before any branch content loads. This foundation deliberately ships without a production assignment source. Its test seam uses synthetic assignments and aborts obsolete reads.
+- The backend reference is the [pinned Apex Bank backend tree](https://github.com/arvind-core/Apex-Bank-Backend/tree/6b9aad105e8c0955274c8422178f6fc39c6cb555). The public startup liveness probe is one-shot and silent on failure. Vite-exposed values are public. This app needs no local environment file.
+
+## Verification
+
+| Command                | Checks                                                              |
+| ---------------------- | ------------------------------------------------------------------- |
+| `npm run lint`         | ESLint with zero warnings                                           |
+| `npm run format:check` | Prettier                                                            |
+| `npm test`             | Vitest unit, component and isolated loopback proxy tests            |
+| `npm run build`        | Vite production bundle                                              |
+| `npm run test:e2e`     | Fresh production build and Chromium desktop/mobile Playwright suite |
+| `npm run verify`       | Lint, formatting, unit tests, build and browser tests in order      |
+
+Install the locked Chromium before the first browser run with `npx playwright install chromium`. The browser suite intercepts backend traffic and asserts the session and liveness wire shapes. The proxy test starts its own IPv6 stub on an ephemeral port. Neither suite needs a live backend. Intercepted responses do not establish real Secure-cookie behavior. Live backend integration, screen-reader review and non-Chromium engines remain unverified.
+
+Frontend CI uses these checks on every branch push and on pull requests targeting `main`. The workflow uses a hosted Ubuntu runner, the locked npm dependencies and Chromium. Build output, traces, screenshots and browser reports are ignored by Git.
