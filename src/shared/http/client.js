@@ -1,0 +1,109 @@
+import axios, { AxiosHeaders } from "axios";
+import { apiError, retryTime } from "./errors";
+
+const prefix = "/api/v1/";
+const identityPath = "/auth/me";
+const cookiePath = /^\/auth\/(?:employee\/)?(?:logout|refresh)$/;
+const jsonMediaType = /^application\/(?:json|[\w.+-]+\+json)(?:\s*;|$)/i;
+
+function validatePath(path) {
+  if (
+    typeof path !== "string" ||
+    !/^\/[\w/-]+$/.test(path) ||
+    path.includes("//") ||
+    path.endsWith("/")
+  ) {
+    throw new TypeError("Expected a relative API path");
+  }
+}
+
+function readJson(response) {
+  if (
+    typeof response.data !== "string" ||
+    !jsonMediaType.test(response.headers["content-type"] ?? "")
+  ) {
+    return undefined;
+  }
+  try {
+    return JSON.parse(response.data, (_, value, context) => {
+      if (typeof value !== "number") return value;
+      const source = context?.source;
+      if (typeof source !== "string") {
+        throw new TypeError("JSON numeric token source is unavailable");
+      }
+      return /^-?\d+$/.test(source) && Number.isSafeInteger(value)
+        ? value
+        : source;
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+export function createTransport(
+  instance = axios.create({
+    adapter: "fetch",
+    fetchOptions: { redirect: "error" },
+    timeout: 12_000,
+  }),
+) {
+  return async function request(
+    { path, method = "GET", params, body, headers, signal },
+    credential,
+  ) {
+    validatePath(path);
+    const session = cookiePath.test(path);
+    const requestHeaders = new AxiosHeaders(session ? {} : headers);
+    requestHeaders.delete(["Authorization", "X-ApexBank-Session", "Cookie"]);
+    requestHeaders.set("Authorization", false);
+    requestHeaders.set("X-ApexBank-Session", false);
+    if (session) {
+      if (method !== "POST" || body !== undefined || params !== undefined) {
+        throw new TypeError("Expected an empty session POST");
+      }
+      requestHeaders.set("X-ApexBank-Session", "1", true);
+      requestHeaders.set("Content-Type", false);
+    } else if (credential) {
+      requestHeaders.set("Authorization", `Bearer ${credential}`, true);
+    }
+    try {
+      const response = await instance.request({
+        url: prefix + path.slice(1),
+        method,
+        params,
+        responseType: "text",
+        validateStatus: () => true,
+        transformResponse: [(data) => data],
+        data: body,
+        headers: requestHeaders,
+        signal,
+        withCredentials:
+          session ||
+          (path.startsWith("/auth/") && path !== identityPath && !credential),
+      });
+      const { status } = response;
+      const json = status === 204 ? null : readJson(response);
+      if (status >= 200 && status < 300) {
+        return json === undefined
+          ? { error: apiError("INVALID_RESPONSE") }
+          : { data: json, status, pending: status === 202 };
+      }
+      return {
+        error: apiError(status, json, response.headers),
+        invalidBearer:
+          status === 401 &&
+          json?.code === "AUTHENTICATION_REQUIRED" &&
+          /^Bearer\s+error="invalid_token"$/i.test(
+            response.headers["www-authenticate"] ?? "",
+          ),
+        retryAt: retryTime(response.headers["retry-after"]),
+      };
+    } catch (error) {
+      return {
+        error: apiError(
+          axios.isCancel(error) || signal?.aborted ? "CANCELLED" : "NETWORK",
+        ),
+      };
+    }
+  };
+}

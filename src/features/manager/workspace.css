@@ -1,0 +1,12 @@
+.manager-regions {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.branch-selector {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 0.875rem;
+}

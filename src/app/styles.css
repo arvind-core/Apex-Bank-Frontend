@@ -1,0 +1,91 @@
+@import "tailwindcss";
+@import "../shared/ui/tokens.css";
+@import "../shared/ui/primitives.css";
+
+html {
+  scroll-padding-block-start: 16px;
+}
+body {
+  margin: 0;
+  min-width: 0;
+  font-size: 16px;
+  line-height: 1.55;
+  color: var(--foreground);
+  background: var(--background);
+}
+button,
+a,
+select {
+  -webkit-tap-highlight-color: transparent;
+}
+button {
+  cursor: pointer;
+}
+button:disabled {
+  cursor: default;
+}
+:focus-visible,
+main:focus-visible,
+.product:focus {
+  outline: 2px solid var(--focus);
+  outline-offset: 4px;
+}
+a {
+  text-underline-offset: 4px;
+}
+h1,
+h2,
+h3 {
+  line-height: 1.16;
+  font-weight: 900;
+}
+h1 {
+  font-size: 2rem;
+}
+h2 {
+  font-size: 1.625rem;
+}
+h3 {
+  font-size: 1.125rem;
+}
+.muted {
+  @apply text-muted-foreground;
+}
+.feedback-error {
+  color: var(--danger);
+}
+.page-width {
+  width: min(100% - 64px, 1152px);
+  margin-inline: auto;
+}
+.skip-link {
+  position: fixed;
+  z-index: 20;
+  top: 8px;
+  left: 8px;
+  padding: 12px 16px;
+  color: var(--foreground);
+  background: var(--surface);
+  border: 1px solid var(--input-border);
+  border-radius: 8px;
+  transform: translateY(-150%);
+}
+.skip-link:focus {
+  transform: translateY(0);
+}
+
+@media (max-width: 640px) {
+  .page-width {
+    width: calc(100% - 40px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0s !important;
+    animation-duration: 0s !important;
+  }
+}

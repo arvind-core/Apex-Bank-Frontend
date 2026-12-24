@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en-IN" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="Explore Apex Bank, a simulated Indian banking experience."
+    />
+    <title>Apex Bank</title>
+    <script>
+      try {
+        const preference = localStorage.getItem("apex-theme");
+        if (
+          preference === "light" ||
+          (preference === "system" &&
+            matchMedia("(prefers-color-scheme: light)").matches)
+        ) {
+          document.documentElement.dataset.theme = "light";
+        }
+      } catch {}
+    </script>
+    <link rel="icon" href="/peak.svg" type="image/svg+xml" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/app/main.jsx"></script>
+  </body>
+</html>
