@@ -152,14 +152,34 @@ test("public navigation, keyboard focus, reload, and liveness failure isolation"
     await nav.click();
     await page.keyboard.press("Escape");
     await expect(nav).toBeFocused();
+
     await page.keyboard.press("Enter");
-    await page.getByRole("menuitem", { name: "Cards" }).click();
+    await expect(
+      page.getByRole("menuitem", { name: "Accounts" }),
+    ).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(page.getByRole("menuitem", { name: "Cards" })).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(page.getByRole("menuitem", { name: "Loans" })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(
+      page.getByRole("menu", { name: "Main navigation" }),
+    ).toBeHidden();
+    await expect(page).toHaveURL("/#loans");
+    await expect(page.locator("#loans")).toBeFocused();
+
+    await nav.tap();
+    await page.getByRole("menuitem", { name: "Cards" }).tap();
+    await expect(
+      page.getByRole("menu", { name: "Main navigation" }),
+    ).toBeHidden();
   } else {
     await page
       .getByRole("navigation", { name: "Main navigation" })
       .getByRole("link", { name: "Cards" })
       .click();
   }
+  await expect(page).toHaveURL("/#cards");
   await expect(page.locator("#cards")).toBeFocused();
   await page.reload();
   await expect(page.locator("#cards")).toBeFocused();

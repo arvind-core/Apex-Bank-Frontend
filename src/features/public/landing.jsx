@@ -1,4 +1,5 @@
 import "./landing.css";
+import { useRef } from "react";
 import { Link } from "react-router";
 import {
   ArrowDown,
@@ -68,6 +69,16 @@ function AccountPreview() {
 }
 
 export function Landing({ theme }) {
+  const selectedSection = useRef(null);
+
+  function focusSelectedSection(event) {
+    const target = document.getElementById(selectedSection.current ?? "");
+    selectedSection.current = null;
+    if (!target) return;
+    event.preventDefault();
+    target.focus();
+  }
+
   return (
     <>
       <header className="public-header">
@@ -97,10 +108,17 @@ export function Landing({ theme }) {
                   </Button>
                 }
                 label="Main navigation"
+                onCloseAutoFocus={focusSelectedSection}
               >
                 {sections.map(({ id, label }) => (
-                  <MenuItem key={id} asChild>
-                    <SectionLink id={id}>{label}</SectionLink>
+                  <MenuItem
+                    key={id}
+                    asChild
+                    onSelect={() => {
+                      selectedSection.current = id;
+                    }}
+                  >
+                    <a href={`#${id}`}>{label}</a>
                   </MenuItem>
                 ))}
                 <MenuItem asChild>

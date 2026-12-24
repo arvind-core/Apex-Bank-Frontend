@@ -6,6 +6,7 @@ export function Menu({
   children,
   value,
   onValueChange,
+  onCloseAutoFocus,
   options,
 }) {
   return (
@@ -17,6 +18,7 @@ export function Menu({
           sideOffset={8}
           className="menu"
           aria-label={label}
+          onCloseAutoFocus={onCloseAutoFocus}
         >
           {options ? (
             <DropdownMenu.RadioGroup
