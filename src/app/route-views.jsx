@@ -27,7 +27,9 @@ export function Root({ session }) {
         pathname === "/"
           ? document.getElementById(location.hash.slice(1))
           : document.getElementById("main");
-      target?.focus({ preventScroll: true });
+      if (target && !target.contains(document.activeElement)) {
+        target.focus({ preventScroll: true });
+      }
     });
     return () => cancelAnimationFrame(frame);
   }, [pathname, status]);
@@ -51,10 +53,10 @@ export function Root({ session }) {
   );
 }
 
-export function RoleLoading() {
+export function RoleLoading({ label = "Opening your workspace…" }) {
   return (
     <main className="page-width route-state" id="main" tabIndex={-1}>
-      <Skeleton label="Opening your workspace…" />
+      <Skeleton label={label} />
     </main>
   );
 }

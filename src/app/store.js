@@ -36,5 +36,6 @@ export function createBankStore({
     resetCache: () => store.dispatch(bankApi.util.resetApiState()),
   });
   dependencies.session = session;
+  session.publicRequest = (args) => request(args);
   return { store, session };
 }

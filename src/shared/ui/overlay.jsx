@@ -13,14 +13,16 @@ export function Overlay({
   open,
   onOpenChange,
   busy = false,
+  onCloseAutoFocus,
 }) {
   return (
     <Primitive.Root open={open} onOpenChange={onOpenChange}>
-      <Primitive.Trigger asChild>{trigger}</Primitive.Trigger>
+      {trigger && <Primitive.Trigger asChild>{trigger}</Primitive.Trigger>}
       <Primitive.Portal>
         <Primitive.Overlay className="scrim" />
         <Primitive.Content
           className={cn("dialog", drawer && "drawer")}
+          onCloseAutoFocus={onCloseAutoFocus}
           onEscapeKeyDown={(event) => {
             if (busy) event.preventDefault();
           }}
@@ -55,8 +57,13 @@ export function ConfirmDialog({
   description,
   confirmLabel,
   onConfirm,
+  open: controlledOpen,
+  onOpenChange,
+  onCloseAutoFocus,
 }) {
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = controlledOpen ?? internalOpen;
+  const setOpen = onOpenChange ?? setInternalOpen;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const submitting = useRef(false);
@@ -84,6 +91,7 @@ export function ConfirmDialog({
       description={description}
       open={open}
       busy={busy}
+      onCloseAutoFocus={onCloseAutoFocus}
       onOpenChange={(next) => {
         if (!submitting.current) {
           setOpen(next);

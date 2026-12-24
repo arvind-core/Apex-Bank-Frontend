@@ -6,12 +6,35 @@ export const dashboards = {
   ADMIN: "/admin/dashboard",
 };
 
+export const securityPath = (role) => `/${role.toLowerCase()}/security`;
+
+export const authRoutes = [
+  ["login", "customer", "login", "Customer sign in"],
+  ["register", "customer", "register", "Register"],
+  ["forgot-user-id", "customer", "id", "Find your User ID"],
+  ["forgot-password", "customer", "reset", "Reset your password"],
+  ["employee/login", "employee", "login", "Employee sign in"],
+  ["employee/forgot-user-id", "employee", "id", "Find your employee User ID"],
+  [
+    "employee/forgot-password",
+    "employee",
+    "reset",
+    "Reset your employee password",
+  ],
+  [
+    "employee/accept-invitation",
+    "employee",
+    "invitation",
+    "Accept employee invitation",
+  ],
+];
+
 export const entryPath = (audience) =>
   audience === "employee" ? "/employee/login" : "/login";
 
 export function safeReturnPath(path, role) {
   if (typeof path !== "string" || !Object.hasOwn(dashboards, role)) return null;
-  if (path === dashboards[role]) return path;
+  if (path === dashboards[role] || path === securityPath(role)) return path;
   if (role !== "MANAGER" || /[?#\\]/.test(path)) return null;
   for (const page of ["dashboard", "work-queue"]) {
     const match = matchPath(`/manager/branches/:branchId/${page}`, path);

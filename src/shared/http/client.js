@@ -1,7 +1,7 @@
 import axios, { AxiosHeaders } from "axios";
 import { apiError, retryTime } from "./errors";
 
-const prefix = "/api/v1/";
+import { apiPrefix, photoPath } from "./paths";
 const identityPath = "/auth/me";
 const cookiePath = /^\/auth\/(?:employee\/)?(?:logout|refresh)$/;
 const jsonMediaType = /^application\/(?:json|[\w.+-]+\+json)(?:\s*;|$)/i;
@@ -48,10 +48,21 @@ export function createTransport(
   }),
 ) {
   return async function request(
-    { path, method = "GET", params, body, headers, signal },
+    { path, method = "GET", params, body, headers, signal, responseMedia },
     credential,
   ) {
     validatePath(path);
+    const jpeg = responseMedia === "jpeg";
+    if (
+      jpeg &&
+      (!photoPath.test(path) ||
+        method !== "GET" ||
+        !credential ||
+        body !== undefined ||
+        params !== undefined)
+    ) {
+      throw new TypeError("Expected an authorized profile photo read");
+    }
     const session = cookiePath.test(path);
     const requestHeaders = new AxiosHeaders(session ? {} : headers);
     requestHeaders.delete(["Authorization", "X-ApexBank-Session", "Cookie"]);
@@ -66,12 +77,14 @@ export function createTransport(
     } else if (credential) {
       requestHeaders.set("Authorization", `Bearer ${credential}`, true);
     }
+    if (jpeg) requestHeaders.set("Accept", "image/jpeg");
     try {
       const response = await instance.request({
-        url: prefix + path.slice(1),
+        url: apiPrefix + path,
         method,
         params,
-        responseType: "text",
+        responseType: jpeg ? "blob" : "text",
+        ...(jpeg && { fetchOptions: { redirect: "error", cache: "no-store" } }),
         validateStatus: () => true,
         transformResponse: [(data) => data],
         data: body,
@@ -82,7 +95,18 @@ export function createTransport(
           (path.startsWith("/auth/") && path !== identityPath && !credential),
       });
       const { status } = response;
-      const json = status === 204 ? null : readJson(response);
+      if (jpeg && status >= 200 && status < 300) {
+        const type = response.headers["content-type"] ?? "";
+        return status === 200 &&
+          /^image\/jpeg(?:\s*;|$)/i.test(type) &&
+          response.data instanceof Blob &&
+          response.data.size > 0
+          ? { data: response.data, status }
+          : { error: apiError("INVALID_RESPONSE") };
+      }
+      // Photo errors contain no presentation data. Handle them by status.
+      const json =
+        status === 204 ? null : jpeg ? undefined : readJson(response);
       if (status >= 200 && status < 300) {
         return json === undefined
           ? { error: apiError("INVALID_RESPONSE") }

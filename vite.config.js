@@ -24,7 +24,7 @@ export default defineConfig({
   preview: { host: "127.0.0.1", port: 4173, strictPort: true },
   test: {
     environment: "jsdom",
-    include: ["tests/**/*.test.{js,jsx}"],
+    include: ["tests/**/*.test.{js,jsx}", "src/features/**/*.test.{js,jsx}"],
     setupFiles: ["tests/setup.js"],
   },
 });

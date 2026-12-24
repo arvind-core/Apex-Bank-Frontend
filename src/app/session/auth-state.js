@@ -24,7 +24,14 @@ const bearerFields = {
   expiresAt: z.iso.datetime(),
 };
 const renewalSchema = z.strictObject(bearerFields);
-const handoffSchema = z.object(bearerFields);
+const handoffSchema = z.object({
+  ...bearerFields,
+  status: z.literal("AUTHENTICATED"),
+  user: z.object({
+    userId: z.uuid(),
+    role: z.enum(["CUSTOMER", "MANAGER", "ADMIN"]),
+  }),
+});
 
 export function parseCredential(payload, { now, renewal }) {
   const parsed = z.safeParse(renewal ? renewalSchema : handoffSchema, payload);

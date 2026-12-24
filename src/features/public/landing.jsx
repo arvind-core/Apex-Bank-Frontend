@@ -93,6 +93,9 @@ export function Landing({ theme }) {
           </nav>
           <div className="toolbar-actions">
             <ThemeControl theme={theme} />
+            <Button asChild variant="ghost" className="header-signin">
+              <Link to="/register">Register</Link>
+            </Button>
             <Button asChild variant="secondary" className="header-signin">
               <Link to="/login">Sign in</Link>
             </Button>
@@ -121,6 +124,9 @@ export function Landing({ theme }) {
                     <a href={`#${id}`}>{label}</a>
                   </MenuItem>
                 ))}
+                <MenuItem asChild>
+                  <Link to="/register">Register</Link>
+                </MenuItem>
                 <MenuItem asChild>
                   <Link to="/login">Sign in</Link>
                 </MenuItem>

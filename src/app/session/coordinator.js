@@ -5,6 +5,7 @@ import {
   isAudience,
   parseCredential,
   parseIdentity,
+  roleAudience,
   sameIdentity,
   updateSession,
 } from "./auth-state";
@@ -51,9 +52,11 @@ export function createSessionCoordinator({
   let privateWork = new AbortController();
   let renewal;
   let revocation;
+  let signingIn = false;
   let logoutIntent;
   let recoveryIdentity;
   let observed = tabs.read();
+  const invalidations = new Set();
 
   const state = () => store.getState().auth;
   const publish = (value) => store.dispatch(updateSession(value));
@@ -74,6 +77,8 @@ export function createSessionCoordinator({
     ) {
       const logoutSuperseded = Boolean(logoutIntent);
       observed = marker;
+      returnTarget.clear();
+      invalidations.forEach((listener) => listener());
       recoveryIdentity = undefined;
       logoutIntent = undefined;
       clear({
@@ -102,24 +107,40 @@ export function createSessionCoordinator({
   }
 
   function deny(audience, forbidden = false) {
+    const reauthenticate =
+      state().status === "verified" || Boolean(recoveryIdentity);
+    if (reauthenticate) returnTarget.clear();
     recoveryIdentity = undefined;
     tabs.rememberRestorationBlock?.("blocked");
-    clear({ status: forbidden ? "forbidden" : "signed-out", audience });
+    clear({
+      status: forbidden ? "forbidden" : "signed-out",
+      audience,
+      ...(reauthenticate && { reauthenticate }),
+    });
   }
 
-  async function verify(candidate, audience, expected, stamp) {
+  async function verify(candidate, audience, expected, stamp, signal) {
     const verified = await request(
-      { path: "/auth/me", signal: privateWork.signal },
+      {
+        path: "/auth/me",
+        signal: signal
+          ? AbortSignal.any([privateWork.signal, signal])
+          : privateWork.signal,
+      },
       candidate.accessToken,
     );
-    if (!current(stamp)) return null;
+    if (!current(stamp) || signal?.aborted) return null;
     if (verified.error && ![401, 403].includes(verified.error.status)) {
       unavailable(audience, verified, expected, false);
       return null;
     }
     const identity =
       verified.status === 200 ? parseIdentity(verified.data, audience) : null;
-    if (!identity || (expected && !sameIdentity(expected, identity))) {
+    if (
+      !identity ||
+      Date.parse(candidate.expiresAt) <= now() ||
+      (expected && !sameIdentity(expected, identity))
+    ) {
       deny(audience, verified.error?.status === 403);
       return null;
     }
@@ -224,35 +245,76 @@ export function createSessionCoordinator({
     return renew(snapshot.audience, recoveryIdentity);
   }
 
-  // A future login should perform its cookie-setting request inside this callback.
-  // Its credential never goes through Redux actions, RTK Query, or browser storage.
-  async function acceptSignIn(audience, exchange) {
-    if (!isAudience(audience) || revocation) return false;
+  async function acceptSignIn(audience, exchange, signal) {
+    if (!isAudience(audience) || revocation || signingIn || signal?.aborted)
+      return false;
     synchronize();
+    // The UI requires sign-out first. A verified replacement also discards the old destination.
+    if (state().status === "verified") returnTarget.clear();
     if (!logoutIntent) clear({ status: "pending", audience });
     let stamp = generation;
+    signingIn = true;
     try {
-      const established = await tabs.lock(async () => {
-        if (!current(stamp) || revocation) return false;
-        const startMarker = tabs.write(true);
-        if (!startMarker.readable || !startMarker.blocked) return false;
-        observed = startMarker;
-        if (!current(stamp)) return false;
-        if (logoutIntent) {
-          // The replacement now owns the block. Its exchange may replace the cookie.
+      const outcome = await tabs.lock(async () => {
+        if (!current(stamp) || revocation || signal?.aborted) return false;
+        function holdRestoration() {
+          const marker = tabs.write(true);
+          observed = marker;
+          return marker.readable && marker.blocked;
+        }
+        const replacingLogout = logoutIntent;
+        if (replacingLogout) {
+          if (!holdRestoration() || !current(stamp)) return false;
           logoutIntent = undefined;
           clear({ status: "pending", audience });
           stamp = generation;
         }
-        const payload = await exchange();
+        let response;
+        try {
+          response = await exchange();
+        } catch {
+          if (current(stamp)) holdRestoration();
+          return false;
+        }
         if (!current(stamp)) return false;
-        const candidate = parseCredential(payload, {
-          now: now(),
-          renewal: false,
-        });
+        const { status, code } = response.error ?? {};
+        if (
+          (status === 400 &&
+            ["INVALID_OTP", "INVALID_CHALLENGE"].includes(code)) ||
+          (status === 409 &&
+            ["CHALLENGE_EXPIRED", "OTP_ATTEMPTS_EXCEEDED"].includes(code)) ||
+          status === 429
+        ) {
+          if (replacingLogout) {
+            logoutIntent = { ...replacingLogout, marker: observed };
+            publish({
+              status: "signed-out",
+              audience: replacingLogout.audience,
+              logout: "unconfirmed",
+              logoutMarker: observed.id,
+              retryAt: replacingLogout.retryAt,
+            });
+          } else publish({ status: "signed-out", audience });
+          return {
+            error: apiError(status, { code }),
+            retryAt: response.retryAt,
+          };
+        }
+        // All other outcomes may have committed a replacement cookie.
+        if (!holdRestoration() || signal?.aborted) return false;
+        if (response.error) {
+          unavailable(audience, null, undefined, false);
+          return { error: apiError(status, { code }), restart: true };
+        }
+        const candidate =
+          response.status === 200
+            ? parseCredential(response.data, { now: now(), renewal: false })
+            : null;
         const identity =
-          candidate && (await verify(candidate, audience, undefined, stamp));
-        if (!identity || !current(stamp)) return false;
+          candidate &&
+          roleAudience[candidate.user.role] === audience &&
+          (await verify(candidate, audience, candidate.user, stamp, signal));
+        if (!identity || !current(stamp) || signal?.aborted) return false;
         const marker = tabs.write(false);
         if (!marker.readable || marker.blocked) return false;
         observed = marker;
@@ -260,15 +322,47 @@ export function createSessionCoordinator({
         establish(candidate, identity, audience);
         return true;
       });
-      if (!established && current(stamp) && state().status === "pending") {
+      if (!outcome && current(stamp) && state().status === "pending") {
         unavailable(audience, null, undefined, false);
       }
-      return established === true;
+      return outcome || false;
     } catch {
       if (current(stamp) && state().status === "pending") {
         unavailable(audience, null, undefined, false);
       }
       return false;
+    } finally {
+      signingIn = false;
+    }
+  }
+
+  async function completePasswordChange(args, signal) {
+    synchronize();
+    const snapshot = state();
+    if (snapshot.status !== "verified" || signal?.aborted) return cancelled();
+    const stamp = generation;
+    try {
+      return (
+        (await tabs.lock(async () => {
+          if (!current(stamp) || signal?.aborted) return cancelled();
+          // Once sent, wait for the write result even if its screen closes.
+          const response = await authorizedRequest(args);
+          if (!current(stamp)) return cancelled();
+          if (response.status === 204) {
+            observed = tabs.write(true);
+            returnTarget.clear();
+            tabs.rememberRestorationBlock?.("blocked");
+            clear({
+              status: "signed-out",
+              audience: snapshot.audience,
+              passwordChanged: true,
+            });
+          }
+          return response;
+        })) ?? { error: apiError("COORDINATION_UNAVAILABLE") }
+      );
+    } catch {
+      return { error: apiError("NETWORK") };
     }
   }
 
@@ -345,6 +439,7 @@ export function createSessionCoordinator({
     const snapshot = state();
     if (snapshot.status !== "verified" || !isAudience(snapshot.audience))
       return;
+    returnTarget.clear();
     const marker = tabs.write(true);
     observed = marker;
     tabs.rememberRestorationBlock?.("blocked");
@@ -420,14 +515,19 @@ export function createSessionCoordinator({
     restore,
     retry,
     acceptSignIn,
+    completePasswordChange,
+    subscribeInvalidation(listener) {
+      invalidations.add(listener);
+      return () => invalidations.delete(listener);
+    },
     signOut,
     retrySignOut,
     authorizedRequest,
     dispose() {
       unsubscribe();
       tabs.dispose?.();
-      generation += 1;
-      privateWork.abort();
+      invalidations.clear();
+      clear({ status: "signed-out" });
     },
   };
 }

@@ -23,6 +23,12 @@ export function SessionNotice({ session }) {
   const auth = useSelector((state) => state.auth);
   const retryReady = useRetryReady(auth.retryAt);
   const [dismissed, setDismissed] = useState(false);
+  if (auth.passwordChanged)
+    return (
+      <p role="status" className="session-notice">
+        Password changed. Sign in with your new password.
+      </p>
+    );
   if (auth.logout === "pending")
     return (
       <p role="status" className="session-notice">
@@ -59,9 +65,25 @@ export function RoleGate({ role, audience, session, children }) {
     if (auth.status === "unresolved") void session.restore(audience);
   }, [audience, auth.status, session]);
   useEffect(() => {
-    if (auth.status === "signed-out" && !auth.logout)
+    if (
+      auth.status === "signed-out" &&
+      auth.audience === audience &&
+      !auth.logout &&
+      !auth.passwordChanged &&
+      !auth.reauthenticate
+    )
       session.returnTarget.remember(pathname, role);
-  }, [auth.logout, auth.status, pathname, role, session]);
+  }, [
+    audience,
+    auth.audience,
+    auth.logout,
+    auth.passwordChanged,
+    auth.reauthenticate,
+    auth.status,
+    pathname,
+    role,
+    session,
+  ]);
   const entry = entryPath(audience);
   const main = (content) => (
     <main id="main" className="page-width route-state" tabIndex={-1}>

@@ -5,7 +5,7 @@ export const bankApi = createApi({
   reducerPath: "bankApi",
   baseQuery: async (args, api) => {
     try {
-      if (/^\/auth(?:\/|$)/.test(args.path))
+      if (/^\/auth(?:\/|$)/.test(args.path) || args.responseMedia)
         return { error: apiError("INVALID_RESPONSE") };
       const result = args.protected
         ? await api.extra.session.authorizedRequest(args, api.signal)

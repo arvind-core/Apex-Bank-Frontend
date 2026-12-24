@@ -5,13 +5,12 @@ import {
   Menu as MenuIcon,
   PanelLeftClose,
   PanelLeftOpen,
-  UserRound,
 } from "lucide-react";
 import { useState } from "react";
 import { Brand } from "@/shared/ui/brand";
 import { Button } from "@/shared/ui/button";
-import { ConfirmDialog, Overlay } from "@/shared/ui/overlay";
-import { ThemeControl } from "@/shared/ui/theme-control";
+import { Overlay } from "@/shared/ui/overlay";
+import { ProfileMenu } from "./profile-menu";
 
 function NavigationItems({ items, close }) {
   return items.map(({ label, to, icon: Icon }) => {
@@ -81,7 +80,8 @@ export function Workspace({
   title,
   home,
   items,
-  identity,
+  avatar,
+  securityPath,
   theme,
   onSignOut,
   context,
@@ -105,21 +105,7 @@ export function Workspace({
         <div className="toolbar-actions">
           {search}
           {notifications}
-          <ThemeControl theme={theme} />
-          <span
-            className="identity-avatar"
-            aria-label={`${identity.role.toLowerCase()} profile`}
-            role="img"
-          >
-            <UserRound size={18} />
-          </span>
-          <ConfirmDialog
-            trigger={<Button variant="secondary">Sign out</Button>}
-            title="Sign out?"
-            description="Signing out closes this workspace."
-            confirmLabel="Sign out"
-            onConfirm={onSignOut}
-          />
+          <ProfileMenu {...{ avatar, securityPath, theme, onSignOut }} />
         </div>
       </header>
       <aside className="workspace-side">
