@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { useClock } from "./clock";
 import { useWorkflow } from "./workflow";
 import { createAuthCommands, unexpected } from "./commands";
@@ -9,6 +10,11 @@ import {
   uncertain,
 } from "./challenge";
 
+const resendNotice = (challenge) =>
+  challenge.outcome === "REUSED"
+    ? "You can still use your current code."
+    : "Code request processed. Check your email.";
+
 const purposes = {
   register: "REGISTER_CUSTOMER",
   id: "FORGOT_USER_ID",
@@ -17,16 +23,31 @@ const purposes = {
 };
 
 export function useAuthFlow({ flow, audience, session, registrationErrors }) {
-  const { view, update, restart, run, privateValues, put, forget } =
+  const { view, update, restart, expire, run, privateValues, put, forget } =
     useWorkflow(session);
   const commands = createAuthCommands(session.publicRequest, session);
   const employee = audience === "employee";
   const { challenge, retryAt = 0 } = view;
-  const clock = useClock(view.proof?.expires, retryAt);
+  const deadline = view.proof
+    ? view.proof.expires
+    : flow === "change"
+      ? challenge?.expires
+      : undefined;
+  const clock = useClock(deadline, retryAt);
   const limited = retryAt > clock.wall;
   const proofExpired =
     view.proof?.expires != null && clock.mono >= view.proof.expires;
+  const changeExpired =
+    flow === "change" && deadline != null && clock.mono >= deadline;
+  useEffect(() => {
+    if (changeExpired) expire();
+  }, [changeExpired, expire]);
+
   const fail = (result, set, phase, patch) => {
+    if (flow === "change" && result?.restart) {
+      restart();
+      return;
+    }
     const issue = result?.error ? result : unexpected();
     if (flow === "change" && ended(issue)) put("passwords", undefined);
     set({
@@ -47,6 +68,56 @@ export function useAuthFlow({ flow, audience, session, registrationErrors }) {
     return true;
   }
 
+  function acceptPasswordChallenge(result, passwords, set, previous) {
+    if (
+      employee &&
+      result.status === 202 &&
+      result.data?.status === "VERIFIED"
+    ) {
+      const received = monotonic();
+      const proof = readChallenge(result, 202, "VERIFIED", {
+        previous,
+        proof: true,
+        received,
+      });
+      if (proof?.expires == null || proof.expires <= received) {
+        forget();
+        set({
+          step: "uncertain",
+          challenge: undefined,
+          proof: undefined,
+          error:
+            "The verified password change is no longer usable. Start again.",
+        });
+        return;
+      }
+      put("passwords", passwords);
+      set({ step: "finish", proof });
+      return;
+    }
+
+    const pending = readChallenge(result, 202, "SECOND_FACTOR_REQUIRED", {
+      previous,
+    });
+    if (!pending) {
+      fail(result, set, previous ? "resend" : flow, {
+        ...(previous &&
+          (!result.error || uncertain(result)) && {
+            rotation: view.rotation + 1,
+          }),
+      });
+      return;
+    }
+    put("passwords", passwords);
+    set({
+      step: "code",
+      challenge: pending,
+      rotation:
+        pending.outcome === "REUSED" ? view.rotation : view.rotation + 1,
+      ...(previous && { notice: resendNotice(pending) }),
+    });
+  }
+
   function initiate(values) {
     return run(async (signal, set) => {
       if (flow === "login") {
@@ -63,11 +134,8 @@ export function useAuthFlow({ flow, audience, session, registrationErrors }) {
       } else if (flow === "change") {
         const result = await commands.change(audience, values, signal);
         if (signal.aborted) return;
-        if (enterCode(result, set, 202, "SECOND_FACTOR_REQUIRED"))
-          put("passwords", {
-            currentPassword: values.currentPassword,
-            newPassword: values.newPassword,
-          });
+        const { currentPassword, newPassword } = values;
+        acceptPasswordChallenge(result, { currentPassword, newPassword }, set);
       } else {
         const result = await commands.recover(
           audience,
@@ -111,42 +179,29 @@ export function useAuthFlow({ flow, audience, session, registrationErrors }) {
 
   function resend() {
     return run(async (signal, set) => {
-      const result =
-        flow === "change"
-          ? await commands.change(
-              audience,
-              privateValues.current.passwords,
-              signal,
-            )
-          : await commands.resend(audience, flow, challenge.id, signal);
-      if (signal.aborted) return;
-      if (
-        flow === "change" &&
-        employee &&
-        result.status === 202 &&
-        result.data?.status === "VERIFIED"
-      ) {
-        const proof = readChallenge(result, 202, "VERIFIED", {
-          previous: challenge,
-          proof: true,
-        });
-        if (proof) {
-          set({ step: "finish", proof });
-          return;
-        }
+      if (flow === "change") {
+        const passwords = privateValues.current.passwords;
+        if (!passwords) return;
+        const result = await commands.change(audience, passwords, signal);
+        if (!signal.aborted)
+          acceptPasswordChallenge(result, passwords, set, challenge);
+        return;
       }
-      const business =
-        flow === "change" || (employee && flow === "login")
-          ? "SECOND_FACTOR_REQUIRED"
-          : employee
-            ? "VERIFICATION_REQUIRED"
-            : "RESENT";
-      const parsed = readChallenge(
-        result,
-        flow === "change" ? 202 : 200,
-        business,
-        { previous: challenge },
+      const result = await commands.resend(
+        audience,
+        flow,
+        challenge.id,
+        signal,
       );
+      if (signal.aborted) return;
+      const business = employee
+        ? flow === "login"
+          ? "SECOND_FACTOR_REQUIRED"
+          : "VERIFICATION_REQUIRED"
+        : "RESENT";
+      const parsed = readChallenge(result, 200, business, {
+        previous: challenge,
+      });
       if (!parsed) {
         fail(result, set, "resend", {
           ...((!result.error || uncertain(result)) && {
@@ -159,10 +214,7 @@ export function useAuthFlow({ flow, audience, session, registrationErrors }) {
         challenge: parsed,
         rotation:
           parsed.outcome === "REUSED" ? view.rotation : view.rotation + 1,
-        notice:
-          parsed.outcome === "REUSED"
-            ? "You can still use your current code."
-            : "Code request processed. Check your email.",
+        notice: resendNotice(parsed),
       });
     });
   }
@@ -222,6 +274,7 @@ export function useAuthFlow({ flow, audience, session, registrationErrors }) {
   }
 
   function finish(values) {
+    if (!view.proof) return;
     return run(async (signal, set) => {
       if (
         view.proof.expires != null &&
@@ -239,12 +292,9 @@ export function useAuthFlow({ flow, audience, session, registrationErrors }) {
           signal,
         );
       } else if (flow === "change") {
-        result = await commands.finishChange(
-          audience,
-          privateValues.current.passwords,
-          id,
-          signal,
-        );
+        const passwords = privateValues.current.passwords;
+        if (!passwords) return;
+        result = await commands.finishChange(audience, passwords, id, signal);
       } else {
         result = await commands.reset(audience, id, values.newPassword, signal);
       }
@@ -255,7 +305,10 @@ export function useAuthFlow({ flow, audience, session, registrationErrors }) {
           : result.status === 204
       ) {
         forget();
-        set({ step: "done" });
+        set({
+          step: "done",
+          ...(flow === "change" && { challenge: undefined, proof: undefined }),
+        });
         return;
       }
       if (flow === "register") {

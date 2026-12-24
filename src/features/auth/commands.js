@@ -20,8 +20,8 @@ export function createAuthCommands(request, session) {
       signal,
       headers: body === undefined ? { "Content-Type": false } : headers,
     });
-  const protectedPost = (path, body, signal) =>
-    session.authorizedRequest({ path, method: "POST", body }, signal);
+  const protectedPost = (audience, path, body, signal) =>
+    session.passwordChangeRequest(audience, { path, body }, signal);
   return {
     login: (audience, { loginId, password }, signal) =>
       post(root(audience) + "/login", { loginId, password }, signal),
@@ -56,6 +56,7 @@ export function createAuthCommands(request, session) {
           ? changePath(audience)
           : "/auth/challenges";
         return protectedPost(
+          audience,
           challengePath(base, challengeId, "verify"),
           { code },
           signal,
@@ -123,6 +124,7 @@ export function createAuthCommands(request, session) {
       ),
     change: (audience, { currentPassword, newPassword }, signal) =>
       protectedPost(
+        audience,
         changePath(audience),
         { currentPassword, newPassword },
         signal,
@@ -134,9 +136,9 @@ export function createAuthCommands(request, session) {
       signal,
     ) =>
       session.completePasswordChange(
+        audience,
         {
           path: changePath(audience),
-          method: "POST",
           body: { currentPassword, newPassword, verificationChallengeId },
         },
         signal,

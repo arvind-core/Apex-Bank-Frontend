@@ -16,6 +16,16 @@ export function useWorkflow(session) {
     setView((current) => ({ ...initial(), rotation: current.rotation + 1 }));
   }, [cancel]);
 
+  const expire = useCallback(() => {
+    cancel();
+    setView((current) => ({
+      ...initial(),
+      step: "expired",
+      error: "The verification window has closed. Start again.",
+      rotation: current.rotation + 1,
+    }));
+  }, [cancel]);
+
   useEffect(() => {
     const unsubscribe = session.subscribeInvalidation(restart);
     return () => {
@@ -60,6 +70,7 @@ export function useWorkflow(session) {
     view,
     update,
     restart,
+    expire,
     run,
     privateValues,
     put(name, value) {

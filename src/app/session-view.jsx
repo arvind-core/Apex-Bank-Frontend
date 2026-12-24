@@ -23,6 +23,12 @@ export function SessionNotice({ session }) {
   const auth = useSelector((state) => state.auth);
   const retryReady = useRetryReady(auth.retryAt);
   const [dismissed, setDismissed] = useState(false);
+  if (auth.reauthenticate === "expired")
+    return (
+      <p role="alert" className="session-notice">
+        Your session expired. Sign in again to change your password.
+      </p>
+    );
   if (auth.passwordChanged)
     return (
       <p role="status" className="session-notice">

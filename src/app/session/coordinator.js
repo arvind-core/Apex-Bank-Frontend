@@ -106,9 +106,11 @@ export function createSessionCoordinator({
     });
   }
 
-  function deny(audience, forbidden = false) {
-    const reauthenticate =
-      state().status === "verified" || Boolean(recoveryIdentity);
+  function deny(
+    audience,
+    forbidden = false,
+    reauthenticate = state().status === "verified" || Boolean(recoveryIdentity),
+  ) {
     if (reauthenticate) returnTarget.clear();
     recoveryIdentity = undefined;
     tabs.rememberRestorationBlock?.("blocked");
@@ -336,31 +338,85 @@ export function createSessionCoordinator({
     }
   }
 
-  async function completePasswordChange(args, signal) {
+  async function passwordChangeRequest(
+    audience,
+    args,
+    signal,
+    complete = false,
+  ) {
     synchronize();
-    const snapshot = state();
-    if (snapshot.status !== "verified" || signal?.aborted) return cancelled();
+    const initial = state();
+    if (
+      signal?.aborted ||
+      initial.status !== "verified" ||
+      initial.audience !== audience
+    )
+      return cancelled();
+
     const stamp = generation;
-    try {
-      return (
-        (await tabs.lock(async () => {
-          if (!current(stamp) || signal?.aborted) return cancelled();
-          // Once sent, wait for the write result even if its screen closes.
-          const response = await authorizedRequest(args);
-          if (!current(stamp)) return cancelled();
-          if (response.status === 204) {
-            observed = tabs.write(true);
-            returnTarget.clear();
-            tabs.rememberRestorationBlock?.("blocked");
-            clear({
-              status: "signed-out",
-              audience: snapshot.audience,
-              passwordChanged: true,
-            });
-          }
-          return response;
-        })) ?? { error: apiError("COORDINATION_UNAVAILABLE") }
+    const sessionSignal = privateWork.signal;
+    const combined = signal
+      ? AbortSignal.any([sessionSignal, signal])
+      : sessionSignal;
+    const expired = (credential) => Date.parse(credential.expiresAt) <= now();
+    const needsRenewal = expired(initial);
+
+    async function dispatch() {
+      if (!current(stamp) || combined.aborted) return cancelled();
+      const credential = state();
+      if (
+        credential.status !== "verified" ||
+        credential.audience !== audience ||
+        !sameIdentity(credential.identity, initial.identity)
+      )
+        return cancelled();
+      if (
+        expired(credential) ||
+        (needsRenewal && credential.revision <= initial.revision)
+      ) {
+        deny(audience, false, "expired");
+        return cancelled();
+      }
+
+      // Observe a dispatched completion even if its confirmation screen closes.
+      const response = await request(
+        {
+          ...args,
+          method: "POST",
+          signal: complete ? sessionSignal : combined,
+        },
+        credential.accessToken,
       );
+      if (!current(stamp) || state().revision !== credential.revision)
+        return { ...cancelled(), restart: true };
+      if (response.invalidBearer) {
+        deny(audience, false, "expired");
+        return cancelled();
+      }
+      if (complete && response.status === 204) {
+        observed = tabs.write(true);
+        returnTarget.clear();
+        tabs.rememberRestorationBlock?.("blocked");
+        clear({
+          status: "signed-out",
+          audience,
+          passwordChanged: true,
+        });
+      }
+      return !complete && combined.aborted ? cancelled() : response;
+    }
+
+    try {
+      // Renewal uses the same Web Lock as completion.
+      if (needsRenewal) {
+        await waitFor(renew(audience, initial.identity), combined);
+        if (!current(stamp) || combined.aborted) return cancelled();
+      }
+      return complete
+        ? ((await tabs.lock(dispatch)) ?? {
+            error: apiError("COORDINATION_UNAVAILABLE"),
+          })
+        : await dispatch();
     } catch {
       return { error: apiError("NETWORK") };
     }
@@ -515,7 +571,9 @@ export function createSessionCoordinator({
     restore,
     retry,
     acceptSignIn,
-    completePasswordChange,
+    passwordChangeRequest,
+    completePasswordChange: (audience, args, signal) =>
+      passwordChangeRequest(audience, args, signal, true),
     subscribeInvalidation(listener) {
       invalidations.add(listener);
       return () => invalidations.delete(listener);
