@@ -16,6 +16,16 @@ const deniedCodes = new Set([
 ]);
 const cancelled = () => ({ error: apiError("CANCELLED") });
 
+function rejectsCurrentIdentity(args, response) {
+  // Backend API §33.1 distinguishes profile eligibility from bearer expiry.
+  return (
+    (args.method ?? "GET").toUpperCase() === "GET" &&
+    args.path === "/customers/me" &&
+    response.error?.status === 401 &&
+    response.error.code === "AUTHENTICATION_FAILED"
+  );
+}
+
 function waitFor(promise, signal) {
   if (!signal) return promise;
   if (signal.aborted) return Promise.resolve();
@@ -219,14 +229,21 @@ export function createSessionCoordinator({
   async function acceptSignIn(audience, exchange) {
     if (!isAudience(audience) || revocation) return false;
     synchronize();
-    clear({ status: "pending", audience });
-    const stamp = generation;
+    if (!logoutIntent) clear({ status: "pending", audience });
+    let stamp = generation;
     try {
       const established = await tabs.lock(async () => {
         if (!current(stamp) || revocation) return false;
         const startMarker = tabs.write(true);
         if (!startMarker.readable || !startMarker.blocked) return false;
         observed = startMarker;
+        if (!current(stamp)) return false;
+        if (logoutIntent) {
+          // The replacement now owns the block. Its exchange may replace the cookie.
+          logoutIntent = undefined;
+          clear({ status: "pending", audience });
+          stamp = generation;
+        }
         const payload = await exchange();
         if (!current(stamp)) return false;
         const candidate = parseCredential(payload, {
@@ -239,6 +256,7 @@ export function createSessionCoordinator({
         const marker = tabs.write(false);
         if (!marker.readable || marker.blocked) return false;
         observed = marker;
+        if (!current(stamp)) return false;
         establish(candidate, identity, audience);
         return true;
       });
@@ -247,25 +265,28 @@ export function createSessionCoordinator({
       }
       return established === true;
     } catch {
-      if (current(stamp)) unavailable(audience, null, undefined, false);
+      if (current(stamp) && state().status === "pending") {
+        unavailable(audience, null, undefined, false);
+      }
       return false;
     }
   }
 
-  function revoke() {
-    if (revocation) return revocation;
-    synchronize();
-    const intent = logoutIntent;
-    if (!intent || now() < intent.retryAt) return;
+  function revoke(intent) {
     const { audience, marker } = intent;
     publish({ status: "signed-out", audience, logout: "pending" });
     const promise = tabs
       .lock(async () => {
-        synchronize();
+        const currentMarker = synchronize();
+        const snapshot = state();
         if (
           logoutIntent !== intent ||
-          !marker.readable ||
-          tabs.read().id !== marker.id
+          !currentMarker.readable ||
+          !currentMarker.blocked ||
+          currentMarker.id !== marker.id ||
+          snapshot.status !== "signed-out" ||
+          snapshot.logout !== "pending" ||
+          snapshot.audience !== audience
         )
           return;
         return request({
@@ -287,6 +308,7 @@ export function createSessionCoordinator({
           status: "signed-out",
           audience,
           logout: marker.readable ? "unconfirmed" : "superseded",
+          ...(marker.readable && { logoutMarker: marker.id }),
           retryAt: intent.retryAt,
         });
       })
@@ -295,6 +317,27 @@ export function createSessionCoordinator({
       });
     revocation = promise;
     return promise;
+  }
+
+  function retrySignOut(markerId) {
+    const marker = synchronize();
+    const snapshot = state();
+    const intent = logoutIntent;
+    if (
+      revocation ||
+      !intent ||
+      snapshot.status !== "signed-out" ||
+      snapshot.logout !== "unconfirmed" ||
+      snapshot.audience !== intent.audience ||
+      markerId !== snapshot.logoutMarker ||
+      markerId !== intent.marker.id ||
+      markerId !== marker.id ||
+      !marker.readable ||
+      !marker.blocked ||
+      now() < intent.retryAt
+    )
+      return;
+    return revoke(intent);
   }
 
   function signOut() {
@@ -311,7 +354,22 @@ export function createSessionCoordinator({
       logout: "pending",
     });
     logoutIntent = { audience: snapshot.audience, marker, retryAt: 0 };
-    return revoke();
+    return revoke(logoutIntent);
+  }
+
+  function checkProtectedResponse(args, response, credential, stamp, signal) {
+    if (signal.aborted || !current(stamp)) return cancelled();
+    if (rejectsCurrentIdentity(args, response)) {
+      const active = state();
+      if (
+        active.status !== "verified" ||
+        active.revision !== credential.revision ||
+        !sameIdentity(active.identity, credential.identity)
+      )
+        return cancelled();
+      deny(credential.audience);
+    }
+    return response;
   }
 
   async function authorizedRequest(args, signal) {
@@ -323,16 +381,20 @@ export function createSessionCoordinator({
     const combined = signal
       ? AbortSignal.any([privateWork.signal, signal])
       : privateWork.signal;
-    const response = await request(
-      { ...args, signal: combined },
-      initial.accessToken,
+    const requestArgs = { ...args, signal: combined };
+    const response = checkProtectedResponse(
+      args,
+      await request(requestArgs, initial.accessToken),
+      initial,
+      stamp,
+      combined,
     );
-    if (combined.aborted || !current(stamp)) return cancelled();
     const safeRead =
       (args.method ?? "GET") === "GET" &&
       args.replay === "safe-read" &&
       !args.path.startsWith("/auth/");
     if (!safeRead || !response.invalidBearer) return response;
+    if (combined.aborted || !current(stamp)) return cancelled();
     if (state().revision === initial.revision) {
       await waitFor(renew(initial.audience, initial.identity), combined);
     }
@@ -344,11 +406,13 @@ export function createSessionCoordinator({
       !sameIdentity(initial.identity, renewed.identity)
     )
       return response;
-    const replayed = await request(
-      { ...args, signal: combined },
-      renewed.accessToken,
+    return checkProtectedResponse(
+      args,
+      await request(requestArgs, renewed.accessToken),
+      renewed,
+      stamp,
+      combined,
     );
-    return combined.aborted || !current(stamp) ? cancelled() : replayed;
   }
 
   return {
@@ -357,7 +421,7 @@ export function createSessionCoordinator({
     retry,
     acceptSignIn,
     signOut,
-    retrySignOut: revoke,
+    retrySignOut,
     authorizedRequest,
     dispose() {
       unsubscribe();

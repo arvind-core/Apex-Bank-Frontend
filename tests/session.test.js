@@ -12,9 +12,15 @@ const fail = (status, code, retryAt = 0) => ({
 });
 const read = { path: "/test-resource", protected: true, replay: "safe-read" };
 
+const profile = { ...read, path: "/customers/me" };
+const rejectedIdentity = fail(401, "AUTHENTICATION_FAILED");
+
 const testApi = bankApi.injectEndpoints({
   endpoints: (builder) => ({
     testResource: builder.query({ query: () => read }),
+    testSibling: builder.query({
+      query: () => ({ ...read, path: "/test-sibling" }),
+    }),
   }),
 });
 
@@ -271,6 +277,9 @@ describe("session coordination", () => {
     expect(auth()).toMatchObject({ status: "signed-out", logout: "pending" });
     expect(tabs.read().blocked).toBe(true);
     expect(logouts).toBe(0);
+    const exchange = vi.fn();
+    expect(await session.acceptSignIn("customer", exchange)).toBe(false);
+    expect(exchange).not.toHaveBeenCalled();
     rotation.resolve(json(access("late-rotation")));
     await logout;
     expect((await readTask).error.status).toBe("CANCELLED");
@@ -281,7 +290,7 @@ describe("session coordination", () => {
     expect(
       request.mock.calls.some(([, token]) => token === "late-rotation"),
     ).toBe(false);
-    await session.retrySignOut();
+    await session.retrySignOut(auth().logoutMarker);
     expect(auth()).toMatchObject({ status: "signed-out", logout: "confirmed" });
     expect(tabs.read().blocked).toBe(true);
     await session.acceptSignIn("customer", async () =>
@@ -319,5 +328,363 @@ describe("session coordination", () => {
     expect(request.mock.lastCall[0].signal.aborted).toBe(true);
     late.resolve(json({ private: "value" }));
     expect((await readTask).error.status).toBe("CANCELLED");
+  });
+});
+
+describe("replacing an unconfirmed logout with deliberate sign-in", () => {
+  it.each([
+    ["customer", customer, "/auth/refresh"],
+    ["employee", admin, "/auth/employee/refresh"],
+  ])(
+    "rotates a verified %s replacement without retrying the old logout",
+    async (audience, identity, refreshPath) => {
+      const exchange = deferred();
+      const exchangeStarted = deferred();
+      const { auth, session, tabs, request } = testStore(({ path }, token) => {
+        if (path.endsWith("/logout")) return fail(503, "SESSION_UNAVAILABLE");
+        if (path === "/auth/me" && token !== "candidate-1")
+          return json(identity);
+        if (path === read.path && token === "replacement-bearer")
+          return expired;
+      });
+      await session.restore("customer");
+      await session.signOut();
+      expect(auth()).toMatchObject({
+        status: "signed-out",
+        logout: "unconfirmed",
+      });
+      const logoutMarker = auth().logoutMarker;
+      const retryOldLogout = () => session.retrySignOut(logoutMarker);
+      const signIn = session.acceptSignIn(audience, () => {
+        exchangeStarted.resolve();
+        return exchange.promise;
+      });
+      await exchangeStarted.promise;
+      expect(tabs.read().blocked).toBe(true);
+      expect(auth()).toEqual({ status: "pending", audience });
+      if (audience === "employee") expect(retryOldLogout()).toBeUndefined();
+      exchange.resolve(access("replacement-bearer"));
+      expect(await signIn).toBe(true);
+      expect(await session.authorizedRequest(read)).toEqual(
+        json({ safe: "synthetic" }),
+      );
+      expect(retryOldLogout()).toBeUndefined();
+      expect(auth()).toMatchObject({
+        status: "verified",
+        audience,
+        identity,
+        accessToken: "candidate-2",
+        revision: 3,
+      });
+      expect(tabs.read().blocked).toBe(false);
+      expect(
+        request.mock.calls.map(([{ path, method = "GET" }, token]) => [
+          path,
+          method,
+          token,
+        ]),
+      ).toEqual([
+        ["/auth/refresh", "POST", undefined],
+        ["/auth/me", "GET", "candidate-1"],
+        ["/auth/logout", "POST", undefined],
+        ["/auth/me", "GET", "replacement-bearer"],
+        [read.path, "GET", "replacement-bearer"],
+        [refreshPath, "POST", undefined],
+        ["/auth/me", "GET", "candidate-2"],
+        [read.path, "GET", "candidate-2"],
+      ]);
+
+      await session.signOut();
+      expect(auth()).toMatchObject({
+        status: "signed-out",
+        logout: "unconfirmed",
+      });
+      expect(auth().logoutMarker).not.toBe(logoutMarker);
+      expect(retryOldLogout()).toBeUndefined();
+      expect(request).toHaveBeenCalledTimes(9);
+    },
+  );
+
+  it("keeps an unconfirmed notice while waiting for the lock and blocks restoration after a failed exchange", async () => {
+    const releaseLock = deferred();
+    const exchange = deferred();
+    const exchangeStarted = deferred();
+    const { auth, session, store, tabs, request } = testStore(
+      ({ path }) => path === "/auth/logout" && fail(503, "SESSION_UNAVAILABLE"),
+    );
+    await session.restore("customer");
+    await store.dispatch(
+      testApi.util.upsertQueryData("testResource", undefined, {
+        private: "old",
+      }),
+    );
+    await session.signOut();
+    const oldMarker = tabs.read();
+    const authBeforeReplacement = auth();
+    const retryOldLogout = () =>
+      session.retrySignOut(authBeforeReplacement.logoutMarker);
+    const holding = tabs.lock(() => releaseLock.promise);
+    const signIn = session.acceptSignIn("employee", async () => {
+      exchangeStarted.resolve();
+      await exchange.promise;
+      throw new Error("Synthetic exchange failure");
+    });
+    expect(auth()).toEqual(authBeforeReplacement);
+    expect(auth()).toMatchObject({
+      status: "signed-out",
+      logout: "unconfirmed",
+    });
+    expect(tabs.read()).toEqual(oldMarker);
+    releaseLock.resolve();
+    await holding;
+    await exchangeStarted.promise;
+    expect(tabs.read()).toMatchObject({ blocked: true });
+    expect(tabs.read().id).not.toBe(oldMarker.id);
+    expect(retryOldLogout()).toBeUndefined();
+    exchange.resolve();
+    expect(await signIn).toBe(false);
+    expect(retryOldLogout()).toBeUndefined();
+    await session.restore("employee");
+    expect(auth()).toMatchObject({
+      status: "unavailable",
+      audience: "employee",
+      recoverable: false,
+    });
+    expect(auth().accessToken).toBeUndefined();
+    expect(tabs.read().blocked).toBe(true);
+    expect(
+      testApi.endpoints.testResource.select()(store.getState()).data,
+    ).toBeUndefined();
+    expect(request.mock.calls.map(([{ path }]) => path)).toEqual([
+      "/auth/refresh",
+      "/auth/me",
+      "/auth/logout",
+    ]);
+  });
+
+  it("leaves another tab's sign-out marker intact if it changes during the exchange", async () => {
+    const exchange = deferred();
+    const started = deferred();
+    const { auth, session, tabs, request } = testStore(
+      ({ path }) => path === "/auth/logout" && fail(503, "SESSION_UNAVAILABLE"),
+    );
+    await session.restore("customer");
+    await session.signOut();
+    const signIn = session.acceptSignIn("customer", () => {
+      started.resolve();
+      return exchange.promise;
+    });
+    await started.promise;
+    tabs.invalidate(true);
+    const otherMarker = tabs.read();
+    exchange.resolve(access("late-exchange"));
+    expect(await signIn).toBe(false);
+    expect(tabs.read()).toEqual(otherMarker);
+    expect(auth()).toEqual({ status: "signed-out" });
+    expect(request.mock.calls.map(([{ path }]) => path)).toEqual([
+      "/auth/refresh",
+      "/auth/me",
+      "/auth/logout",
+    ]);
+  });
+});
+
+describe("definitive rejection of a verified customer identity", () => {
+  it.each([false, true])(
+    "clears the session and cache on a current denial (after replay: %s)",
+    async (replay) => {
+      const sibling = deferred();
+      const siblingStarted = deferred();
+      const tabs = memoryTabs();
+      let block = null;
+      tabs.rememberRestorationBlock = (value) => {
+        block = value;
+      };
+      tabs.restorationBlock = () => block;
+      const { auth, session, store, request } = testStore(
+        ({ path, signal }, token) => {
+          if (path === "/test-sibling") {
+            siblingStarted.resolve(signal);
+            return sibling.promise;
+          }
+          if (path === profile.path)
+            return replay && token === "candidate-1"
+              ? expired
+              : rejectedIdentity;
+        },
+        { tabs },
+      );
+      await session.restore("customer");
+      await store.dispatch(
+        testApi.util.upsertQueryData("testResource", undefined, {
+          private: "fixture",
+        }),
+      );
+      expect(
+        testApi.endpoints.testResource.select()(store.getState()).data,
+      ).toEqual({ private: "fixture" });
+      const pending = store.dispatch(
+        testApi.endpoints.testSibling.initiate(undefined, { subscribe: false }),
+      );
+      const siblingSignal = await siblingStarted.promise;
+      expect(siblingSignal.aborted).toBe(false);
+      expect(await session.authorizedRequest(profile)).toEqual(
+        rejectedIdentity,
+      );
+      expect(auth()).toEqual({ status: "signed-out", audience: "customer" });
+      expect(block).toBe("blocked");
+      expect(siblingSignal.aborted).toBe(true);
+      expect(
+        testApi.endpoints.testResource.select()(store.getState())
+          .isUninitialized,
+      ).toBe(true);
+      sibling.resolve(json({ private: "ignored-late-response" }));
+      await pending;
+      expect(
+        testApi.endpoints.testSibling.select()(store.getState())
+          .isUninitialized,
+      ).toBe(true);
+      const reloaded = testStore(undefined, { tabs });
+      await reloaded.session.restore("customer");
+      expect(reloaded.auth()).toEqual({
+        status: "signed-out",
+        audience: "customer",
+      });
+      expect(reloaded.request).not.toHaveBeenCalled();
+      expect(
+        request.mock.calls.map(([{ path }, token]) => [path, token]),
+      ).toEqual([
+        ["/auth/refresh", undefined],
+        ["/auth/me", "candidate-1"],
+        ["/test-sibling", "candidate-1"],
+        [profile.path, "candidate-1"],
+        ...(replay
+          ? [
+              ["/auth/refresh", undefined],
+              ["/auth/me", "candidate-2"],
+              [profile.path, "candidate-2"],
+            ]
+          : []),
+      ]);
+    },
+  );
+
+  it.each([false, true])(
+    "ignores denial for an older credential revision (from a replay: %s)",
+    async (replay) => {
+      const oldResponse = deferred();
+      const oldStarted = deferred();
+      const oldToken = replay ? "candidate-2" : "candidate-1";
+      const { auth, session, store, request } = testStore(({ path }, token) => {
+        if (path === profile.path) {
+          if (replay && token === "candidate-1") return expired;
+          oldStarted.resolve();
+          return oldResponse.promise;
+        }
+        if (path === read.path && token === oldToken) return expired;
+      });
+      await session.restore("customer");
+      const pending = session.authorizedRequest(profile);
+      await oldStarted.promise;
+      await session.authorizedRequest(read);
+      await store.dispatch(
+        testApi.util.upsertQueryData("testResource", undefined, {
+          private: "current",
+        }),
+      );
+      const revision = replay ? 3 : 2;
+      expect(auth()).toMatchObject({ status: "verified", revision });
+      oldResponse.resolve(rejectedIdentity);
+      expect((await pending).error.status).toBe("CANCELLED");
+      expect(auth()).toMatchObject({
+        status: "verified",
+        revision,
+        accessToken: `candidate-${revision}`,
+      });
+      expect(
+        testApi.endpoints.testResource.select()(store.getState()).data,
+      ).toEqual({ private: "current" });
+      expect(
+        request.mock.calls.filter(([{ path }]) => path === "/auth/refresh"),
+      ).toHaveLength(revision);
+      expect(
+        request.mock.calls.filter(([{ path }]) => path.endsWith("/logout")),
+      ).toHaveLength(0);
+    },
+  );
+
+  it("ignores a stale denial after sign-in verifies a different customer", async () => {
+    const oldResponse = deferred();
+    const replacement = {
+      ...customer,
+      userId: "44444444-4444-4444-8444-444444444444",
+    };
+    const { auth, session, store, request } = testStore(({ path }, token) => {
+      if (path === profile.path) return oldResponse.promise;
+      if (path === "/auth/me" && token === "new-customer")
+        return json(replacement);
+    });
+    await session.restore("customer");
+    const pending = session.authorizedRequest(profile);
+    expect(
+      await session.acceptSignIn("customer", async () =>
+        access("new-customer"),
+      ),
+    ).toBe(true);
+    await store.dispatch(
+      testApi.util.upsertQueryData("testResource", undefined, {
+        private: "new",
+      }),
+    );
+    oldResponse.resolve(rejectedIdentity);
+    expect((await pending).error.status).toBe("CANCELLED");
+    expect(auth()).toMatchObject({
+      status: "verified",
+      identity: replacement,
+      accessToken: "new-customer",
+    });
+    expect(
+      testApi.endpoints.testResource.select()(store.getState()).data,
+    ).toEqual({ private: "new" });
+    expect(
+      request.mock.calls.map(([{ path }, token]) => [path, token]),
+    ).toEqual([
+      ["/auth/refresh", undefined],
+      ["/auth/me", "candidate-1"],
+      [profile.path, "candidate-1"],
+      ["/auth/me", "new-customer"],
+    ]);
+  });
+
+  it.each([
+    [read, rejectedIdentity],
+    [{ ...profile, method: "POST" }, rejectedIdentity],
+    [{ ...read, path: "/auth/login", method: "POST" }, rejectedIdentity],
+    [profile, fail(401, "OTP_REQUIRED")],
+    [profile, fail(403, "ACCESS_DENIED")],
+  ])("keeps unrelated denials local to their request", async (args, denial) => {
+    const { auth, session, store, request } = testStore(
+      ({ path }) => path === args.path && denial,
+    );
+    await session.restore("customer");
+    await store.dispatch(
+      testApi.util.upsertQueryData("testResource", undefined, {
+        private: "fixture",
+      }),
+    );
+    expect(await session.authorizedRequest(args)).toEqual(denial);
+    expect(auth()).toMatchObject({
+      status: "verified",
+      accessToken: "candidate-1",
+      revision: 1,
+    });
+    expect(
+      testApi.endpoints.testResource.select()(store.getState()).data,
+    ).toEqual({ private: "fixture" });
+    expect(request.mock.calls.map(([{ path }]) => path)).toEqual([
+      "/auth/refresh",
+      "/auth/me",
+      args.path,
+    ]);
   });
 });

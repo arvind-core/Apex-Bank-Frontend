@@ -39,7 +39,7 @@ export function SessionNotice({ session }) {
           <Button
             variant="secondary"
             disabled={!retryReady}
-            onClick={session.retrySignOut}
+            onClick={() => session.retrySignOut(auth.logoutMarker)}
           >
             Retry server sign-out
           </Button>

@@ -25,11 +25,16 @@ function readJson(response) {
     return undefined;
   }
   try {
-    return JSON.parse(response.data, (_, value, context) =>
-      typeof value === "number" && !Number.isSafeInteger(value)
-        ? context.source
-        : value,
-    );
+    return JSON.parse(response.data, (_, value, context) => {
+      if (typeof value !== "number") return value;
+      const source = context?.source;
+      if (typeof source !== "string") {
+        throw new TypeError("JSON numeric token source is unavailable");
+      }
+      return /^-?\d+$/.test(source) && Number.isSafeInteger(value)
+        ? value
+        : source;
+    });
   } catch {
     return undefined;
   }

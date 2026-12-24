@@ -87,7 +87,7 @@ export function createTabCoordination(browser = window) {
         const event = { id: browser.crypto.randomUUID(), blocked };
         browser.localStorage.setItem(markerKey, JSON.stringify(event));
         storageFailed = false;
-        observed = read();
+        observed = { ...event, readable: true };
         try {
           channel?.postMessage("invalidate");
         } catch {

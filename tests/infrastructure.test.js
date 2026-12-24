@@ -248,6 +248,7 @@ describe("Axios transport", () => {
         makeResponse(200, "<html></html>", { "content-type": "text/html" }),
       )
       .mockResolvedValueOnce(makeResponse(200, "<html></html>"))
+      .mockResolvedValueOnce(makeResponse(200, '{"amount":01}'))
       .mockRejectedValueOnce(new CanceledError())
       .mockRejectedValueOnce(new AxiosError("offline"));
     const request = createTransport(axios.create({ adapter }));
@@ -260,8 +261,95 @@ describe("Axios transport", () => {
     expect(await read()).toEqual({ status: 204, pending: false, data: null });
     expect((await read()).error.status).toBe("INVALID_RESPONSE");
     expect((await read()).error.status).toBe("INVALID_RESPONSE");
+    expect((await read()).error.status).toBe("INVALID_RESPONSE");
     expect((await read()).error.status).toBe("CANCELLED");
     expect((await read()).error.status).toBe("NETWORK");
+  });
+
+  it("retains the exact amount token through decoding and INR display", async () => {
+    const adapter = vi.fn().mockResolvedValue(
+      makeResponse(
+        200,
+        `{
+      "page":2,"total":7,"amounts":[
+        {"amount":1000000000000000.01},
+        {"amount":1000000000000000.99},
+        {"amount":-1000000000000000.01},
+        {"amount":1000000000000000},
+        {"amount":1000000000000000.00},
+        {"amount":12504.60},
+        {"amount":9007199254740993},
+        {"amount":99999999999999999.99},
+        {"amount":0.01}
+      ],
+      "nested":{"values":[1e3,2E-3,1.001,"001.00","1e3",0]}
+    }`,
+      ),
+    );
+    const request = createTransport(axios.create({ adapter }));
+    const { data } = await request({ path: "/resource" });
+    expect(data).toMatchObject({
+      page: 2,
+      total: 7,
+      nested: { values: ["1e3", "2E-3", "1.001", "001.00", "1e3", 0] },
+    });
+    const expected = [
+      ["1000000000000000.01", "₹1,00,00,00,00,00,00,000.01"],
+      ["1000000000000000.99", "₹1,00,00,00,00,00,00,000.99"],
+      ["-1000000000000000.01", "-₹1,00,00,00,00,00,00,000.01"],
+      [1000000000000000, "₹1,00,00,00,00,00,00,000.00"],
+      ["1000000000000000.00", "₹1,00,00,00,00,00,00,000.00"],
+      ["12504.60", "₹12,504.60"],
+      ["9007199254740993", "₹9,00,71,99,25,47,40,993.00"],
+      ["99999999999999999.99", "₹99,99,99,99,99,99,99,999.99"],
+      ["0.01", "₹0.01"],
+    ];
+    expect(data.amounts.map(({ amount }) => amount)).toEqual(
+      expected.map(([amount]) => amount),
+    );
+    for (const [index, [original, formatted]] of expected.entries()) {
+      const actual = formatInr(data.amounts[index].amount);
+      expect(actual).toBe(formatInr(String(original)));
+      expect(actual).toBe(formatted);
+    }
+    for (const value of data.nested.values.slice(0, 3)) {
+      expect(formatInr(value)).toBe("Unavailable");
+    }
+  });
+
+  it("fails closed for numeric payloads without reviver source and keeps string-only identity responses", async () => {
+    const parse = JSON.parse;
+    vi.spyOn(JSON, "parse").mockImplementation((input, reviver) =>
+      typeof reviver === "function"
+        ? parse(input, function (key, value) {
+            return reviver.call(this, key, value);
+          })
+        : parse(input),
+    );
+    const adapter = vi
+      .fn()
+      .mockResolvedValueOnce(
+        makeResponse(200, '{"amount":1000000000000000.01}'),
+      )
+      .mockResolvedValueOnce(makeResponse(200, '{"page":1}'))
+      .mockResolvedValueOnce(
+        makeResponse(
+          200,
+          '{"userId":"1234","role":"CUSTOMER","status":"ACTIVE"}',
+        ),
+      );
+    const request = createTransport(axios.create({ adapter }));
+    expect((await request({ path: "/resource" })).error.status).toBe(
+      "INVALID_RESPONSE",
+    );
+    expect((await request({ path: "/resource" })).error.status).toBe(
+      "INVALID_RESPONSE",
+    );
+    expect((await request({ path: "/auth/me" })).data).toEqual({
+      userId: "1234",
+      role: "CUSTOMER",
+      status: "ACTIVE",
+    });
   });
 
   it.each([400, 401, 403, 404, 409, 422, 429, 500, 503])(
