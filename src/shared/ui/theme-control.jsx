@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
-import { ChevronDown, Monitor, Moon, Sun } from "lucide-react";
+import { DropdownMenu } from "radix-ui";
+import { ChevronRight, ChevronDown, Monitor, Moon, Sun } from "lucide-react";
 import { Button } from "./button";
 import { Menu } from "./menu";
 
@@ -32,5 +33,38 @@ export function ThemeControl({ theme }) {
       onValueChange={theme.set}
       options={themes}
     />
+  );
+}
+
+export function ThemeMenu({ theme }) {
+  const preference = useSyncExternalStore(theme.subscribe, theme.get);
+  return (
+    <DropdownMenu.Sub>
+      <DropdownMenu.SubTrigger className="menu-item">
+        Theme <ChevronRight size={16} aria-hidden="true" />
+      </DropdownMenu.SubTrigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.SubContent
+          sideOffset={4}
+          className="menu"
+          aria-label="Theme"
+        >
+          <DropdownMenu.RadioGroup value={preference} onValueChange={theme.set}>
+            {themes.map(({ value, label }) => (
+              <DropdownMenu.RadioItem
+                key={value}
+                className="menu-item"
+                value={value}
+              >
+                <span className="menu-indicator">
+                  <DropdownMenu.ItemIndicator>✓</DropdownMenu.ItemIndicator>
+                </span>
+                {label}
+              </DropdownMenu.RadioItem>
+            ))}
+          </DropdownMenu.RadioGroup>
+        </DropdownMenu.SubContent>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Sub>
   );
 }

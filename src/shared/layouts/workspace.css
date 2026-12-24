@@ -102,14 +102,25 @@
 .workspace[data-density="admin"] .state-panel {
   padding: 16px;
 }
-.identity-avatar {
-  width: 32px;
-  height: 32px;
+.profile-control {
+  width: 44px;
+  height: 44px;
   display: grid;
   place-items: center;
-  border: 1px solid var(--border);
+  border: 1px solid var(--input-border);
   border-radius: 50%;
   color: var(--accent);
+  overflow: hidden;
+}
+.profile-control img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.profile-name {
+  max-width: 24ch;
+  padding: 8px;
+  overflow-wrap: anywhere;
 }
 
 .staff-mobile,
@@ -158,9 +169,6 @@
   .workspace-top {
     padding-inline: 12px;
     gap: 4px 8px;
-  }
-  .workspace-top .identity-avatar {
-    display: none;
   }
   .workspace-context {
     order: 3;

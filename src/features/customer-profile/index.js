@@ -1,0 +1,1 @@
+export { createCustomerAvatar } from "./avatar";

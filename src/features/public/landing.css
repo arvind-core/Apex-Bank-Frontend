@@ -248,9 +248,9 @@
   font-size: 0.875rem;
 }
 
-@media (max-width: 850px) {
+@media (max-width: 960px) {
   .public-nav,
-  .header-signin {
+  .public-toolbar .header-signin {
     display: none;
   }
   .public-menu {

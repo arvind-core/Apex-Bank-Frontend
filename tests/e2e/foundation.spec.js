@@ -54,6 +54,11 @@ const test = base.extend({
     const calls = [];
     const problems = [];
     const handlers = new Map([
+      [
+        "/api/v1/customers/me",
+        (route) =>
+          route.fulfill({ json: { profilePhoto: { available: false } } }),
+      ],
       [health, (route) => route.fulfill({ json: { status: "UP" } })],
     ]);
     context.on("weberror", (error) => problems.push(error.error().message));
@@ -109,8 +114,17 @@ async function screenshot(page, testInfo, name) {
   });
 }
 
+async function openSignOut(page) {
+  await page.getByRole("button", { name: "Profile", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Sign out" }).click();
+}
+
 async function theme(page, mode) {
-  await page.getByRole("button", { name: /^Theme:/ }).click();
+  const profile = page.getByRole("button", { name: "Profile", exact: true });
+  if (await profile.isVisible()) {
+    await profile.click();
+    await page.getByRole("menuitem", { name: "Theme" }).press("ArrowRight");
+  } else await page.getByRole("button", { name: /^Theme:/ }).click();
   await page.getByRole("menuitemradio", { name: mode }).click();
 }
 
@@ -190,7 +204,18 @@ test("public navigation, keyboard focus, reload, and liveness failure isolation"
   await expect(page.getByRole("main")).toBeFocused();
   await page.getByRole("link", { name: "Customer sign in" }).click();
   await expect(page).toHaveTitle("Customer sign in | Apex Bank");
-  await expect(page.getByRole("textbox")).toHaveCount(0);
+  await expect(page.getByRole("textbox", { name: "User ID" })).toHaveAttribute(
+    "autocomplete",
+    "username",
+  );
+  await expect(page.getByLabel("Password", { exact: true })).toHaveAttribute(
+    "autocomplete",
+    "current-password",
+  );
+  await expect(page.getByRole("link", { name: "Register" })).toHaveAttribute(
+    "href",
+    "/register",
+  );
   await page.goto("/missing-page");
   await expect(
     page.getByRole("heading", { name: "Page not found" }),
@@ -353,10 +378,12 @@ test("verified customer navigation, both themes, dialog and inaccessible destina
   await theme(page, "Light");
   await accessibility(page);
   await screenshot(page, testInfo, "customer-light");
-  await page.getByRole("button", { name: "Sign out" }).click();
+  await openSignOut(page);
   await expect(page.getByRole("dialog", { name: "Sign out?" })).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("button", { name: "Sign out" })).toBeFocused();
+  await expect(
+    page.getByRole("button", { name: "Profile", exact: true }),
+  ).toBeFocused();
   expect(backend.calls.find(({ path }) => path === me)).toMatchObject({
     method: "GET",
     body: null,
@@ -474,7 +501,7 @@ test("two tabs serialize rotation and logout and discard the late credential", a
   const other = await context.newPage();
   await other.goto("/customer/dashboard");
   await rotationStarted.promise;
-  await page.getByRole("button", { name: "Sign out" }).click();
+  await openSignOut(page);
   await page
     .getByRole("dialog")
     .getByRole("button", { name: "Sign out" })
@@ -506,7 +533,7 @@ test("failed logout stays visible until a deliberate retry returns 204", async (
     route.fulfill({ status: 503, json: { code: "SESSION_UNAVAILABLE" } }),
   );
   await page.goto("/customer/dashboard");
-  await page.getByRole("button", { name: "Sign out" }).click();
+  await openSignOut(page);
   await page
     .getByRole("dialog")
     .getByRole("button", { name: "Sign out" })
@@ -593,7 +620,7 @@ test("logout invalidates another tab through storage when BroadcastChannel is un
   await expect(
     other.getByRole("heading", { name: "Customer dashboard" }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Sign out" }).click();
+  await openSignOut(page);
   await page
     .getByRole("dialog")
     .getByRole("button", { name: "Sign out" })
@@ -602,4 +629,710 @@ test("logout invalidates another tab through storage when BroadcastChannel is un
   await expect(
     other.getByRole("heading", { name: "Customer sign in" }),
   ).toBeVisible();
+});
+
+const api = "/api/v1";
+const challengeId = "55555555-5555-4555-8555-555555555555";
+const digits = "001234";
+const syntheticId = "sample-customer";
+const originalPassword = "Synthetic password only";
+const changedPassword = "Another synthetic password";
+
+function pending(status, codeLength = digits.length) {
+  const now = Date.now();
+  return {
+    status,
+    challengeId,
+    codeLength,
+    expiresAt: new Date(now + 300_000).toISOString(),
+    serverTime: new Date(now).toISOString(),
+    resendAvailableAt: new Date(now).toISOString(),
+  };
+}
+
+function proof(purpose) {
+  return { ...pending("VERIFIED"), purpose };
+}
+
+function authHandlers(backend, role = "CUSTOMER") {
+  const root = role === "CUSTOMER" ? "/auth" : "/auth/employee";
+  const { userId } = identity[role];
+  backend.handlers.set(api + root + "/login", (route) =>
+    route.fulfill({ json: pending("SECOND_FACTOR_REQUIRED") }),
+  );
+  backend.handlers.set(api + root + "/verify-second-factor", (route) =>
+    route.fulfill({
+      json: {
+        ...sessionToken(5),
+        status: "AUTHENTICATED",
+        user: { userId, role },
+      },
+    }),
+  );
+  backend.handlers.set(me, (route) => route.fulfill({ json: identity[role] }));
+  backend.handlers.set(api + root + "/logout", (route) =>
+    route.fulfill({ status: 204 }),
+  );
+}
+
+async function fillForm(page, values) {
+  for (const [label, value] of Object.entries(values)) {
+    const input = page.getByLabel(label, { exact: true });
+    await input.fill(value);
+    await expect(input).toHaveValue(value);
+  }
+}
+
+async function typeCode(page, code = digits) {
+  await page.getByLabel("Verification code", { exact: true }).fill(code);
+  await page.getByRole("button", { name: "Verify code" }).click();
+}
+
+async function login(page, audience = "customer") {
+  const prefix = audience === "employee" ? "/employee" : "";
+  await page.goto(prefix + "/login");
+  await fillForm(page, { "User ID": syntheticId, Password: originalPassword });
+  await page.getByLabel("Password", { exact: true }).press("Enter");
+  await expect(
+    page.getByRole("heading", { name: "Verify your email code" }),
+  ).toBeFocused();
+}
+
+test("registers with a retryable completion, signs in, changes password and signs out", async ({
+  page,
+  backend,
+}) => {
+  authHandlers(backend);
+  let registrations = 0;
+  const verifiedProof = api + "/auth/challenges/" + challengeId + "/verify";
+  const registerPath = api + "/auth/register";
+  const finishPath = api + "/auth/verify-registration";
+  const change = api + "/auth/change-password";
+  const startReceived = deferred();
+  const proceed = deferred();
+  backend.handlers.set(registerPath, async (route) => {
+    startReceived.resolve();
+    await proceed.promise;
+    return route.fulfill({
+      status: 202,
+      json: pending("VERIFICATION_REQUIRED"),
+    });
+  });
+  backend.handlers.set(verifiedProof, (route) =>
+    route.fulfill({
+      json: proof(
+        route.request().headers().authorization
+          ? "CHANGE_PASSWORD"
+          : "REGISTER_CUSTOMER",
+      ),
+    }),
+  );
+  backend.handlers.set(finishPath, (route) =>
+    ++registrations === 1
+      ? route.abort("failed")
+      : route.fulfill({ status: 201, json: { status: "REGISTERED" } }),
+  );
+  backend.handlers.set(change, (route) =>
+    route.request().postDataJSON().verificationChallengeId
+      ? route.fulfill({ status: 204 })
+      : route.fulfill({ status: 202, json: pending("SECOND_FACTOR_REQUIRED") }),
+  );
+  await page.goto("/register");
+  await accessibility(page);
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(page.getByText("Enter your full name.")).toBeVisible();
+  await fillForm(page, {
+    "Full name": "Sample Customer",
+    "Date of birth": "2000-02-29",
+    "Email address": "example@example.test",
+    "Mobile number": "6123456789",
+  });
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await fillForm(page, {
+    "Address line 1": "1 Example Road",
+    City: "Pune",
+    "State or region": "Maharashtra",
+    "Postal code": "012-345",
+  });
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await fillForm(page, {
+    "User ID": syntheticId,
+    "New password": originalPassword,
+    "Confirm new password": originalPassword,
+  });
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Review your details" }),
+  ).toBeFocused();
+  await expect(page.getByText(originalPassword, { exact: true })).toHaveCount(
+    0,
+  );
+  await page
+    .getByRole("button", { name: "Continue to email verification" })
+    .click();
+  await startReceived.promise;
+  await expect(
+    page.getByRole("button", { name: "Please wait…" }),
+  ).toBeDisabled();
+  await page.keyboard.press("Enter");
+  proceed.resolve();
+  await expect(
+    page.getByRole("heading", { name: "Verify your email code" }),
+  ).toBeFocused();
+  await theme(page, "Light");
+  await accessibility(page);
+  await typeCode(page);
+  await page.getByRole("button", { name: "Complete registration" }).click();
+  await expect(page.getByRole("alert")).toContainText(
+    "result could not be confirmed",
+  );
+  await page.getByRole("button", { name: "Complete registration" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Registration complete" }),
+  ).toBeVisible();
+  const registrationsSent = backend.calls.filter(
+    ({ path }) => path === registerPath,
+  );
+  expect(registrationsSent).toHaveLength(1);
+  expect(JSON.parse(registrationsSent[0].body)).toEqual({
+    fullName: "Sample Customer",
+    dateOfBirth: "2000-02-29",
+    email: "example@example.test",
+    phoneNumber: "6123456789",
+    loginId: syntheticId,
+    password: originalPassword,
+    address: {
+      line1: "1 Example Road",
+      city: "Pune",
+      state: "Maharashtra",
+      postalCode: "012-345",
+      country: "IN",
+    },
+  });
+  const finishes = backend.calls.filter(({ path }) => path === finishPath);
+  expect(finishes).toHaveLength(2);
+  expect(finishes[0].headers["idempotency-key"]).toMatch(/^[a-f0-9-]{36}$/);
+  expect(finishes[0].headers["idempotency-key"]).toBe(
+    finishes[1].headers["idempotency-key"],
+  );
+  expect(finishes.map(({ body }) => JSON.parse(body))).toEqual(
+    Array(2).fill({ verificationChallengeId: challengeId }),
+  );
+  await page.getByRole("link", { name: "Go to customer sign in" }).click();
+  await accessibility(page);
+  await fillForm(page, { "User ID": syntheticId, Password: originalPassword });
+  await page.getByRole("button", { name: "Continue" }).click();
+  await typeCode(page);
+  await expect(page).toHaveURL("/customer/dashboard");
+  await page.getByRole("button", { name: "Profile", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Security" }).click();
+  await expect(page).toHaveURL("/customer/security");
+  await fillForm(page, {
+    "Current password": originalPassword,
+    "New password": changedPassword,
+    "Confirm new password": changedPassword,
+  });
+  await page
+    .getByRole("button", { name: "Continue to email verification" })
+    .click();
+  await typeCode(page);
+  await page.getByRole("button", { name: "Change password" }).click();
+  await expect(page).toHaveURL("/login");
+  await expect(page.getByRole("status")).toContainText("Password changed");
+  for (const call of backend.calls.filter(({ path }) => path === change)) {
+    expect(call.headers.authorization).toBe("Bearer test-bearer-5");
+    expect(JSON.parse(call.body)).toMatchObject({
+      currentPassword: originalPassword,
+      newPassword: changedPassword,
+    });
+  }
+  await fillForm(page, { "User ID": syntheticId, Password: changedPassword });
+  await page.getByRole("button", { name: "Continue" }).click();
+  await typeCode(page);
+  await expect(page).toHaveURL("/customer/dashboard");
+  await openSignOut(page);
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Sign out" })
+    .click();
+  await expect(page).toHaveURL("/login");
+  await expect
+    .poll(() => backend.calls.filter(({ path }) => path === logout).length)
+    .toBe(1);
+  cookieCall(backend.calls.find(({ path }) => path === logout));
+});
+
+for (const role of ["MANAGER", "ADMIN"]) {
+  test(`signs an employee into their verified ${role} workspace after an incorrect code`, async ({
+    page,
+    backend,
+  }) => {
+    authHandlers(backend, role);
+    const verifyPath = api + "/auth/employee/verify-second-factor";
+    const verify = backend.handlers.get(verifyPath);
+    backend.handlers.set(verifyPath, (route) =>
+      route.request().postDataJSON().code === digits
+        ? verify(route)
+        : route.fulfill({ status: 400, json: { code: "INVALID_OTP" } }),
+    );
+    const resendPath =
+      api + "/auth/employee/challenges/" + challengeId + "/resend";
+    backend.handlers.set(resendPath, (route) =>
+      route.fulfill({
+        json: { ...pending("SECOND_FACTOR_REQUIRED"), resendOutcome: "REUSED" },
+      }),
+    );
+    await login(page, "employee");
+    await accessibility(page);
+    await page.getByRole("button", { name: "Request another code" }).click();
+    await expect(page.getByRole("status")).toContainText(
+      "still use your current code",
+    );
+    await typeCode(page, "009999");
+    await expect(page.getByRole("alert")).toContainText("did not match");
+    await expect(page.getByLabel("Verification code")).toHaveValue("");
+    await typeCode(page);
+    await expect(page).toHaveURL(`/${role.toLowerCase()}/dashboard`);
+    const calls = backend.calls.filter(({ path }) => path === verifyPath);
+    expect(calls.map(({ body }) => JSON.parse(body))).toEqual([
+      { challengeId, code: "009999" },
+      { challengeId, code: digits },
+    ]);
+    expect(calls.every(({ headers }) => !headers.authorization)).toBe(true);
+    const resend = backend.calls.find(({ path }) => path === resendPath);
+    expect(resend.body).toBeNull();
+    expect(resend.headers["content-type"]).toBeUndefined();
+  });
+}
+
+test("accepts a manual employee invitation and completes employee and customer recovery", async ({
+  page,
+  backend,
+}) => {
+  const invitation = api + "/auth/employee/accept-invitation";
+  const recoveryVerify = api + "/auth/employee/recovery/verify";
+  backend.handlers.set(invitation, (route) => route.fulfill({ status: 204 }));
+  backend.handlers.set(api + "/auth/employee/forgot-password", (route) =>
+    route.fulfill({ json: pending("VERIFICATION_REQUIRED", 8) }),
+  );
+  backend.handlers.set(recoveryVerify, (route) =>
+    route.fulfill({ status: 204 }),
+  );
+  backend.handlers.set(api + "/auth/employee/reset-password", (route) =>
+    route.fulfill({ status: 204 }),
+  );
+  backend.handlers.set(api + "/auth/forgot-user-id", (route) =>
+    route.fulfill({ status: 202, json: pending("VERIFICATION_REQUIRED") }),
+  );
+  backend.handlers.set(
+    api + "/auth/challenges/" + challengeId + "/verify",
+    (route) =>
+      route.fulfill({
+        json: { ...proof("FORGOT_USER_ID"), loginId: "unrendered-sentinel" },
+      }),
+  );
+  await page.goto("/employee/accept-invitation");
+  await fillForm(page, {
+    "Invitation reference": challengeId,
+    "Invitation secret": " Synthetic Exact Secret ",
+    "New password": originalPassword,
+    "Confirm new password": originalPassword,
+  });
+  await page.getByRole("button", { name: "Accept invitation" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Invitation accepted" }),
+  ).toBeVisible();
+  expect(
+    JSON.parse(backend.calls.find(({ path }) => path === invitation).body),
+  ).toEqual({
+    invitationReference: challengeId,
+    invitationSecret: " Synthetic Exact Secret ",
+    newPassword: originalPassword,
+  });
+  await page.getByRole("link", { name: "Go to employee sign in" }).click();
+  await page.getByRole("link", { name: "Forgot password?" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Reset your password", exact: true }),
+  ).toBeVisible();
+  await fillForm(page, { "User ID": syntheticId });
+  await page
+    .getByRole("button", { name: "Continue to email verification" })
+    .click();
+  await typeCode(page, "00012345");
+  await expect(
+    page.getByRole("heading", { name: "Choose a new password" }),
+  ).toBeFocused();
+  await fillForm(page, {
+    "New password": changedPassword,
+    "Confirm new password": changedPassword,
+  });
+  await page
+    .getByRole("button", { name: "Reset password", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Password reset" }),
+  ).toBeVisible();
+  await page.goto("/forgot-user-id");
+  await fillForm(page, { "Email address": "unknown@example.test" });
+  await page
+    .getByRole("button", { name: "Continue to email verification" })
+    .click();
+  await typeCode(page);
+  await expect(
+    page.getByRole("heading", { name: "Verification complete" }),
+  ).toBeVisible();
+  await expect(page.getByText("unrendered-sentinel")).toHaveCount(0);
+  expect(
+    backend.calls.some(({ path }) =>
+      [refresh, employeeRefresh, me].includes(path),
+    ),
+  ).toBe(false);
+});
+
+test("keeps a customer avatar through navigation, reloads it with the restored identity and clears it on another tab's logout", async ({
+  page,
+  context,
+  backend,
+}) => {
+  verified(backend, "CUSTOMER");
+  const path = api + "/customer-profile-photos/view/" + "a".repeat(43);
+  const data = await page.evaluate(
+    () =>
+      document.createElement("canvas").toDataURL("image/jpeg").split(",")[1],
+  );
+  backend.handlers.set(api + "/customers/me", (route) =>
+    route.fulfill({
+      json: {
+        nickname: "Sample",
+        profilePhoto: { available: true, url: path },
+      },
+    }),
+  );
+  backend.handlers.set(path, (route) =>
+    route.fulfill({
+      contentType: "image/jpeg",
+      body: Buffer.from(data, "base64"),
+    }),
+  );
+  backend.handlers.set(logout, (route) => route.fulfill({ status: 204 }));
+  await page.goto("/customer/dashboard");
+  const profile = page.getByRole("button", { name: "Profile", exact: true });
+  const photo = profile.locator("img");
+  await expect(photo).toHaveAttribute("src", /^blob:/);
+  const url = await photo.getAttribute("src");
+  await profile.click();
+  await page.getByRole("menuitem", { name: "Security" }).click();
+  await expect(page).toHaveURL("/customer/security");
+  await theme(page, "Light");
+  await expect(photo).toHaveAttribute("src", url);
+  expect(backend.calls.filter((entry) => entry.path === path)).toHaveLength(1);
+  await page.reload();
+  await expect(photo).toHaveAttribute("src", /^blob:/);
+  await expect(photo).not.toHaveAttribute("src", url);
+  const other = await context.newPage();
+  await other.goto("/customer/dashboard");
+  await openSignOut(other);
+  await other
+    .getByRole("dialog")
+    .getByRole("button", { name: "Sign out" })
+    .click();
+  await expect(page).toHaveURL("/login");
+  await expect(photo).toHaveCount(0);
+  expect(
+    backend.calls
+      .filter((entry) => entry.path === path)
+      .every(
+        ({ headers }) =>
+          headers.accept === "image/jpeg" &&
+          headers.authorization === "Bearer test-bearer-1",
+      ),
+  ).toBe(true);
+});
+
+test("recovers the guarded employee Security destination and changes the employee password with a verified bearer", async ({
+  page,
+  backend,
+}) => {
+  authHandlers(backend, "MANAGER");
+  backend.handlers.set(employeeRefresh, (route) =>
+    route.fulfill({ status: 401, json: { code: "INVALID_REFRESH_TOKEN" } }),
+  );
+  const change = api + "/auth/employee/change-password";
+  const verify = change + "/" + challengeId + "/verify";
+  backend.handlers.set(change, (route) =>
+    route.request().postDataJSON().verificationChallengeId
+      ? route.fulfill({ status: 204 })
+      : route.fulfill({ status: 202, json: pending("SECOND_FACTOR_REQUIRED") }),
+  );
+  backend.handlers.set(verify, (route) => route.fulfill({ json: proof() }));
+  await page.goto("/manager/security");
+  await expect(
+    page.getByRole("heading", { name: "Employee sign in" }),
+  ).toBeVisible();
+  expect(await page.evaluate(() => history.state?.usr)).toBeFalsy();
+  await fillForm(page, { "User ID": syntheticId, Password: originalPassword });
+  await page.getByRole("button", { name: "Continue" }).click();
+  await typeCode(page);
+  await expect(page).toHaveURL("/manager/security");
+  await fillForm(page, {
+    "Current password": originalPassword,
+    "New password": changedPassword,
+    "Confirm new password": changedPassword,
+  });
+  await page
+    .getByRole("button", { name: "Continue to email verification" })
+    .click();
+  await page.getByRole("button", { name: "Request another code" }).click();
+  await expect(page.getByRole("status")).toContainText(
+    "Code request processed",
+  );
+  await typeCode(page);
+  await page
+    .getByRole("button", { name: "Change password", exact: true })
+    .click();
+  await expect(page).toHaveURL("/employee/login");
+  const operations = backend.calls.filter(({ path }) =>
+    [change, verify].includes(path),
+  );
+  const passwords = {
+    currentPassword: originalPassword,
+    newPassword: changedPassword,
+  };
+  expect(operations.map(({ body }) => JSON.parse(body))).toEqual([
+    passwords,
+    passwords,
+    { code: digits },
+    { ...passwords, verificationChallengeId: challengeId },
+  ]);
+  expect(
+    operations.every(
+      ({ headers }) => headers.authorization === "Bearer test-bearer-5",
+    ),
+  ).toBe(true);
+  expect(backend.calls.some(({ path }) => path === api + "/customers/me")).toBe(
+    false,
+  );
+});
+
+test("clears an unfinished public challenge on navigation, reload and a superseding tab sign-in", async ({
+  page,
+  backend,
+  context,
+}) => {
+  authHandlers(backend);
+  await login(page);
+  await page.reload();
+  await expect(page.getByLabel("User ID")).toHaveValue("");
+  await expect(page.getByLabel("Verification code")).toHaveCount(0);
+  expect(
+    backend.calls.some(({ path }) => path === refresh || path === me),
+  ).toBe(false);
+  await login(page);
+  const sidebar = await context.newPage();
+  await login(sidebar);
+  await typeCode(sidebar);
+  await expect(sidebar).toHaveURL("/customer/dashboard");
+  await expect(page.getByLabel("User ID")).toHaveValue("");
+  await expect(page.getByLabel("Verification code")).toHaveCount(0);
+  expect(
+    backend.calls.filter(
+      ({ path }) => path === api + "/auth/verify-second-factor",
+    ),
+  ).toHaveLength(1);
+});
+
+test("clears a rotated code and requires a fresh sign-in after a lost second-factor result", async ({
+  page,
+  backend,
+}) => {
+  authHandlers(backend);
+  const resendPath = api + "/auth/challenges/" + challengeId + "/resend";
+  const verifyPath = api + "/auth/verify-second-factor";
+  let resends = 0;
+  backend.handlers.set(resendPath, (route) =>
+    ++resends === 1
+      ? route.fulfill({ status: 429, json: { code: "RATE_LIMIT_EXCEEDED" } })
+      : route.fulfill({
+          json: { ...pending("RESENT", 8), resendOutcome: "REQUESTED" },
+        }),
+  );
+  backend.handlers.set(verifyPath, (route) => route.abort("failed"));
+  await login(page);
+  const input = page.getByLabel("Verification code");
+  await input.fill(digits);
+  await page.getByRole("button", { name: "Request another code" }).click();
+  await expect(page.getByRole("alert")).toContainText("Too many attempts");
+  await expect(input).toHaveValue(digits);
+  await page.getByRole("button", { name: "Request another code" }).click();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Code request processed." }),
+  ).toBeVisible();
+  await expect(input).toHaveValue("");
+  await typeCode(page, "00012345");
+  await expect(page.getByRole("alert")).toContainText(
+    "result could not be confirmed",
+  );
+  await expect(page.getByRole("button", { name: "Verify code" })).toHaveCount(
+    0,
+  );
+  await page.getByRole("button", { name: "Start again" }).click();
+  await expect(page.getByLabel("Password", { exact: true })).toHaveValue("");
+  expect(backend.calls.filter(({ path }) => path === verifyPath)).toHaveLength(
+    1,
+  );
+  expect(
+    backend.calls.some(({ path }) =>
+      [refresh, employeeRefresh, me].includes(path),
+    ),
+  ).toBe(false);
+});
+
+test("resumes an already verified Admin password change and renews expired credentials before confirmation", async ({
+  page,
+  backend,
+}) => {
+  const change = api + "/auth/employee/change-password";
+  const confirmHeading = page.getByRole("heading", {
+    name: "Confirm password change",
+  });
+  const fields = {
+    "Current password": originalPassword,
+    "New password": changedPassword,
+    "Confirm new password": changedPassword,
+  };
+  let time = Date.now();
+  let rotations = 0;
+  const advance = async () => {
+    time += 300_000;
+    await page.clock.setFixedTime(time);
+  };
+  await page.clock.setFixedTime(time);
+  backend.handlers.set(employeeRefresh, (route) =>
+    route.fulfill({
+      json: {
+        ...sessionToken(++rotations),
+        expiresAt: new Date(time + 300_000).toISOString(),
+      },
+    }),
+  );
+  backend.handlers.set(me, (route) => route.fulfill({ json: identity.ADMIN }));
+  let submissions = 0;
+  backend.handlers.set(change, (route) => {
+    if (route.request().postDataJSON().verificationChallengeId)
+      return route.fulfill({ status: 204 });
+    return route.fulfill({
+      status: 202,
+      json:
+        ++submissions === 1
+          ? pending("SECOND_FACTOR_REQUIRED")
+          : {
+              ...proof(),
+              consumptionExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+            },
+    });
+  });
+  backend.handlers.set(change + "/" + challengeId + "/verify", (route) =>
+    route.fulfill({ json: proof() }),
+  );
+
+  await page.goto("/admin/security");
+  await expect(page.getByRole("heading", { name: "Security" })).toBeVisible();
+  await advance();
+  await fillForm(page, fields);
+  await page
+    .getByRole("button", { name: "Continue to email verification" })
+    .click();
+  await typeCode(page);
+  await expect(confirmHeading).toBeVisible();
+  await page.getByRole("button", { name: "Start again" }).click();
+  await expect(
+    page.getByLabel("Current password", { exact: true }),
+  ).toHaveValue("");
+  await fillForm(page, fields);
+  await page
+    .getByRole("button", { name: "Continue to email verification" })
+    .click();
+  await expect(confirmHeading).toBeFocused();
+  await expect(
+    page.getByRole("heading", { name: "Verify your email code" }),
+  ).toHaveCount(0);
+
+  const completions = () =>
+    backend.calls.filter(
+      ({ path, body }) =>
+        path === change && JSON.parse(body).verificationChallengeId,
+    );
+  expect(completions()).toHaveLength(0);
+  await advance();
+  await page
+    .getByRole("button", { name: "Change password", exact: true })
+    .click();
+  await expect(page).toHaveURL("/employee/login");
+  await expect(
+    page.getByRole("heading", { name: "Employee sign in" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("status").filter({
+      hasText: "Password changed. Sign in with your new password.",
+    }),
+  ).toBeVisible();
+  expect(completions()).toHaveLength(1);
+  expect(completions()[0].headers.authorization).toBe("Bearer test-bearer-3");
+  const ordered = backend.calls.filter(({ path }) =>
+    [
+      employeeRefresh,
+      me,
+      change,
+      change + "/" + challengeId + "/verify",
+    ].includes(path),
+  );
+  expect(
+    ordered.map(({ path, headers }) => [path, headers.authorization]),
+  ).toEqual([
+    [employeeRefresh, undefined],
+    [me, "Bearer test-bearer-1"],
+    [employeeRefresh, undefined],
+    [me, "Bearer test-bearer-2"],
+    [change, "Bearer test-bearer-2"],
+    [change + "/" + challengeId + "/verify", "Bearer test-bearer-2"],
+    [change, "Bearer test-bearer-2"],
+    [employeeRefresh, undefined],
+    [me, "Bearer test-bearer-3"],
+    [change, "Bearer test-bearer-3"],
+  ]);
+  ordered.filter(({ path }) => path === employeeRefresh).forEach(cookieCall);
+  expect(
+    ordered
+      .filter(({ path }) => path === me)
+      .every(({ body }) => body === null),
+  ).toBe(true);
+});
+
+test("an explicit invalid bearer on a customer password-change POST requires sign-in without replay", async ({
+  page,
+  backend,
+}) => {
+  verified(backend, "CUSTOMER");
+  const change = api + "/auth/change-password";
+  backend.handlers.set(change, (route) =>
+    route.fulfill({
+      status: 401,
+      headers: { "WWW-Authenticate": 'Bearer error="invalid_token"' },
+      json: { code: "AUTHENTICATION_REQUIRED" },
+    }),
+  );
+  await page.goto("/customer/security");
+  await fillForm(page, {
+    "Current password": originalPassword,
+    "New password": changedPassword,
+    "Confirm new password": changedPassword,
+  });
+  await page
+    .getByRole("button", { name: "Continue to email verification" })
+    .click();
+  await expect(page).toHaveURL("/login");
+  await expect(page.getByRole("alert")).toContainText("Your session expired");
+  await expect(page.getByLabel("Password", { exact: true })).toHaveValue("");
+  expect(backend.calls.filter(({ path }) => path === change)).toHaveLength(1);
+  expect(backend.calls.filter(({ path }) => path === refresh)).toHaveLength(1);
 });

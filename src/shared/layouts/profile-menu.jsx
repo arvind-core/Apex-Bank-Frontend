@@ -1,0 +1,88 @@
+import { useRef, useState, useSyncExternalStore } from "react";
+import { Link } from "react-router";
+import { UserRound } from "lucide-react";
+import { Button } from "@/shared/ui/button";
+import { Menu, MenuItem } from "@/shared/ui/menu";
+import { ConfirmDialog } from "@/shared/ui/overlay";
+import { ThemeMenu } from "@/shared/ui/theme-control";
+
+const empty = Object.freeze({});
+const noAvatar = { get: () => empty, subscribe: () => () => {} };
+
+export function ProfileMenu({
+  avatar = noAvatar,
+  securityPath,
+  theme,
+  onSignOut,
+}) {
+  const presentation = useSyncExternalStore(avatar.subscribe, avatar.get);
+  const [confirming, setConfirming] = useState(false);
+  const button = useRef(null);
+  const openingDialog = useRef(false);
+  const initials = presentation.label
+    ?.split(/\s+/)
+    .slice(0, 2)
+    .map((name) => [...name][0])
+    .join("")
+    .toLocaleUpperCase("en-IN");
+
+  return (
+    <>
+      <Menu
+        label="Profile"
+        onCloseAutoFocus={(event) => {
+          if (openingDialog.current) event.preventDefault();
+          openingDialog.current = false;
+        }}
+        trigger={
+          <Button
+            ref={button}
+            variant="ghost"
+            className="icon-button profile-control"
+            aria-label="Profile"
+          >
+            {presentation.url ? (
+              <img
+                src={presentation.url}
+                alt=""
+                onError={() => avatar.discard(presentation.url)}
+              />
+            ) : initials ? (
+              <span aria-hidden="true">{initials}</span>
+            ) : (
+              <UserRound aria-hidden="true" />
+            )}
+          </Button>
+        }
+      >
+        {presentation.label && (
+          <div className="profile-name">{presentation.label}</div>
+        )}
+        <ThemeMenu theme={theme} />
+        <MenuItem asChild>
+          <Link to={securityPath}>Security</Link>
+        </MenuItem>
+        <MenuItem
+          onSelect={() => {
+            openingDialog.current = true;
+            setConfirming(true);
+          }}
+        >
+          Sign out
+        </MenuItem>
+      </Menu>
+      <ConfirmDialog
+        open={confirming}
+        onOpenChange={setConfirming}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          button.current?.focus();
+        }}
+        title="Sign out?"
+        description="Signing out closes this workspace."
+        confirmLabel="Sign out"
+        onConfirm={onSignOut}
+      />
+    </>
+  );
+}

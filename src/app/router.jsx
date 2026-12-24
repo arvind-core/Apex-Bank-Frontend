@@ -1,7 +1,7 @@
 import { lazy, Suspense } from "react";
 import { createBrowserRouter } from "react-router";
 import { Landing } from "@/features/public";
-import { SignInEntry } from "@/features/auth";
+import { authRoutes, securityPath } from "./paths";
 import { RoleGate } from "./session-view";
 import {
   Root,
@@ -11,12 +11,15 @@ import {
   RouteError,
 } from "./route-views";
 
+const auth = () => import("@/features/auth/index.js");
 const customer = () => import("@/features/customer/index.js");
 const manager = () => import("@/features/manager/index.js");
 const admin = () => import("@/features/admin/index.js");
 const defer = (load, component) =>
   lazy(async () => ({ default: (await load())[component] }));
 
+const SignInEntry = defer(auth, "SignInEntry");
+const Security = defer(auth, "Security");
 const CustomerWorkspace = defer(customer, "CustomerWorkspace");
 const ManagerWorkspace = defer(manager, "ManagerWorkspace");
 const AdminWorkspace = defer(admin, "AdminWorkspace");
@@ -25,7 +28,7 @@ const ManagerDashboard = defer(manager, "Dashboard");
 const WorkQueue = defer(manager, "WorkQueue");
 const AdminDashboard = defer(admin, "Dashboard");
 
-export function buildRoutes({ theme, session, assignmentSource }) {
+export function buildRoutes({ theme, session, assignmentSource, avatar }) {
   function roleRoute(role, audience, Workspace, pages) {
     return {
       path: role.toLowerCase(),
@@ -38,6 +41,8 @@ export function buildRoutes({ theme, session, assignmentSource }) {
                   key={identity.userId}
                   identity={identity}
                   theme={theme}
+                  avatar={role === "CUSTOMER" ? avatar : undefined}
+                  securityPath={securityPath(role)}
                   onSignOut={session.signOut}
                   assignmentSource={assignmentSource}
                 />
@@ -46,7 +51,18 @@ export function buildRoutes({ theme, session, assignmentSource }) {
           )}
         </RoleGate>
       ),
-      children: pages,
+      children: [
+        ...pages,
+        {
+          path: "security",
+          element: (
+            <Suspense fallback={<p role="status">Opening security…</p>}>
+              <Security audience={audience} session={session} />
+            </Suspense>
+          ),
+          handle: { title: "Security", documentTitle: "Security | Apex Bank" },
+        },
+      ],
     };
   }
   const page = (path, Component, title, documentTitle) => ({
@@ -60,16 +76,17 @@ export function buildRoutes({ theme, session, assignmentSource }) {
       errorElement: <RouteError />,
       children: [
         { index: true, element: <Landing theme={theme} /> },
-        {
-          path: "login",
-          element: <SignInEntry theme={theme} />,
-          handle: { documentTitle: "Customer sign in | Apex Bank" },
-        },
-        {
-          path: "employee/login",
-          element: <SignInEntry employee theme={theme} />,
-          handle: { documentTitle: "Employee sign in | Apex Bank" },
-        },
+        ...authRoutes.map(([path, audience, flow, title]) => ({
+          path,
+          element: (
+            <Suspense
+              fallback={<RoleLoading label="Opening authentication…" />}
+            >
+              <SignInEntry {...{ audience, flow, theme, session }} />
+            </Suspense>
+          ),
+          handle: { documentTitle: `${title} | Apex Bank` },
+        })),
         roleRoute("CUSTOMER", "customer", CustomerWorkspace, [
           page(
             "dashboard",

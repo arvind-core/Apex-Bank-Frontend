@@ -6,6 +6,12 @@ import { access, admin, customer, deferred, memoryTabs } from "./fixtures";
 
 const expired = { error: apiError(401), invalidBearer: true };
 const json = (data, status = 200) => ({ status, data });
+const handoff = (token, { userId, role } = customer) =>
+  json({
+    ...access(token),
+    status: "AUTHENTICATED",
+    user: { userId, role },
+  });
 const fail = (status, code, retryAt = 0) => ({
   error: apiError(status, { code }),
   retryAt,
@@ -294,7 +300,7 @@ describe("session coordination", () => {
     expect(auth()).toMatchObject({ status: "signed-out", logout: "confirmed" });
     expect(tabs.read().blocked).toBe(true);
     await session.acceptSignIn("customer", async () =>
-      access("deliberate-signin"),
+      handoff("deliberate-signin"),
     );
     expect(tabs.read().blocked).toBe(false);
     expect(auth()).toMatchObject({
@@ -363,7 +369,7 @@ describe("replacing an unconfirmed logout with deliberate sign-in", () => {
       expect(tabs.read().blocked).toBe(true);
       expect(auth()).toEqual({ status: "pending", audience });
       if (audience === "employee") expect(retryOldLogout()).toBeUndefined();
-      exchange.resolve(access("replacement-bearer"));
+      exchange.resolve(handoff("replacement-bearer", identity));
       expect(await signIn).toBe(true);
       expect(await session.authorizedRequest(read)).toEqual(
         json({ safe: "synthetic" }),
@@ -477,7 +483,7 @@ describe("replacing an unconfirmed logout with deliberate sign-in", () => {
     await started.promise;
     tabs.invalidate(true);
     const otherMarker = tabs.read();
-    exchange.resolve(access("late-exchange"));
+    exchange.resolve(handoff("late-exchange"));
     expect(await signIn).toBe(false);
     expect(tabs.read()).toEqual(otherMarker);
     expect(auth()).toEqual({ status: "signed-out" });
@@ -531,7 +537,11 @@ describe("definitive rejection of a verified customer identity", () => {
       expect(await session.authorizedRequest(profile)).toEqual(
         rejectedIdentity,
       );
-      expect(auth()).toEqual({ status: "signed-out", audience: "customer" });
+      expect(auth()).toEqual({
+        status: "signed-out",
+        audience: "customer",
+        reauthenticate: true,
+      });
       expect(block).toBe("blocked");
       expect(siblingSignal.aborted).toBe(true);
       expect(
@@ -628,7 +638,7 @@ describe("definitive rejection of a verified customer identity", () => {
     const pending = session.authorizedRequest(profile);
     expect(
       await session.acceptSignIn("customer", async () =>
-        access("new-customer"),
+        handoff("new-customer", replacement),
       ),
     ).toBe(true);
     await store.dispatch(
