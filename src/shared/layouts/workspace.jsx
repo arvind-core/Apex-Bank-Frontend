@@ -13,7 +13,7 @@ import { Overlay } from "@/shared/ui/overlay";
 import { ProfileMenu } from "./profile-menu";
 
 function NavigationItems({ items, close }) {
-  return items.map(({ label, to, icon: Icon }) => {
+  return items.map(({ label, to, icon: Icon, end = true }) => {
     const content = (
       <>
         <Icon size={19} aria-hidden="true" />
@@ -21,7 +21,7 @@ function NavigationItems({ items, close }) {
       </>
     );
     return to ? (
-      <NavLink key={label} end to={to} onClick={close} title={label}>
+      <NavLink key={label} end={end} to={to} onClick={close} title={label}>
         {content}
       </NavLink>
     ) : (

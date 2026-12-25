@@ -1,23 +1,10 @@
 import { useEffect, useState } from "react";
+import { useRetryReady } from "@/shared/http/use-retry-ready";
 import { useSelector } from "react-redux";
 import { Link, Navigate, useLocation } from "react-router";
 import { Button } from "@/shared/ui/button";
 import { Skeleton, StatePanel, Toast } from "@/shared/ui/feedback";
 import { dashboards, entryPath } from "./paths";
-
-function useRetryReady(retryAt = 0) {
-  const [time, setTime] = useState(() => Date.now());
-  useEffect(() => {
-    const delay = retryAt - Date.now();
-    if (retryAt <= time) return;
-    const timeout = setTimeout(
-      () => setTime(Date.now()),
-      Math.max(0, Math.min(delay, 2_147_483_647)),
-    );
-    return () => clearTimeout(timeout);
-  }, [retryAt, time]);
-  return retryAt <= time;
-}
 
 export function SessionNotice({ session }) {
   const auth = useSelector((state) => state.auth);
@@ -65,7 +52,8 @@ export function SessionNotice({ session }) {
 
 export function RoleGate({ role, audience, session, children }) {
   const auth = useSelector((state) => state.auth);
-  const { pathname } = useLocation();
+  const { pathname, search, hash } = useLocation();
+  const destination = role === "CUSTOMER" ? pathname + search + hash : pathname;
   const retryReady = useRetryReady(auth.retryAt);
   useEffect(() => {
     if (auth.status === "unresolved") void session.restore(audience);
@@ -78,7 +66,7 @@ export function RoleGate({ role, audience, session, children }) {
       !auth.passwordChanged &&
       !auth.reauthenticate
     )
-      session.returnTarget.remember(pathname, role);
+      session.returnTarget.remember(destination, role);
   }, [
     audience,
     auth.audience,
@@ -86,7 +74,7 @@ export function RoleGate({ role, audience, session, children }) {
     auth.passwordChanged,
     auth.reauthenticate,
     auth.status,
-    pathname,
+    destination,
     role,
     session,
   ]);

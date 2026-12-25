@@ -24,6 +24,8 @@ const CustomerWorkspace = defer(customer, "CustomerWorkspace");
 const ManagerWorkspace = defer(manager, "ManagerWorkspace");
 const AdminWorkspace = defer(admin, "AdminWorkspace");
 const CustomerDashboard = defer(customer, "Dashboard");
+const Accounts = defer(customer, "Accounts");
+const AccountDetails = defer(customer, "AccountDetails");
 const ManagerDashboard = defer(manager, "Dashboard");
 const WorkQueue = defer(manager, "WorkQueue");
 const AdminDashboard = defer(admin, "Dashboard");
@@ -93,6 +95,13 @@ export function buildRoutes({ theme, session, assignmentSource, avatar }) {
             CustomerDashboard,
             "Dashboard",
             "Customer dashboard",
+          ),
+          page("accounts", Accounts, "Accounts", "Accounts"),
+          page(
+            "accounts/:accountId",
+            AccountDetails,
+            "Account details",
+            "Account details",
           ),
         ]),
         roleRoute("MANAGER", "employee", ManagerWorkspace, [
