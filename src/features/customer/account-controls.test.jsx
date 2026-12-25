@@ -1,4 +1,4 @@
-import { StrictMode } from "react";
+import { StrictMode, useSyncExternalStore } from "react";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
@@ -14,11 +14,23 @@ const id = accountId(1);
 const account = (fields) => parseAccountDetails(accountDetail(1, fields), id);
 const button = (name) => screen.getByRole("button", { name, exact: true });
 
+function LiveControls({ owner, details, fresh }) {
+  const snapshot = useSyncExternalStore(owner.subscribe, owner.get);
+  return (
+    <AccountControls
+      accountId={id}
+      account={details}
+      fresh={fresh}
+      snapshot={snapshot}
+    />
+  );
+}
+
 function controls(owner, details, fresh = true) {
   return (
     <StrictMode>
       <CustomerContext.Provider value={{ lifecycle: owner }}>
-        <AccountControls accountId={id} account={details} fresh={fresh} />
+        <LiveControls owner={owner} details={details} fresh={fresh} />
       </CustomerContext.Provider>
     </StrictMode>
   );

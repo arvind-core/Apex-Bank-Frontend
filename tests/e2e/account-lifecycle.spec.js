@@ -41,6 +41,10 @@ const final = (operation = "suspend", i = 1) => detail(i) + "/" + operation;
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 const controls = (page) =>
   page.getByRole("region", { name: "Account controls" });
+const currentStatus = (page) =>
+  page.getByRole("group", { name: "Current account status" });
+const earlierResponse = (page) =>
+  controls(page).getByRole("group", { name: "Earlier bank response" });
 const step = (page, name) =>
   controls(page).getByRole("heading", { name, exact: true });
 const entry = (page) =>
@@ -138,7 +142,7 @@ function setup(
     expect(route.request().postDataJSON()).toEqual({ code: otp });
     return route.fulfill({ json: verifiedCode(bankNow) });
   });
-  function status(next) {
+  function status(next, fields) {
     state = accountDetail(1, {
       balance: state.balance,
       status: next,
@@ -147,6 +151,7 @@ function setup(
         suspendedUntil: instant(bankNow + 72 * 3_600_000),
       }),
       ...(next === "CLOSED" && { closedAt: instant(bankNow) }),
+      ...fields,
     });
     return {
       accountId: state.accountId,
@@ -407,8 +412,9 @@ test("reactivates an account early and explains stopping scheduled closure", asy
   await button(page, "Confirm reactivation").click();
   await expect(step(page, "Bank response received")).toBeVisible();
   await expect(
-    controls(page).getByText("Active.", { exact: true }).first(),
+    currentStatus(page).getByText("Active", { exact: true }),
   ).toBeVisible();
+  await expect(earlierResponse(page)).toHaveCount(0);
   const [begin, , commit] = writes(backend);
   expect(JSON.parse(begin.body)).toEqual({ operation: "REACTIVATE" });
   expect(JSON.parse(commit.body)).toEqual({ verificationChallengeId: proofId });
@@ -537,6 +543,250 @@ test("does not poll or post when an expired stored status persists", async ({
   expect(writes(backend)).toHaveLength(0);
 });
 
+test("updates the current account after a confirmed suspension expires", async ({
+  page,
+  backend,
+}) => {
+  const now = Date.now();
+  const hour = 3_600_000;
+  const until = instant(now + hour);
+  await page.clock.install({ time: now });
+  const mock = setup(backend, { now });
+  backend.writes.set(final(), (route) => {
+    expect(route.request().postDataJSON().durationHours).toBe(1);
+    return route.fulfill({
+      json: mock.status("SUSPENDED", { suspendedUntil: until }),
+    });
+  });
+  const detailReadCount = () =>
+    backend.calls.filter(
+      ({ method, path }) => path === detail() && method === "GET",
+    ).length;
+  await showDetail(page);
+  await button(page, "Suspend account").click();
+  await page.getByRole("radio", { name: "Custom" }).check();
+  await page.getByLabel("Whole hours").fill("1");
+  await button(page, "Review suspension").click();
+  await enterOtp(page);
+  await button(page, "Confirm suspension").click();
+  await expect(
+    currentStatus(page).getByText("Suspended", { exact: true }),
+  ).toBeVisible();
+  await expect(button(page, "Return to account controls")).toBeEnabled();
+  const beforeExpiry = detailReadCount();
+
+  mock.advance(hour + 1000);
+  mock.status("ACTIVE");
+  await page.clock.fastForward(hour + 1000);
+  await expect(
+    currentStatus(page).getByText("Active", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    controls(page).getByText("The bank confirmed the current account status."),
+  ).toHaveCount(0);
+  const history = earlierResponse(page);
+  await expect(history.locator("time")).toHaveAttribute("datetime", until);
+  await expect(controls(page).locator("time")).toHaveCount(1);
+
+  await page.clock.fastForward(60_000);
+  expect(detailReadCount()).toBe(beforeExpiry + 1);
+  expect(writes(backend).map(({ path }) => path)).toEqual([
+    start(),
+    verifyCode(),
+    final(),
+  ]);
+  await accessibility(page);
+  await button(page, "Return to account controls").press("Enter");
+  await expect(controls(page).getByRole("heading", { level: 2 })).toBeFocused();
+  await expect(button(page, "Suspend account")).toBeEnabled();
+});
+
+test("uses the new detail read when returning to a retained bank response", async ({
+  page,
+  backend,
+}) => {
+  const now = Date.now();
+  const duration = 72 * 3_600_000;
+  await page.clock.install({ time: now });
+  const mock = setup(backend, { now });
+  backend.writes.set(final(), (route) =>
+    route.fulfill({
+      json: mock.status("SUSPENDED", {
+        suspendedUntil: instant(now + duration),
+      }),
+    }),
+  );
+  await showDetail(page);
+  await choose(page);
+  await enterOtp(page);
+  await button(page, "Confirm suspension").click();
+  await expect(button(page, "Return to account controls")).toBeEnabled();
+
+  await page.getByRole("link", { name: "Back to accounts" }).click();
+  await page
+    .getByRole("link", { name: "View current account ending in 0002" })
+    .click();
+  await expect(button(page, "Suspend account")).toBeEnabled();
+  await expect(step(page, "Bank response received")).toHaveCount(0);
+  mock.advance(duration + 1000);
+  mock.status("ACTIVE");
+  await page.clock.fastForward(duration + 1000);
+  await page.getByRole("link", { name: "Back to accounts" }).click();
+  await page
+    .getByRole("link", { name: "View savings account ending in 0001" })
+    .click();
+  await expect(currentStatus(page)).toHaveText("Active");
+  await expect(step(page, "Bank response received")).toBeVisible();
+  await expect(earlierResponse(page)).toContainText("Suspended.");
+  expect(writes(backend).map(({ path }) => path)).toEqual([
+    start(),
+    verifyCode(),
+    final(),
+  ]);
+});
+
+test("keeps a changed deadline and later cooling or closure separate from the bank response", async ({
+  page,
+  backend,
+}) => {
+  const now = Date.now();
+  await page.clock.install({ time: now });
+  let delay;
+  const mock = setup(backend, {
+    now,
+    detailFailures: (route) =>
+      delay?.promise.then(() =>
+        route.fulfill({
+          json: mock.account(),
+          headers: { date: new Date(now).toUTCString() },
+        }),
+      ),
+  });
+  await showDetail(page);
+  await choose(page);
+  await enterOtp(page);
+  await button(page, "Confirm suspension").click();
+  await expect(button(page, "Return to account controls")).toBeEnabled();
+  const firstDeadline = mock.account().suspendedUntil;
+  await expect(earlierResponse(page)).toHaveCount(0);
+
+  const newDeadline = instant(now + 96 * 3_600_000);
+  mock.advance(1000);
+  mock.status("SUSPENDED", { suspendedUntil: newDeadline });
+  delay = deferred();
+  await button(page, "Refresh account details").click();
+  await expect(
+    page.getByRole("group", { name: "Last known account status" }),
+  ).toContainText("Suspended");
+  await expect(currentStatus(page)).toHaveCount(0);
+  await expect(earlierResponse(page).locator("time")).toHaveAttribute(
+    "datetime",
+    firstDeadline,
+  );
+  delay.resolve();
+  delay = undefined;
+  await expect(currentStatus(page)).toHaveText("Suspended");
+  await expect(
+    controls(page).locator(".lifecycle-deadline time"),
+  ).toHaveAttribute("datetime", newDeadline);
+  await expect(earlierResponse(page).locator("time")).toHaveAttribute(
+    "datetime",
+    firstDeadline,
+  );
+
+  const coolingUntil = instant(now + 45_000);
+  mock.advance(1000);
+  mock.status("CLOSURE_COOLING", { closureCoolingEndsAt: coolingUntil });
+  await button(page, "Refresh account details").click();
+  await expect(currentStatus(page)).toHaveText("Closure in progress");
+  await expect(
+    controls(page).locator(".lifecycle-deadline time"),
+  ).toHaveAttribute("datetime", coolingUntil);
+  mock.advance(45_000);
+  mock.status("CLOSED");
+  await page.clock.fastForward(45_000);
+  await expect(currentStatus(page)).toHaveText("Closed");
+  await expect(controls(page).locator(".lifecycle-deadline")).toHaveCount(0);
+  await expect(earlierResponse(page).locator("time")).toHaveAttribute(
+    "datetime",
+    firstDeadline,
+  );
+  await button(page, "Return to account controls").press("Enter");
+  await expect(controls(page).getByRole("heading", { level: 2 })).toBeFocused();
+  await expect(button(page, "Reactivate account")).toHaveCount(0);
+  await expect(button(page, "Suspend account")).toHaveCount(0);
+  expect(writes(backend)).toHaveLength(3);
+});
+
+for (const status of [401, 403, 404]) {
+  test(
+    "hides the retained bank response after detail access returns " + status,
+    async ({ page, backend }) => {
+      let accessLost = false;
+      setup(backend, {
+        detailFailures: (route) =>
+          accessLost ? reject(route, status, "ACCESS_UNAVAILABLE") : undefined,
+      });
+      await showDetail(page);
+      await choose(page);
+      await enterOtp(page);
+      await button(page, "Confirm suspension").click();
+      await expect(button(page, "Return to account controls")).toBeEnabled();
+      accessLost = true;
+      await button(page, "Refresh account details").click();
+      const message =
+        status === 404
+          ? "Account unavailable"
+          : status === 403
+            ? "Access unavailable"
+            : "Sign in again";
+      await expect(
+        page.getByRole("heading", { name: message, exact: true }),
+      ).toBeVisible();
+      await expect(page.locator(".detail-summary")).toHaveCount(0);
+      await expect(controls(page)).toHaveCount(0);
+      if (status === 404) {
+        await expect(
+          page.getByText(
+            "Return to your accounts to choose a different account.",
+          ),
+        ).toBeVisible();
+      } else {
+        await expect(page.getByRole("alert")).toBeVisible();
+      }
+      expect(writes(backend)).toHaveLength(3);
+    },
+  );
+}
+
+test("retires a retry when a newer account read finds the requested status", async ({
+  page,
+  backend,
+}) => {
+  const mock = setup(backend);
+  backend.writes.set(final(), (route) => route.abort("connectionreset"));
+  await showDetail(page);
+  await choose(page);
+  await enterOtp(page);
+  await button(page, "Confirm suspension").click();
+  await expect(step(page, "Account change unconfirmed")).toBeVisible();
+  await button(page, "Check account").click();
+  await expect(button(page, "Retry same request")).toBeEnabled();
+  await expect(currentStatus(page)).toHaveText("Active");
+
+  mock.advance(1000);
+  mock.status("SUSPENDED");
+  await button(page, "Refresh account details").click();
+  await expect(currentStatus(page)).toHaveText("Suspended");
+  await expect(step(page, "Account checked")).toBeVisible();
+  await expect(
+    controls(page).getByText(/original request remains unconfirmed/),
+  ).toBeVisible();
+  await expect(button(page, "Retry same request")).toHaveCount(0);
+  await expect(earlierResponse(page)).toHaveCount(0);
+  expect(writes(backend)).toHaveLength(3);
+});
+
 test("recovers a lost final response with fresh reads and keeps the result on the original account", async ({
   page,
   backend,
@@ -586,9 +836,9 @@ test("recovers a lost final response with fresh reads and keeps the result on th
   await screenshot(page, testInfo, "recovery");
   readFails = false;
   await button(page, "Check account").click();
-  await expect(step(page, "Current account status")).toBeVisible();
+  await expect(step(page, "Account checked")).toBeVisible();
   await expect(
-    controls(page).getByText("Suspended.", { exact: true }),
+    currentStatus(page).getByText("Suspended", { exact: true }),
   ).toBeVisible();
   expect(writes(backend)).toHaveLength(3);
 });
@@ -598,9 +848,14 @@ test("retains a confirmed write when refresh fails and retries only reads", asyn
   backend,
 }) => {
   let readFails = false;
+  let invalidDetail = false;
   const mock = setup(backend, {
     detailFailures: (route) =>
-      readFails ? reject(route, 503, "SERVICE_UNAVAILABLE") : undefined,
+      readFails
+        ? reject(route, 503, "SERVICE_UNAVAILABLE")
+        : invalidDetail
+          ? route.fulfill({ json: accountDetail(2) })
+          : undefined,
   });
   backend.writes.set(final(), (route) => {
     readFails = true;
@@ -617,11 +872,25 @@ test("retains a confirmed write when refresh fails and retries only reads", asyn
     ),
   ).toBeVisible();
   await expect(
-    controls(page).getByText("Suspended.", { exact: true }),
+    earlierResponse(page).getByText("Suspended.", { exact: true }),
   ).toBeVisible();
   readFails = false;
   await button(page, "Check account").click();
   await expect(button(page, "Return to account controls")).toBeEnabled();
+  await expect(currentStatus(page)).toHaveText("Suspended");
+  await expect(earlierResponse(page)).toHaveCount(0);
+
+  invalidDetail = true;
+  await button(page, "Refresh account details").click();
+  await expect(
+    page.getByRole("heading", { name: "Information unavailable" }),
+  ).toBeVisible();
+  await expect(currentStatus(page)).toHaveCount(0);
+  await expect(step(page, "Bank response received")).toBeVisible();
+  await expect(controls(page).locator("time")).toHaveCount(0);
+  invalidDetail = false;
+  await button(page, "Check account").click();
+  await expect(currentStatus(page)).toHaveText("Suspended");
   expect(writes(backend)).toHaveLength(3);
 });
 

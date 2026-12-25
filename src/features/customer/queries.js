@@ -171,10 +171,14 @@ export function freshCustomerRead(store, endpoint, arg) {
   );
 }
 
-export function currentLifecycleDetail(store, arg) {
-  const current = customerApi.endpoints.customerAccountDetails.select(arg)(
+export function lifecycleDetailRead(store, arg) {
+  return customerApi.endpoints.customerAccountDetails.select(arg)(
     store.getState(),
   );
+}
+
+export function currentLifecycleDetail(store, arg) {
+  const current = lifecycleDetailRead(store, arg);
   return current.isSuccess && current.data?.accountId === arg.accountId
     ? current.data
     : null;
@@ -195,7 +199,7 @@ export async function readLifecycleDetails(
   if (pending && !afterRefresh) await pending;
   if (signal.aborted) return {};
   const result = await freshCustomerRead(store, name, arg);
-  const current = customerApi.endpoints[name].select(arg)(store.getState());
+  const current = lifecycleDetailRead(store, arg);
   if (
     signal.aborted ||
     result.requestId !== current.requestId ||
@@ -203,7 +207,7 @@ export async function readLifecycleDetails(
   )
     return {};
   return result.isSuccess && result.data?.accountId === arg.accountId
-    ? { account: result.data }
+    ? { account: result.data, requestId: result.requestId }
     : { error: result.error };
 }
 

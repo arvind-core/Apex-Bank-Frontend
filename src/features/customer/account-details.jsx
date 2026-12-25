@@ -1,4 +1,5 @@
 import { accountLabel } from "./labels";
+import { useState, useSyncExternalStore } from "react";
 import { Link, useLocation } from "react-router";
 import { skipToken } from "@reduxjs/toolkit/query";
 import { formatBankDate } from "@/shared/format";
@@ -27,12 +28,20 @@ function DateFact({ label, value }) {
   );
 }
 
-function Summary({ account }) {
+function Summary({ account, fresh }) {
   return (
     <section className="customer-panel detail-summary">
       <div className="customer-section-heading">
         <h2>{accountLabel(account.accountType)}</h2>
-        <StatusBadge status={account.status} />
+        <div
+          role="group"
+          aria-label={
+            fresh ? "Current account status" : "Last known account status"
+          }
+        >
+          {!fresh && <span className="muted">Last known status </span>}
+          <StatusBadge status={account.status} />
+        </div>
       </div>
       <Mask value={account.maskedAccountNumber} />
       <AccountBalance account={account} />
@@ -74,19 +83,38 @@ function DetailsFacts({ account }) {
 }
 
 export function AccountDetails() {
-  const { userId } = useCustomer();
   const { pathname } = useLocation();
   const accountId = accountIdFromPath(pathname);
+  return <AccountDetailsPage key={accountId} accountId={accountId} />;
+}
+
+function AccountDetailsPage({ accountId }) {
+  const { userId, lifecycle } = useCustomer();
   const query = useCustomerAccountDetailsQuery(
     accountId ? { userId, accountId } : skipToken,
     { refetchOnMountOrArgChange: true },
   );
+  const [readOnEntry] = useState(() =>
+    query.isFetching ? undefined : query.requestId,
+  );
+  const snapshot = useSyncExternalStore(lifecycle.subscribe, lifecycle.get);
+  const view = snapshot.views.get(accountId);
   const account =
     query.currentData?.accountId === accountId &&
     (!query.error || isTransient(query.error.status))
       ? query.currentData
       : null;
   const unavailable = !accountId || query.error?.status === 404;
+  const accessDenied = [401, 403, 404].includes(query.error?.status);
+  const fresh = Boolean(
+    account &&
+    query.isSuccess &&
+    !query.isFetching &&
+    !query.error &&
+    query.requestId !== readOnEntry &&
+    query.requestId !== view?.readBeforeResult &&
+    snapshot.committingAccount !== accountId,
+  );
   return (
     <div className="customer-page">
       <header>
@@ -120,20 +148,18 @@ export function AccountDetails() {
               timestamp={account && query.fulfilledTimeStamp}
             />
           )}
-          {account && <Summary account={account} />}
+          {account && <Summary account={account} fresh={fresh} />}
           <span className="sr-only" role="status">
             {query.isFetching && account ? "Refreshing account details…" : ""}
           </span>
         </>
       )}
-      {accountId && (
+      {accountId && !accessDenied && (
         <AccountControls
-          key={accountId}
           accountId={accountId}
           account={account}
-          fresh={Boolean(
-            account && query.isSuccess && !query.isFetching && !query.error,
-          )}
+          fresh={fresh}
+          snapshot={snapshot}
         />
       )}
       {account && <DetailsFacts account={account} />}

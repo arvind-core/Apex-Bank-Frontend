@@ -31,7 +31,12 @@ import {
   parseLifecycleState,
 } from "./lifecycle-contract";
 import { createCustomerLifecycle } from "./lifecycle-operation";
-import { customerApi, freshCustomerRead } from "./queries";
+import {
+  customerApi,
+  currentLifecycleDetail,
+  freshCustomerRead,
+  lifecycleDetailRead,
+} from "./queries";
 
 const a = accountId(1);
 const b = accountId(2);
@@ -327,7 +332,10 @@ it("preserves the exact reviewed request, leading zeros and a single key without
   expect(f.view()).toMatchObject({
     kind: "confirmed",
     checked: true,
-    current: { status: "SUSPENDED" },
+    confirmed: { status: "SUSPENDED" },
+  });
+  expect(currentLifecycleDetail(f.store, arg)).toMatchObject({
+    status: "SUSPENDED",
   });
   const internal = JSON.stringify([f.store.getState(), f.actions]);
   for (const secret of [key, proofId, nextProofId, '"code":"' + otp + '"']) {
@@ -387,7 +395,11 @@ it("reactivates without duration and treats an already active reply as status", 
   );
   expect(f.view()).toMatchObject({
     kind: "confirmed",
-    current: { status: "ACTIVE" },
+    checked: true,
+    confirmed: { status: "ACTIVE" },
+  });
+  expect(currentLifecycleDetail(f.store, arg)).toMatchObject({
+    status: "ACTIVE",
   });
 });
 
@@ -566,7 +578,11 @@ it("reconciles a lost result through GETs after a failed check and never resends
   await f.owner.checkAccount(a);
   expect(f.view()).toMatchObject({
     kind: "reconciled",
-    current: { status: "SUSPENDED" },
+    checked: true,
+  });
+  expect(f.view()).not.toHaveProperty("confirmed");
+  expect(currentLifecycleDetail(f.store, arg)).toMatchObject({
+    status: "SUSPENDED",
   });
   expect(f.posts()).toHaveLength(3);
 });
@@ -678,6 +694,122 @@ it("aborts an old detail refresh so it cannot overwrite a confirmed result", asy
     f.store.getState(),
   );
   expect(detail.data.status).toBe("SUSPENDED");
+});
+
+it("requires a read after the final outcome and leaves a retained response immutable", async () => {
+  let activeIdentity = customer;
+  const f = await setup({ handlers: { identity: () => json(activeIdentity) } });
+  await proof(f);
+  const commit = deferred();
+  f.routes.set(final(), () => commit.promise);
+  const run = f.owner.confirm(a);
+  await vi.waitFor(() => expect(f.posts()).toHaveLength(3));
+  const before = lifecycleDetailRead(f.store, arg);
+  f.detailHandlers.set(a, () => failure(503, "SERVICE_UNAVAILABLE"));
+  commit.resolve(json(lifecycleState("SUSPENDED")));
+  await run;
+  f.owner.observe(a, before.data, true);
+  expect(f.view()).toMatchObject({
+    kind: "confirmed",
+    checked: false,
+    readBeforeResult: before.requestId,
+  });
+  const receipt = f.view().confirmed;
+  expect(Object.isFrozen(receipt)).toBe(true);
+
+  f.owner.leave(a);
+  f.detailHandlers.delete(a);
+  f.accounts.set(
+    a,
+    accountDetail(1, { updatedAt: instant(lifecycleNow + 400_000) }),
+  );
+  const after = await freshCustomerRead(f.store, "customerAccountDetails", arg);
+  f.owner.observe(a, after.data, true);
+  expect(f.view()).toMatchObject({
+    kind: "confirmed",
+    checked: true,
+    checkError: false,
+  });
+  expect(f.view().confirmed).toBe(receipt);
+  expect(f.view().confirmed).toMatchObject({
+    status: "SUSPENDED",
+    suspendedUntil: until,
+  });
+  expect(currentLifecycleDetail(f.store, arg).status).toBe("ACTIVE");
+  const listener = vi.fn();
+  const unsubscribe = f.owner.subscribe(listener);
+  f.advance(1000);
+  f.owner.observe(a, after.data, true);
+  expect(listener).not.toHaveBeenCalled();
+  unsubscribe();
+  expect(f.posts()).toHaveLength(3);
+  await f.session.signOut();
+  expect(f.view()).toBeUndefined();
+  expect(f.view(b)).toBeUndefined();
+  activeIdentity = {
+    ...customer,
+    userId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+  };
+  expect(
+    await f.session.acceptSignIn("customer", () => ({
+      status: 200,
+      data: {
+        ...access(),
+        expiresAt: instant(f.sessionTime() + 300_000),
+        status: "AUTHENTICATED",
+        user: activeIdentity,
+      },
+    })),
+  ).toBe(true);
+  f.owner.connect(
+    f.store,
+    activeIdentity,
+    f.session.verifiedWorkSignal(activeIdentity),
+  );
+  expect(f.view()).toBeUndefined();
+  f.owner.observe(a, after.data, true);
+  expect(f.view()).toBeUndefined();
+});
+
+it("ignores pre-result matching evidence and cannot replay after a newer matching read", async () => {
+  const f = await setup();
+  await proof(f);
+  const commit = deferred();
+  f.routes.set(final(), async () => {
+    await commit.promise;
+    throw new Error("response lost");
+  });
+  const run = f.owner.confirm(a);
+  await vi.waitFor(() => expect(f.posts()).toHaveLength(3));
+  const suspended = accountDetail(1, {
+    status: "SUSPENDED",
+    suspendedUntil: until,
+  });
+  f.accounts.set(a, suspended);
+  const before = await freshCustomerRead(
+    f.store,
+    "customerAccountDetails",
+    arg,
+  );
+  commit.resolve();
+  await run;
+  f.owner.observe(a, before.data, true);
+  expect(f.view()).toMatchObject({
+    kind: "unknown",
+    readBeforeResult: before.requestId,
+  });
+
+  f.accounts.set(a, accountDetail(1));
+  await f.owner.checkAccount(a);
+  expect(f.view()).toMatchObject({ kind: "unknown", canReplay: true });
+  f.accounts.set(a, suspended);
+  const after = await freshCustomerRead(f.store, "customerAccountDetails", arg);
+  await f.owner.retryFinal(a);
+  expect(f.posts()).toHaveLength(3);
+  f.owner.observe(a, after.data, true);
+  expect(f.view()).toMatchObject({ kind: "reconciled", checked: true });
+  expect(f.view().confirmed).toBeUndefined();
+  expect(f.view().canReplay).toBeUndefined();
 });
 
 it("uses the existing single-flight renewal and verifies identity before the next write", async () => {

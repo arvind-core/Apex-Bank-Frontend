@@ -1,10 +1,4 @@
-import {
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -18,6 +12,7 @@ import {
   challengeExpired,
   durationHours,
   lifecycleDeadline,
+  lifecycleVersion,
   millisecondsLeft,
   presets,
 } from "./lifecycle-contract";
@@ -66,7 +61,7 @@ const titles = {
   unknown: "Account change unconfirmed",
   rejected: "Review the current account",
   confirmed: "Bank response received",
-  reconciled: "Current account status",
+  reconciled: "Account checked",
 };
 
 function StepHeading({ children }) {
@@ -330,6 +325,8 @@ function Status({ value }) {
 function Outcome({
   view,
   accountId,
+  account,
+  fresh,
   lifecycle,
   busy,
   clock,
@@ -338,10 +335,16 @@ function Outcome({
 }) {
   const checkReady = !(view.checkRetryAt > clock.wall);
   const currentMatches =
+    fresh &&
     view.confirmed &&
-    view.current &&
-    view.confirmed.status === view.current.status &&
-    view.confirmed.suspendedUntil === view.current.suspendedUntil;
+    view.confirmed.status === account.status &&
+    (view.confirmed.suspendedUntil ?? null) ===
+      (account.suspendedUntil ?? null);
+  const canReplay =
+    view.kind === "unknown" &&
+    view.canReplay &&
+    fresh &&
+    view.replayVersion === lifecycleVersion(account);
   if (view.collapsed)
     return (
       <Button onClick={() => lifecycle.expand(accountId)}>
@@ -351,23 +354,22 @@ function Outcome({
   return (
     <div className="lifecycle-flow">
       <StepHeading>{titles[view.kind]}</StepHeading>
-      {view.confirmed && !currentMatches && (
-        <>
-          <p>The bank reported this status when it processed your request.</p>
+      {account && view.confirmed && !currentMatches && (
+        <div role="group" aria-label="Earlier bank response">
+          <p>Earlier bank response</p>
           <Status value={view.confirmed} />
-        </>
+        </div>
       )}
-      {view.current && (
-        <>
-          <p>
-            {currentMatches
-              ? "The bank confirmed the current account status."
-              : "A fresh account check shows the current status."}
-          </p>
-          <Status value={view.current} />
-        </>
+      {currentMatches && (
+        <p>The bank’s response agrees with the current account details.</p>
       )}
-      {view.checkError && (
+      {view.kind === "reconciled" && (
+        <p>
+          An account check found the requested status. The original request
+          remains unconfirmed.
+        </p>
+      )}
+      {!fresh && view.checkError && (
         <p role="alert">
           {checkReady
             ? "The account could not be refreshed. Check the account again."
@@ -375,7 +377,7 @@ function Outcome({
         </p>
       )}
       <div className="customer-actions">
-        {(!view.checked || view.kind === "unknown") && (
+        {(!view.checked || !fresh || view.kind === "unknown") && (
           <Button
             disabled={busy || !checkReady}
             onClick={() => lifecycle.checkAccount(accountId)}
@@ -383,7 +385,7 @@ function Outcome({
             Check account
           </Button>
         )}
-        {view.kind === "unknown" && view.canReplay && (
+        {canReplay && (
           <Button
             variant="secondary"
             disabled={busy || !retryReady}
@@ -418,9 +420,8 @@ function Outcome({
   );
 }
 
-export function AccountControls({ accountId, account, fresh }) {
+export function AccountControls({ accountId, account, fresh, snapshot }) {
   const { lifecycle } = useCustomer();
-  const snapshot = useSyncExternalStore(lifecycle.subscribe, lifecycle.get);
   const view = snapshot.views.get(accountId) ?? idle;
   const busy = Boolean(snapshot.busyAccount);
   const busyHere = snapshot.busyAccount === accountId;
@@ -486,9 +487,7 @@ export function AccountControls({ accountId, account, fresh }) {
       <h2 id="account-controls-heading" tabIndex={-1} ref={heading}>
         Account controls
       </h2>
-      {(account?.status !== "SUSPENDED" ||
-        remaining <= 0 ||
-        !(view.current?.suspendedUntil || view.confirmed?.suspendedUntil)) && (
+      {fresh && (
         <Deadline
           status={account?.status}
           deadline={deadline}
@@ -514,6 +513,8 @@ export function AccountControls({ accountId, account, fresh }) {
           {...{
             view,
             accountId,
+            account,
+            fresh,
             lifecycle,
             busy,
             clock,

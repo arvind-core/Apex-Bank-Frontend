@@ -15,6 +15,7 @@ import {
 import {
   currentLifecycleDetail,
   isTransient,
+  lifecycleDetailRead,
   readLifecycleDetails,
   refreshCustomerReads,
 } from "./queries";
@@ -165,6 +166,7 @@ export function createCustomerLifecycle({
       label: record.label,
       sourceStatus: record.sourceStatus,
       collapsed: record.view?.collapsed ?? false,
+      readBeforeResult: record.readBeforeResult,
       ...fields,
     };
     publish();
@@ -540,33 +542,32 @@ export function createCustomerLifecycle({
   const requestedState = (record) =>
     record.start.operation === "SUSPEND" ? "SUSPENDED" : "ACTIVE";
 
+  function markReconciled(record) {
+    forgetProof(record);
+    set(record, "reconciled", { checked: true });
+  }
+
   async function reconcile(job, record, retry = false) {
     const previous = record.view;
     if (!retry) await refresh(job);
     if (!current(job)) return null;
-    const { account, error } = await read(job, !retry);
+    const { account, error, requestId } = await read(job, !retry);
     if (!current(job)) return null;
+    const checked =
+      validDetail(account) && requestId !== record.readBeforeResult;
     const fields = {
-      checked: validDetail(account),
-      checkError: !validDetail(account),
+      checked,
+      checkError: !checked,
       checkRetryAt: error?.retryAt ?? 0,
-      current: undefined,
     };
-    if (fields.checked) {
-      fields.current = {
-        status: account.status,
-        suspendedUntil: account.suspendedUntil,
-      };
-    }
     if (previous.kind === "unknown") {
-      if (fields.checked && account.status === requestedState(record)) {
-        forgetProof(record);
-        set(record, "reconciled", fields);
+      if (checked && account.status === requestedState(record)) {
+        markReconciled(record);
         return null;
       }
       const remaining = millisecondsLeft(account, time());
       fields.canReplay =
-        fields.checked &&
+        checked &&
         Boolean(record.final) &&
         retentionLeft(record) > 0 &&
         (remaining === null || remaining > 0) &&
@@ -574,18 +575,23 @@ export function createCustomerLifecycle({
         // is still bound to the exact original state and unextended proof.
         (matches(record, account) ||
           lifecycleVersion(account) !== record.version);
-      if (fields.canReplay) {
-        fields.replayExpires = record.firstDispatch.mono + retention;
-        fields.replayWall = record.firstDispatch.wall + retention;
-      }
-      if (!fields.canReplay && fields.checked) forgetProof(record);
+      fields.replayVersion = fields.canReplay
+        ? lifecycleVersion(account)
+        : undefined;
+      fields.replayExpires = fields.canReplay
+        ? record.firstDispatch.mono + retention
+        : 0;
+      fields.replayWall = fields.canReplay
+        ? record.firstDispatch.wall + retention
+        : 0;
+      if (!fields.canReplay && checked) forgetProof(record);
     }
     set(record, previous.kind, {
       ...previous,
       ...fields,
       collapsed: record.view.collapsed,
     });
-    return fields.checked ? account : null;
+    return checked ? account : null;
   }
 
   async function sendFinal(job, record, account, replay) {
@@ -617,10 +623,16 @@ export function createCustomerLifecycle({
       },
     });
     if (!current(job)) return;
+    // A cached or in-flight read at this point may predate the write.
+    const readBeforeResult = lifecycleDetailRead(
+      job.scope.store,
+      arg(job),
+    ).requestId;
     const confirmed = parseLifecycleState(result, accountId);
     if (confirmed) {
+      record.readBeforeResult = readBeforeResult;
       forgetProof(record);
-      set(record, "confirmed", { confirmed });
+      set(record, "confirmed", { confirmed: Object.freeze(confirmed) });
       await reconcile(job, record);
       return;
     }
@@ -642,6 +654,7 @@ export function createCustomerLifecycle({
       (!result.error ||
         (uncertain(status) && code !== "OTP_POLICY_UNAVAILABLE"))
     ) {
+      record.readBeforeResult = readBeforeResult;
       record.challenge = undefined;
       set(record, "unknown", { message: unknownMessage });
       return;
@@ -702,7 +715,14 @@ export function createCustomerLifecycle({
       accountId,
       ["unknown"],
       async (job, record) => {
-        if (!record.view.canReplay || !record.final) return;
+        const latestAccount = latest(job);
+        if (
+          !record.view.canReplay ||
+          !record.final ||
+          !validDetail(latestAccount) ||
+          lifecycleVersion(latestAccount) !== record.view.replayVersion
+        )
+          return;
         const account = await reconcile(job, record, true);
         if (current(job) && account && record.view.canReplay)
           await sendFinal(job, record, account, true);
@@ -714,6 +734,38 @@ export function createCustomerLifecycle({
   function observe(accountId, account, fresh) {
     if (!scope) return;
     const record = records.get(accountId);
+    const view = record?.view;
+    const matchesRequest =
+      view?.kind === "unknown" && account?.status === requestedState(record);
+    const recoveredRead =
+      (view?.kind === "confirmed" || view?.kind === "reconciled") &&
+      (!view.checked || view.checkError);
+    if (
+      fresh &&
+      account?.accountId === accountId &&
+      flight?.accountId !== accountId &&
+      (matchesRequest || recoveredRead)
+    ) {
+      const read = lifecycleDetailRead(scope.store, {
+        userId: scope.identity.userId,
+        accountId,
+      });
+      if (
+        read.isSuccess &&
+        read.data === account &&
+        read.requestId !== record.readBeforeResult &&
+        validDetail(account)
+      ) {
+        if (matchesRequest) markReconciled(record);
+        else
+          set(record, view.kind, {
+            ...view,
+            checked: true,
+            checkError: false,
+            checkRetryAt: 0,
+          });
+      }
+    }
     if (
       record?.view.kind === "unknown" &&
       record.final &&
