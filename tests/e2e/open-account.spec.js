@@ -473,6 +473,169 @@ test("keeps an interrupted opening private and retries the identical request aft
   }
 });
 
+test("opens at a different branch after a rejected retry and a fresh account check", async ({
+  page,
+  backend,
+}) => {
+  const [originalBranch, newBranch] = openingBranches;
+  const receipt = createdAccount(1, { branch: newBranch });
+  const confirmed = deferred();
+  const creation = deferred();
+  let attempts = 0;
+  setup(backend, {
+    branches: () => (attempts < 2 ? openingBranches : [newBranch]),
+  });
+  backend.writes.set(accountsApiPath, async (route) => {
+    attempts += 1;
+    if (attempts === 1) return route.abort("connectionreset");
+    if (attempts === 2) return reject(route, 409, "BRANCH_NOT_AVAILABLE");
+    confirmed.resolve();
+    await creation.promise;
+    return route.fulfill({ status: 201, json: receipt });
+  });
+  backend.handlers.set(detailPath(1), (route) =>
+    route.fulfill({ json: accountDetail(1, receipt) }),
+  );
+
+  await page.goto(openPath);
+  const search = page.getByRole("searchbox", { name: "Search branches" });
+  await search.fill(originalBranch.name);
+  await choose(page);
+  await review(page);
+  await button(page, "Open account").press("Enter");
+  await expect(heading(page, "Account opening unconfirmed")).toBeFocused();
+  await button(page, "Check accounts").press("Enter");
+  await expect(button(page, "Retry same request")).toBeEnabled();
+  await button(page, "Retry same request").press("Enter");
+  await expect(heading(page, "Account opening unconfirmed")).toBeFocused();
+  await expect(main(page).getByRole("alert")).toContainText(
+    "The retry was rejected because the selected branch is no longer available.",
+  );
+  await expect(button(page, "Retry same request")).toHaveCount(0);
+  await expect(button(page, "Return to selection")).toHaveCount(0);
+  expect(posts(backend)).toHaveLength(2);
+
+  await button(page, "Check accounts").press("Enter");
+  await expect(button(page, "Return to selection")).toBeEnabled();
+  await expect(button(page, "Retry same request")).toHaveCount(0);
+  await button(page, "Return to selection").press("Enter");
+  await expect(heading(page, "Open account")).toBeFocused();
+  await expect(search).toHaveValue("");
+  await expect(
+    page.getByRole("radio", { name: originalBranch.name }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("radio", { name: newBranch.name }),
+  ).not.toBeChecked();
+  await expect(main(page).getByRole("alert")).toHaveCount(0);
+
+  await choose(page, { branch: newBranch });
+  await review(page);
+  await page.keyboard.press("Enter");
+  expect(posts(backend)).toHaveLength(2);
+  await button(page, "Open account").press("Enter");
+  await confirmed.promise;
+  await expect(heading(page, "Opening account")).toBeFocused();
+  await page.keyboard.press("Enter");
+  creation.resolve();
+  await expect(heading(page, "Account opened")).toBeFocused();
+  await expect(main(page).getByText(newBranch.name)).toBeVisible();
+  await link(page, "View account").press("Enter");
+  await expect(heading(page, "Account details")).toBeVisible();
+  await expect(main(page).getByText(newBranch.name)).toBeVisible();
+  expect(posts(backend)).toHaveLength(3);
+  const [first, repeated, replacement] = posts(backend);
+  expect(first.body).toBe(
+    JSON.stringify({
+      accountType: "SAVINGS",
+      branchId: originalBranch.branchId,
+    }),
+  );
+  expect(repeated.body).toBe(first.body);
+  expect(
+    repeated.headers["idempotency-key"] === first.headers["idempotency-key"],
+  ).toBe(true);
+  expect(JSON.parse(replacement.body)).toEqual({
+    accountType: "SAVINGS",
+    branchId: newBranch.branchId,
+  });
+  expect(
+    replacement.headers["idempotency-key"] === first.headers["idempotency-key"],
+  ).toBe(false);
+  expect(backend.calls.filter(({ path }) => path === refresh)).toHaveLength(1);
+});
+
+test("keeps a rejected type retry blocked across navigation and rate-limited checks", async ({
+  page,
+  backend,
+}) => {
+  let attempts = 0;
+  let mode = "ready";
+  const activeCheck = deferred();
+  const finishCheck = deferred();
+  setup(backend, { types: () => openingTypes(attempts < 2, attempts < 2) });
+  backend.writes.set(accountsApiPath, (route) => {
+    attempts += 1;
+    return attempts === 1
+      ? route.abort("connectionreset")
+      : reject(route, 409, "ACCOUNT_TYPE_UNAVAILABLE");
+  });
+  backend.handlers.set(accountsApiPath, async (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    if (mode === "limited" && query.get("status") === "CLOSURE_COOLING")
+      return reject(route, 429, "RATE_LIMITED", { "retry-after": "15" });
+    if (mode === "pending" && query.get("status") === "ACTIVE") {
+      activeCheck.resolve();
+      await finishCheck.promise;
+    }
+    return route.fulfill({ json: accountPage([]) });
+  });
+  await page.clock.install();
+  await page.goto(openPath);
+  await choose(page);
+  await review(page);
+  await button(page, "Open account").click();
+  await button(page, "Check accounts").click();
+  await button(page, "Retry same request").click();
+  await expect(main(page).getByRole("alert")).toContainText(
+    "The retry was rejected because the selected account type is no longer available.",
+  );
+  await link(page, "Back to accounts").click();
+  await link(page, "Continue account opening").click();
+  await expect(heading(page, "Account opening unconfirmed")).toBeFocused();
+  await expect(button(page, "Return to selection")).toHaveCount(0);
+  await expect(button(page, "Retry same request")).toHaveCount(0);
+
+  mode = "limited";
+  await button(page, "Check accounts").click();
+  await expect(
+    main(page).getByText(
+      "The account check couldn’t finish. Try checking again.",
+    ),
+  ).toBeVisible();
+  await expect(button(page, "Check accounts")).toBeDisabled();
+  await expect(button(page, "Return to selection")).toHaveCount(0);
+  mode = "pending";
+  await page.clock.fastForward(15_000);
+  await button(page, "Check accounts").press("Enter");
+  await activeCheck.promise;
+  await expect(button(page, "Check accounts")).toBeDisabled();
+  await link(page, "Back to accounts").click();
+  await link(page, "Continue account opening").click();
+  await expect(button(page, "Return to selection")).toHaveCount(0);
+  await expect(main(page).getByText("Checking your accounts…")).toBeVisible();
+  finishCheck.resolve();
+  await button(page, "Return to selection").press("Enter");
+  await expect(heading(page, "Open account")).toBeFocused();
+  await expect(
+    main(page).getByText("No account types are currently available to open."),
+  ).toBeVisible();
+  await expect(link(page, "Back to accounts")).toBeVisible();
+  await expect(main(page).getByRole("alert")).toHaveCount(0);
+  expect(posts(backend)).toHaveLength(2);
+  expect(backend.calls.filter(({ path }) => path === refresh)).toHaveLength(1);
+});
+
 test("returns from sign-in to selection, requires fresh review after reload, and cancels without writes", async ({
   page,
   backend,

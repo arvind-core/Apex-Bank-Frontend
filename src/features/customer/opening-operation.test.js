@@ -449,6 +449,290 @@ it("retries an interrupted committed request with the frozen body and key and ke
   });
 });
 
+it.each([
+  ["BRANCH_NOT_AVAILABLE", "branchId"],
+  ["ACCOUNT_TYPE_UNAVAILABLE", "accountType"],
+  ["ACCOUNT_TYPE_ALREADY_EXISTS", "accountType"],
+])(
+  "returns to selection after reconciling a retry rejected with %s",
+  async (code, field) => {
+    let attempts = 0;
+    let selectionChanged = false;
+    const alternative = {
+      type: openingTypes().items[field === "accountType" ? 1 : 0],
+      branch: openingBranches[field === "branchId" ? 1 : 0],
+    };
+    const f = await setup({
+      post: () => {
+        attempts += 1;
+        if (attempts === 1)
+          throw new axios.AxiosError("synthetic disconnect", "ECONNRESET");
+        if (attempts === 2) {
+          selectionChanged = true;
+          return failure(409, code);
+        }
+        return reply(
+          createdAccount(1, {
+            accountType: alternative.type.code,
+            branch: alternative.branch,
+          }),
+          201,
+        );
+      },
+      types: () =>
+        reply(openingTypes(!selectionChanged || field !== "accountType")),
+      branches: () =>
+        reply({
+          items:
+            selectionChanged && field === "branchId"
+              ? [alternative.branch]
+              : openingBranches,
+        }),
+    });
+    const { opening } = f;
+    await opening.confirm(review);
+    await opening.checkAccounts();
+    expect(opening.get()).toMatchObject({ kind: "unknown", checked: true });
+    const retry = opening.retry();
+    void opening.retry();
+    await retry;
+
+    const rejected = opening.get();
+    expect(rejected.kind).toBe("unknown");
+    opening.startNew();
+    expect(opening.get()).toBe(rejected);
+    await opening.checkAccounts();
+    expect(opening.get()).toMatchObject({ kind: "unknown", checked: true });
+    await opening.retry();
+    await opening.confirm(alternative);
+    expect(f.writes()).toHaveLength(2);
+    opening.startNew();
+    expect(opening.get()).toEqual({ kind: "idle" });
+    expect(rejected).toMatchObject({
+      recoveryReason: "selection-rejected",
+      clear: field,
+    });
+    expect(f.writes()).toHaveLength(2);
+
+    const sameKey = (left, right) =>
+      left.headers.get("Idempotency-Key") ===
+      right.headers.get("Idempotency-Key");
+    const [original, repeated] = f.writes();
+    expect(repeated.data).toBe(original.data);
+    expect(sameKey(original, repeated)).toBe(true);
+    await opening.retry();
+    expect(f.writes()).toHaveLength(2);
+    const newOpening = opening.confirm(alternative);
+    void opening.confirm(alternative);
+    await newOpening;
+    expect(f.writes()).toHaveLength(3);
+    const [, , replacement] = f.writes();
+    expect(JSON.parse(replacement.data)).toEqual({
+      accountType: alternative.type.code,
+      branchId: alternative.branch.branchId,
+    });
+    expect(sameKey(original, replacement)).toBe(false);
+    expect(opening.get()).toMatchObject({ kind: "success" });
+  },
+);
+
+async function rejectedBranchRetry(handlers) {
+  let attempted = false;
+  const fixture = await setup({
+    ...handlers,
+    post: () => {
+      if (attempted) return failure(409, "BRANCH_NOT_AVAILABLE");
+      attempted = true;
+      throw new axios.AxiosError("synthetic disconnect", "ECONNRESET");
+    },
+  });
+  await fixture.opening.confirm(review);
+  await fixture.opening.checkAccounts();
+  await fixture.opening.retry();
+  expect(fixture.opening.get()).toMatchObject({
+    kind: "unknown",
+    recoveryReason: "selection-rejected",
+  });
+  return fixture;
+}
+
+it.each([
+  ["accounts", 503],
+  ["types", 503],
+  ["accounts", 429],
+  ["types", 429],
+])(
+  "keeps selection blocked after a %s recheck returns %s",
+  async (endpoint, status) => {
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    let failRecheck = false;
+    const failed = () =>
+      failure(
+        status,
+        "TEMPORARILY_UNAVAILABLE",
+        status === 429 ? { "retry-after": "15" } : {},
+      );
+    const f = await rejectedBranchRetry({
+      accounts: ({ params }) =>
+        failRecheck && endpoint === "accounts" && params.status === "SUSPENDED"
+          ? failed()
+          : reply(accountPage([])),
+      types: () =>
+        failRecheck && endpoint === "types" ? failed() : reply(openingTypes()),
+    });
+    const { opening } = f;
+    failRecheck = true;
+    const recheck = opening.checkAccounts();
+    await opening.checkAccounts();
+    expect(opening.startNew()).toBe(false);
+    await recheck;
+    expect(opening.get()).toMatchObject({ checkError: true, checked: false });
+    expect(opening.startNew()).toBe(false);
+    await opening.retry();
+    expect(f.writes()).toHaveLength(2);
+
+    failRecheck = false;
+    if (status === 429) {
+      expect(opening.get().retryAt).toBe(now + 15_000);
+      const calls = f.adapter.mock.calls.length;
+      await opening.checkAccounts();
+      expect(f.adapter.mock.calls).toHaveLength(calls);
+      clock.mockReturnValue(now + 15_000);
+    }
+    const start = f.adapter.mock.calls.length;
+    await opening.checkAccounts();
+    const reads = f.adapter.mock.calls.slice(start).map(([request]) => request);
+    expect(
+      reads
+        .filter(({ url }) => url === accountsApiPath)
+        .map(({ params }) => params),
+    ).toEqual(
+      ["ACTIVE", "SUSPENDED", "CLOSURE_COOLING"].map((status) => ({
+        status,
+        accountType: "SAVINGS",
+        page: 0,
+        pageSize: 20,
+      })),
+    );
+    expect(reads.filter(({ url }) => url === typesApiPath)).toHaveLength(1);
+    expect(opening.get()).toMatchObject({ checked: true, checkError: false });
+    expect(opening.startNew()).toBe(true);
+    expect(f.writes()).toHaveLength(2);
+  },
+);
+
+it("uses a fresh matching account for recovery without claiming the original opening succeeded", async () => {
+  let recheck = false;
+  const f = await rejectedBranchRetry({
+    accounts: ({ params }) =>
+      reply(
+        accountPage(
+          recheck && params.status === "CLOSURE_COOLING"
+            ? [accountRow(1, { status: "CLOSURE_COOLING" })]
+            : [],
+        ),
+      ),
+  });
+  recheck = true;
+  await f.opening.checkAccounts();
+  expect(f.opening.get()).toMatchObject({
+    kind: "unknown",
+    match: accountId(1),
+  });
+  expect(f.opening.get().receipt).toBeUndefined();
+  await f.opening.retry();
+  expect(f.writes()).toHaveLength(2);
+});
+
+it("discards a delayed matching result after logout during selection reconciliation", async () => {
+  let recheck = false;
+  const started = deferred();
+  const delayed = deferred();
+  const f = await rejectedBranchRetry({
+    accounts: ({ params, signal }) => {
+      if (!recheck || params.status !== "ACTIVE") return reply(accountPage([]));
+      started.resolve(signal);
+      return delayed.promise;
+    },
+  });
+  recheck = true;
+  const checking = f.opening.checkAccounts();
+  const signal = await started.promise;
+  expect(f.opening.startNew()).toBe(false);
+  await f.session.signOut();
+  expect(signal.aborted).toBe(true);
+  delayed.resolve(reply(accountPage([accountRow(1)])));
+  await checking;
+  expect(f.opening.get()).toEqual({ kind: "idle" });
+  expect(f.writes()).toHaveLength(2);
+});
+
+it("keeps the customer in recovery when a required account read is aborted", async () => {
+  const started = deferred();
+  const delayed = deferred();
+  let recheck = false;
+  const f = await rejectedBranchRetry({
+    accounts: ({ params, signal }) => {
+      if (!recheck || params.status !== "SUSPENDED")
+        return reply(accountPage([]));
+      started.resolve(signal);
+      return delayed.promise;
+    },
+  });
+  recheck = true;
+  const checking = f.opening.checkAccounts();
+  const signal = await started.promise;
+  f.store
+    .dispatch(
+      customerApi.util.getRunningQueryThunk("customerAccounts", {
+        ...arg,
+        status: "SUSPENDED",
+        accountType: "SAVINGS",
+      }),
+    )
+    .abort();
+  await checking;
+  expect(signal.aborted).toBe(true);
+  delayed.resolve(reply(accountPage([accountRow(1, { status: "SUSPENDED" })])));
+  expect(f.opening.get()).toMatchObject({
+    checked: false,
+    checkError: true,
+    match: undefined,
+  });
+  expect(f.opening.startNew()).toBe(false);
+  expect(f.writes()).toHaveLength(2);
+});
+
+it("keeps the same intent after an unrecognized retry rejection and an empty account check", async () => {
+  let attempts = 0;
+  const f = await setup({
+    post: () => {
+      attempts += 1;
+      if (attempts === 1)
+        throw new axios.AxiosError("synthetic disconnect", "ECONNRESET");
+      return attempts === 2
+        ? failure(409, "UNRECOGNIZED_CONFLICT")
+        : exact("15.23");
+    },
+  });
+  await f.opening.confirm(review);
+  await f.opening.checkAccounts();
+  await f.opening.retry();
+  await f.opening.checkAccounts();
+  expect(f.opening.get()).toMatchObject({ kind: "unknown", checked: true });
+  expect(f.opening.get().recoveryReason).toBeUndefined();
+  expect(f.opening.startNew()).toBe(false);
+  await f.opening.retry();
+  const writes = f.writes();
+  expect(writes).toHaveLength(3);
+  expect(new Set(writes.map(({ data }) => data)).size).toBe(1);
+  expect(
+    new Set(writes.map(({ headers }) => headers.get("Idempotency-Key"))).size,
+  ).toBe(1);
+  expect(f.opening.get().kind).toBe("success");
+});
+
 it("keeps the original uncertainty through retry rate limits and recognizes a retained funding failure", async () => {
   let attempts = 0;
   const f = await setup({

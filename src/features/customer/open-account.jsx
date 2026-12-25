@@ -22,6 +22,8 @@ import {
   useOpeningTypes,
 } from "./opening-hooks";
 import {
+  canRetryOpening,
+  canReturnToSelection,
   matchesReview,
   readOpeningMetadata,
   selectedOpening,
@@ -406,26 +408,31 @@ function Confirmation({ receipt }) {
   );
 }
 
-function Recovery({ state, opening, onSignOut }) {
+function Recovery({ state, opening, onSignOut, onReturnToSelection }) {
   const ready = useRetryReady(state.retryAt);
   const canCheck = state.kind === "unknown" || state.kind === "conflict";
-  const canRetry =
-    state.kind === "unknown" &&
-    state.checked &&
-    !state.match &&
-    !state.signIn &&
-    !state.accessDenied;
+  const canRetry = canRetryOpening(state);
+  const selectionRejected = state.recoveryReason === "selection-rejected";
   return (
     <section className="customer-panel">
       <div role="alert">
         <p>{state.message}</p>
+        {selectionRejected && (
+          <p>
+            The retry was rejected because the selected{" "}
+            {state.clear === "branchId" ? "branch" : "account type"} is no
+            longer available.
+          </p>
+        )}
         {state.followup && <p>{state.followup}</p>}
         {!ready && <p>Please wait before trying again.</p>}
       </div>
       {state.kind === "unknown" && (
         <p>
-          You can check your current accounts. A matching account cannot
-          identify which request opened it.
+          {selectionRejected
+            ? "Check your accounts before choosing again."
+            : "You can check your current accounts."}{" "}
+          A matching account cannot identify which request opened it.
         </p>
       )}
       {state.checking && <p role="status">Checking your accounts…</p>}
@@ -437,6 +444,11 @@ function Recovery({ state, opening, onSignOut }) {
       {state.match && (
         <p role="status">
           An account of this type is on file. View its current details.
+        </p>
+      )}
+      {selectionRejected && state.checked && !state.match && (
+        <p role="status">
+          The check found no matching account. You can return to selection.
         </p>
       )}
       {canRetry && (
@@ -469,13 +481,11 @@ function Recovery({ state, opening, onSignOut }) {
                 <Link to={accountPath(state.match)}>View account</Link>
               </Button>
             )}
-            {((state.kind === "rejected" && !state.accessDenied) ||
-              (state.kind === "conflict" && state.checked) ||
-              state.match) && (
+            {canReturnToSelection(state) && (
               <Button
                 variant="secondary"
                 disabled={!ready}
-                onClick={opening.startNew}
+                onClick={onReturnToSelection}
               >
                 Return to selection
               </Button>
@@ -508,7 +518,7 @@ export function OpenAccount() {
     resolver: zodResolver(selectionSchema),
     defaultValues: emptySelection,
   });
-  const { control, setValue } = form;
+  const { control, getValues, reset, setValue } = form;
   const values = useWatch({ control });
   const [review, setReview] = useState(null);
   const [search, setSearch] = useState("");
@@ -624,6 +634,15 @@ export function OpenAccount() {
       review,
     );
 
+  function returnToSelection() {
+    if (!opening.startNew() || state.recoveryReason !== "selection-rejected")
+      return;
+    reset({ ...getValues(), [state.clear]: "" });
+    setSearch("");
+    setReview(null);
+    setIssue(null);
+  }
+
   return (
     <div className="customer-page opening-page">
       <header>
@@ -685,7 +704,10 @@ export function OpenAccount() {
       )}
       {view === "success" && <Confirmation receipt={state.receipt} />}
       {["rejected", "conflict", "unknown"].includes(view) && (
-        <Recovery {...{ state, opening, onSignOut }} />
+        <Recovery
+          {...{ state, opening, onSignOut }}
+          onReturnToSelection={returnToSelection}
+        />
       )}
     </div>
   );

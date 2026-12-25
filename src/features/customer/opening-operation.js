@@ -7,6 +7,30 @@ const idle = Object.freeze({ kind: "idle" });
 const nonClosedStatuses = ["ACTIVE", "SUSPENDED", "CLOSURE_COOLING"];
 const unknownMessage = "We couldn’t confirm whether your account opened.";
 
+export function canRetryOpening(state) {
+  return (
+    state.kind === "unknown" &&
+    state.checked &&
+    !state.checking &&
+    !state.match &&
+    !state.signIn &&
+    !state.accessDenied &&
+    state.recoveryReason !== "selection-rejected"
+  );
+}
+
+export function canReturnToSelection(state) {
+  if (state.kind === "rejected") return !state.signIn && !state.accessDenied;
+  if (state.kind === "conflict") return Boolean(state.checked || state.match);
+  return (
+    state.kind === "unknown" &&
+    Boolean(
+      state.match ||
+      (state.recoveryReason === "selection-rejected" && state.checked),
+    )
+  );
+}
+
 export function selectedOpening(types, branches, { accountType, branchId }) {
   const type = types?.find(
     (item) => item.available && item.code === accountType,
@@ -71,6 +95,7 @@ function openingResult(result, body) {
           kind: "selection",
           clear: "accountType",
           refresh: true,
+          retryAt,
           message:
             "That account type is no longer available. Check the available types and choose again.",
         };
@@ -79,6 +104,7 @@ function openingResult(result, body) {
           kind: "selection",
           clear: "branchId",
           refresh: true,
+          retryAt,
           message: "That branch is no longer available. Choose a branch again.",
         };
       case "IDEMPOTENCY_CONFLICT":
@@ -181,12 +207,17 @@ export function createCustomerOpening() {
       refreshCustomerReads(store, userId, { branches: true });
     } else if (result.kind === "unknown" || (previous && !result.funding)) {
       // A failed retry can leave the original dispatch unresolved.
+      const selectionRejected = result.kind === "selection";
       if (result.refresh)
         refreshCustomerReads(store, userId, { branches: true });
       publish({
         kind: "unknown",
         message: unknownMessage,
-        followup: result.kind !== "unknown" ? result.message : undefined,
+        ...(selectionRejected
+          ? { recoveryReason: "selection-rejected", clear: result.clear }
+          : {
+              followup: result.kind !== "unknown" ? result.message : undefined,
+            }),
         signIn: result.signIn,
         accessDenied: result.accessDenied,
         retryAt: result.retryAt,
@@ -279,12 +310,13 @@ export function createCustomerOpening() {
     ]);
     if (scope !== active) return;
     const match = accounts.flatMap((result) =>
-      result.error
-        ? []
-        : (result.data?.pages.flatMap(({ items }) => items) ?? []),
+      result.isSuccess ? result.data.pages.flatMap(({ items }) => items) : [],
     )[0];
     const checks =
-      previous.kind === "conflict" ? [...accounts, types] : accounts;
+      previous.kind === "conflict" ||
+      previous.recoveryReason === "selection-rejected"
+        ? [...accounts, types]
+        : accounts;
     const checkError = checks.some(({ isSuccess }) => !isSuccess);
     publish({
       ...previous,
@@ -302,12 +334,7 @@ export function createCustomerOpening() {
     if (
       !scope ||
       !intent ||
-      state.kind !== "unknown" ||
-      state.checking ||
-      !state.checked ||
-      state.match ||
-      state.signIn ||
-      state.accessDenied ||
+      !canRetryOpening(state) ||
       state.retryAt > Date.now()
     )
       return;
@@ -321,16 +348,13 @@ export function createCustomerOpening() {
     if (
       state.kind === "success" ||
       state.kind === "selection" ||
-      (state.kind === "rejected" &&
-        !state.signIn &&
-        !state.accessDenied &&
-        !(state.retryAt > Date.now())) ||
-      (state.kind === "conflict" && (state.checked || state.match)) ||
-      (state.kind === "unknown" && state.match)
+      (canReturnToSelection(state) && !(state.retryAt > Date.now()))
     ) {
       intent = undefined;
       publish(idle);
+      return true;
     }
+    return false;
   }
 
   return {
