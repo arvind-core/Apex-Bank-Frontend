@@ -24,12 +24,14 @@ const customerNav = [
   { label: "Pending requests", icon: ListChecks },
 ];
 
-export function CustomerWorkspace({ opening, session, ...props }) {
+export function CustomerWorkspace({ opening, lifecycle, session, ...props }) {
   const store = useStore();
   const { identity } = props;
   useLayoutEffect(() => {
-    opening.connect(store, identity, session.verifiedWorkSignal(identity));
-  }, [identity, opening, session, store]);
+    const signal = session.verifiedWorkSignal(identity);
+    opening.connect(store, identity, signal);
+    lifecycle.connect(store, identity, signal);
+  }, [identity, lifecycle, opening, session, store]);
   const [revealed, setRevealed] = useState(false);
   const [selection, setSelection] = useState({
     filters: emptyFilters,
@@ -45,6 +47,7 @@ export function CustomerWorkspace({ opening, session, ...props }) {
         toggleVisibility: () => setRevealed((visible) => !visible),
         userId: props.identity.userId,
         opening,
+        lifecycle,
         avatar: props.avatar,
         securityPath: props.securityPath,
         onSignOut: props.onSignOut,

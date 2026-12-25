@@ -90,7 +90,7 @@ test.describe("customer account reads", () => {
       route.fulfill({
         json: accountDetail(1, {
           status: "SUSPENDED",
-          suspendedUntil: snapshotTime,
+          suspendedUntil: "2026-12-25T20:00:00.123456Z",
         }),
       }),
     );

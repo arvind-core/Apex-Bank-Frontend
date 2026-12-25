@@ -1,6 +1,7 @@
 import { canonicalId } from "./commands";
 
-export const monotonic = () => performance.now();
+import { monotonic } from "@/shared/verification/clock";
+export { monotonic };
 
 function instant(value) {
   const time =

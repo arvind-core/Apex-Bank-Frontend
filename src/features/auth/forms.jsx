@@ -6,7 +6,7 @@ import { Button } from "@/shared/ui/button";
 import { Field, Input } from "@/shared/ui/form";
 import { monotonic } from "./challenge";
 import { details } from "./fields";
-import { useClock } from "./clock";
+import { useClock } from "@/shared/verification/clock";
 import { codeSchema } from "./validation";
 
 function PasswordInput({ label, ...props }) {

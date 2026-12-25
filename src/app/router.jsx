@@ -32,12 +32,22 @@ const AdminDashboard = defer(admin, "Dashboard");
 
 export function buildRoutes({ theme, session, assignmentSource, avatar }) {
   const CustomerWorkspace = lazy(async () => {
-    const { CustomerWorkspace, createCustomerOpening } = await customer();
+    const {
+      CustomerWorkspace,
+      createCustomerOpening,
+      createCustomerLifecycle,
+    } = await customer();
     const opening = createCustomerOpening();
+    const lifecycle = createCustomerLifecycle();
     return {
       default: function CustomerSessionWorkspace(props) {
         return (
-          <CustomerWorkspace {...props} opening={opening} session={session} />
+          <CustomerWorkspace
+            {...props}
+            opening={opening}
+            lifecycle={lifecycle}
+            session={session}
+          />
         );
       },
     };

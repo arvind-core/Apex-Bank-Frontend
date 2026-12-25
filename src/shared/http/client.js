@@ -110,7 +110,14 @@ export function createTransport(
       if (status >= 200 && status < 300) {
         return json === undefined
           ? { error: apiError("INVALID_RESPONSE") }
-          : { data: json, status, pending: status === 202 };
+          : {
+              data: json,
+              status,
+              pending: status === 202,
+              ...(response.headers.date && {
+                serverDate: response.headers.date,
+              }),
+            };
       }
       return {
         error: apiError(status, json, response.headers),

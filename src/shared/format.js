@@ -8,6 +8,11 @@ const instant = new Intl.DateTimeFormat("en-IN", {
   timeStyle: "short",
   timeZone: "Asia/Kolkata",
 });
+const preciseInstant = new Intl.DateTimeFormat("en-IN", {
+  dateStyle: "medium",
+  timeStyle: "medium",
+  timeZone: "Asia/Kolkata",
+});
 
 export function formatInr(value) {
   if (value === "masked") return "₹ ••••••";
@@ -21,7 +26,7 @@ export function formatInr(value) {
   return `${sign}₹${rupees.format(BigInt(integer))}.${fraction.padEnd(2, "0")}`;
 }
 
-export function formatBankDate(value) {
+export function formatBankDate(value, { seconds = false } = {}) {
   if (typeof value !== "string") return "Unavailable";
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return "Unavailable";
@@ -31,6 +36,6 @@ export function formatBankDate(value) {
       : "Unavailable";
   }
   return /T.*(?:Z|[+-]\d{2}:\d{2})$/.test(value)
-    ? instant.format(date)
+    ? (seconds ? preciseInstant : instant).format(date)
     : "Unavailable";
 }

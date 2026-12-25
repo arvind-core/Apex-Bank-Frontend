@@ -102,14 +102,4 @@ export const schemas = {
 };
 export const changeSchema = (audience) =>
   confirmed({ currentPassword, ...newPasswords(audience) });
-export const codeSchema = (length) =>
-  z.object({
-    code: z
-      .string()
-      .regex(
-        length ? new RegExp(`^[0-9]{${length}}$`) : /^[0-9]{1,12}$/,
-        length
-          ? `Enter all ${length} digits.`
-          : "Enter the code using 1–12 digits.",
-      ),
-  });
+export { codeSchema } from "@/shared/verification/email-code";

@@ -86,7 +86,10 @@ const test = base.extend({
           pathname === "/peak.svg")
       )
         return route.continue();
-      const post = request.method() === "POST" && pathname === accountsApiPath;
+      const post =
+        request.method() === "POST" &&
+        (pathname === accountsApiPath ||
+          pathname.startsWith(accountsApiPath + "/"));
       const handler = (post ? writes : handlers).get(pathname);
       if (requestOrigin === origin && handler) {
         if (
@@ -104,15 +107,20 @@ const test = base.extend({
             const keys = (await request.headersArray()).filter(
               ({ name }) => name.toLowerCase() === "idempotency-key",
             );
-            expect(keys.map(({ value }) => value)).toEqual([
-              expect.stringMatching(
-                /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/,
-              ),
-            ]);
-            expect(Object.keys(request.postDataJSON()).sort()).toEqual([
-              "accountType",
-              "branchId",
-            ]);
+            expect(keys.map(({ value }) => value)).toEqual(
+              pathname.endsWith("/verify")
+                ? []
+                : [
+                    expect.stringMatching(
+                      /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/,
+                    ),
+                  ],
+            );
+            if (pathname === accountsApiPath)
+              expect(Object.keys(request.postDataJSON()).sort()).toEqual([
+                "accountType",
+                "branchId",
+              ]);
             expect(Buffer.byteLength(request.postData())).toBeLessThanOrEqual(
               4096,
             );
