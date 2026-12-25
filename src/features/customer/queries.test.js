@@ -14,8 +14,10 @@ import {
   accountPage,
   accountRow,
   emptyDashboard,
+  openingBranches,
+  openingTypes,
 } from "../../../tests/customer-data";
-import { customerApi } from "./queries";
+import { customerApi, refreshCustomerReads } from "./queries";
 
 const ok = (data, status = 200) => ({ status, data });
 const fail = (status, extras) => ({ error: apiError(status), ...extras });
@@ -24,6 +26,8 @@ const args = { userId: customer.userId };
 const list = customerApi.endpoints.customerAccounts;
 const detail = customerApi.endpoints.customerAccountDetails;
 const dashboard = customerApi.endpoints.customerDashboard;
+const types = customerApi.endpoints.customerAccountTypes;
+const branches = customerApi.endpoints.customerOpeningBranches;
 
 async function setup(handler, verify = () => customer) {
   let rotation = 0;
@@ -183,3 +187,213 @@ it.each([
     session.dispose();
   },
 );
+
+it("scopes account metadata to the verified customer and sends a single active status parameter", async () => {
+  const f = await setup(({ path }) =>
+    path === "/account-types"
+      ? ok(openingTypes())
+      : ok({ items: openingBranches }),
+  );
+  const wrong = { userId: admin.userId };
+  expect((await f.store.dispatch(types.initiate(wrong))).error.status).toBe(
+    401,
+  );
+  expect((await f.store.dispatch(branches.initiate(wrong))).error.status).toBe(
+    401,
+  );
+  await f.store.dispatch(types.initiate(args));
+  await f.store.dispatch(branches.initiate(args));
+  expect(
+    f.request.mock.calls
+      .slice(2)
+      .map(([read, token]) => [
+        read.path,
+        read.method,
+        read.params,
+        read.protected,
+        read.replay,
+        token,
+      ]),
+  ).toEqual([
+    ["/account-types", "GET", undefined, true, "safe-read", "bearer-1"],
+    ["/branches", "GET", { status: "ACTIVE" }, true, "safe-read", "bearer-1"],
+  ]);
+  f.session.dispose();
+});
+
+it("honors the metadata retry window through remount and reconciliation", async () => {
+  const time = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(time);
+  const retryAt = time + 15_000;
+  const f = await setup(({ path }) =>
+    Date.now() < retryAt
+      ? fail(429, { retryAt })
+      : ok(
+          path === "/account-types"
+            ? openingTypes()
+            : { items: openingBranches },
+        ),
+  );
+  try {
+    const initial = [types, branches].map((endpoint) =>
+      f.store.dispatch(endpoint.initiate(args)),
+    );
+    await Promise.all(initial);
+    initial.forEach((read) => read.unsubscribe());
+    await refreshCustomerReads(f.store, args.userId, { branches: true });
+    const remount = [types, branches].map((endpoint) =>
+      f.store.dispatch(endpoint.initiate(args, { forceRefetch: true })),
+    );
+    const results = await Promise.all(remount);
+    expect(results.map(({ error }) => error.retryAt)).toEqual([
+      retryAt,
+      retryAt,
+    ]);
+    expect(f.request.mock.calls.slice(2)).toHaveLength(2);
+    clock.mockReturnValue(retryAt);
+    await Promise.all(remount.map((read) => read.refetch()));
+    expect(f.request.mock.calls.slice(2)).toHaveLength(4);
+  } finally {
+    f.session.dispose();
+    clock.mockRestore();
+  }
+});
+
+it("keeps availability separate from lists with suspended, cooling and closed accounts", async () => {
+  let status = "SUSPENDED";
+  const f = await setup(({ path, params }) => {
+    if (path === "/account-types")
+      return ok(openingTypes(status === "CLOSED", false));
+    return ok(
+      accountPage(params.status === status ? [accountRow(1, { status })] : []),
+    );
+  });
+  const filter = { ...args, status: "CLOSED" };
+  for (const lifecycle of ["SUSPENDED", "CLOSURE_COOLING", "CLOSED"]) {
+    status = lifecycle;
+    const [eligible, visibleList] = await Promise.all([
+      f.store.dispatch(types.initiate(args, { forceRefetch: true })),
+      f.store.dispatch(list.initiate(filter, { forceRefetch: true })),
+    ]);
+    expect(visibleList.data.pages[0].items.length).toBe(
+      status === "CLOSED" ? 1 : 0,
+    );
+    expect(eligible.data.items.map(({ available }) => available)).toEqual([
+      status === "CLOSED",
+      false,
+    ]);
+  }
+  f.session.dispose();
+});
+
+it.each(["customerAccountTypes", "customerOpeningBranches"])(
+  "clears an ineligible identity on %s while keeping an ordinary 403 local",
+  async (endpoint) => {
+    const responses = [
+      {
+        error: apiError(403, {
+          code: "ACCESS_DENIED",
+          message: "private text",
+        }),
+      },
+      { error: apiError(401, { code: "AUTHENTICATION_FAILED" }) },
+    ];
+    const f = await setup(() => responses.shift());
+    const read = () =>
+      f.store.dispatch(
+        customerApi.endpoints[endpoint].initiate(args, { forceRefetch: true }),
+      );
+    expect((await read()).error).toEqual(apiError(403));
+    expect(f.store.getState().auth.status).toBe("verified");
+    await read();
+    expect(f.store.getState().auth.status).toBe("signed-out");
+    expect(
+      f.request.mock.calls.filter(([r]) => r.path === "/auth/refresh"),
+    ).toHaveLength(1);
+    f.session.dispose();
+  },
+);
+
+it("refreshes all subscribed list variants, target detail and eligibility and fences an untagged dashboard read", async () => {
+  const oldDashboard = deferred();
+  const firstDashboard = deferred();
+  let committed = false;
+  const initialPage = Array.from({ length: 20 }, (_, index) =>
+    accountRow(index + 20, { status: "CLOSED" }),
+  );
+  const { store, session, request } = await setup(
+    ({ path, params, signal }) => {
+      if (path === "/customers/me/dashboard") {
+        if (!committed) {
+          firstDashboard.resolve(signal);
+          return oldDashboard.promise;
+        }
+        return ok(emptyDashboard({ combinedActiveBalance: 155 }));
+      }
+      if (path === "/account-types") return ok(openingTypes(!committed));
+      if (path === "/accounts") {
+        if (params.status === "CLOSED") {
+          const rows = params.page
+            ? [accountRow(40, { status: "CLOSED" })]
+            : initialPage;
+          return ok(accountPage(rows, params.page, 21));
+        }
+        if (params.accountType === "CURRENT") return ok(accountPage([]));
+        return ok(
+          accountPage(committed ? [accountRow(1, { balance: 155 })] : []),
+        );
+      }
+      if (path === "/accounts/" + accountId(1))
+        return ok(accountDetail(1, { balance: committed ? 155 : 0 }));
+      if (path === "/accounts/" + accountId(2)) return ok(accountDetail(2));
+      throw new Error("Unexpected path");
+    },
+  );
+  const closed = { ...args, status: "CLOSED", version: 7 };
+  const other = { ...args, accountType: "CURRENT", version: 8 };
+  const detailArg = { ...args, accountId: accountId(1) };
+  const otherDetail = { ...args, accountId: accountId(2) };
+  const obsolete = store.dispatch(list.initiate(other));
+  await Promise.all([
+    obsolete,
+    store.dispatch(list.initiate(args)),
+    store.dispatch(list.initiate(closed)),
+    store.dispatch(types.initiate(args)),
+    store.dispatch(detail.initiate(detailArg)),
+    store.dispatch(detail.initiate(otherDetail)),
+  ]);
+  obsolete.unsubscribe();
+  await store.dispatch(list.initiate(closed, { direction: "forward" }));
+  const dashboardRead = store.dispatch(dashboard.initiate(args));
+  const signal = await firstDashboard.promise;
+  committed = true;
+  await refreshCustomerReads(store, args.userId, { accountId: accountId(1) });
+  expect(signal.aborted).toBe(true);
+  oldDashboard.resolve(ok(emptyDashboard({ combinedActiveBalance: 900 })));
+  await dashboardRead;
+  await vi.waitFor(() => {
+    expect(
+      dashboard.select(args)(store.getState()).data?.combinedActiveBalance,
+    ).toBe(155);
+    expect(detail.select(detailArg)(store.getState()).data?.balance).toBe(155);
+    expect(types.select(args)(store.getState()).data?.items[0].available).toBe(
+      false,
+    );
+    expect(
+      list.select(args)(store.getState()).data?.pages[0].items[0].balance,
+    ).toBe(155);
+    expect(list.select(closed)(store.getState()).data?.pageParams).toEqual([0]);
+  });
+  expect(list.select(other)(store.getState()).isUninitialized).toBe(true);
+  expect(
+    request.mock.calls.filter(
+      ([{ path }]) => path === "/accounts/" + accountId(2),
+    ),
+  ).toHaveLength(1);
+  expect(
+    request.mock.calls
+      .filter(([{ params }]) => params?.status === "CLOSED")
+      .map(([{ params }]) => params.page),
+  ).toEqual([0, 1, 0]);
+  session.dispose();
+});

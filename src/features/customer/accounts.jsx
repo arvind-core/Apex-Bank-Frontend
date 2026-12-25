@@ -3,6 +3,7 @@ import { Button } from "@/shared/ui/button";
 import { Skeleton, StatePanel } from "@/shared/ui/feedback";
 import { AccountCard, Visibility } from "./account-presentation";
 import { accountStatuses, accountTypes } from "./contracts";
+import { NewAccountFilterNotice, OpeningEntry } from "./opening-entry";
 import { isTransient, useCustomerAccountsInfiniteQuery } from "./queries";
 import { ReadButton, ReadFailure, Refresh } from "./read-state";
 import { emptyFilters, useCustomer } from "./workspace-context";
@@ -71,6 +72,7 @@ export function Accounts() {
       <header className="customer-page-header">
         <h1>Accounts</h1>
         <div className="customer-actions">
+          <OpeningEntry />
           <Visibility />
           <Refresh query={query} label="Refresh accounts" />
         </div>
@@ -100,6 +102,7 @@ export function Accounts() {
           Clear filters
         </Button>
       </div>
+      <NewAccountFilterNotice />
       {query.isFetching && !lastPage && <Skeleton label="Loading accounts…" />}
       {query.error && !nextPageError && (
         <ReadFailure

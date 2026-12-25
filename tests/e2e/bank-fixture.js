@@ -2,8 +2,10 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test as base } from "@playwright/test";
 import {
   accountsApiPath,
+  branchesApiPath,
   dashboardApiPath,
   emptyDashboard,
+  typesApiPath,
 } from "../customer-data";
 
 const origin = "http://127.0.0.1:4173";
@@ -58,6 +60,7 @@ const test = base.extend({
   backend: async ({ context }, runTest) => {
     const calls = [];
     const problems = [];
+    const writes = new Map();
     const handlers = new Map([
       [
         "/api/v1/customers/me",
@@ -65,6 +68,7 @@ const test = base.extend({
           route.fulfill({ json: { profilePhoto: { available: false } } }),
       ],
       [dashboardApiPath, (route) => route.fulfill({ json: emptyDashboard() })],
+      [typesApiPath, (route) => route.fulfill({ json: { items: [] } })],
       [health, (route) => route.fulfill({ json: { status: "UP" } })],
     ]);
     context.on("weberror", (error) => problems.push(error.error().message));
@@ -82,18 +86,47 @@ const test = base.extend({
           pathname === "/peak.svg")
       )
         return route.continue();
-      if (requestOrigin === origin && handlers.has(pathname)) {
+      const post = request.method() === "POST" && pathname === accountsApiPath;
+      const handler = (post ? writes : handlers).get(pathname);
+      if (requestOrigin === origin && handler) {
         if (
           pathname === dashboardApiPath ||
           pathname === accountsApiPath ||
-          pathname.startsWith(accountsApiPath + "/")
+          pathname.startsWith(accountsApiPath + "/") ||
+          pathname === typesApiPath ||
+          pathname === branchesApiPath
         ) {
-          expect(request.method()).toBe("GET");
-          expect(request.postData()).toBeNull();
+          if (post) {
+            expect(search).toBe("");
+            expect(request.headers()["content-type"]).toMatch(
+              /^application\/json/,
+            );
+            const keys = (await request.headersArray()).filter(
+              ({ name }) => name.toLowerCase() === "idempotency-key",
+            );
+            expect(keys.map(({ value }) => value)).toEqual([
+              expect.stringMatching(
+                /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/,
+              ),
+            ]);
+            expect(Object.keys(request.postDataJSON()).sort()).toEqual([
+              "accountType",
+              "branchId",
+            ]);
+            expect(Buffer.byteLength(request.postData())).toBeLessThanOrEqual(
+              4096,
+            );
+          } else {
+            expect(request.method()).toBe("GET");
+            expect(request.postData()).toBeNull();
+            expect(request.headers()["idempotency-key"]).toBeUndefined();
+          }
           expect(request.headers().authorization).toMatch(
             /^Bearer test-bearer-/,
           );
-          if (pathname !== accountsApiPath) expect(search).toBe("");
+          if (pathname === branchesApiPath)
+            expect(search).toBe("?status=ACTIVE");
+          else if (pathname !== accountsApiPath) expect(search).toBe("");
         }
         calls.push({
           path: pathname,
@@ -102,14 +135,14 @@ const test = base.extend({
           headers: await request.allHeaders(),
           body: request.postData(),
         });
-        return handlers.get(pathname)(route);
+        return handler(route);
       }
       problems.push(
         `Unexpected ${request.method()} ${requestOrigin}${pathname}`,
       );
       return route.abort();
     });
-    await runTest({ calls, handlers });
+    await runTest({ calls, handlers, writes });
     expect(problems).toEqual([]);
   },
 });

@@ -161,6 +161,20 @@ describe("frontend infrastructure", () => {
     expect(safeReturnPath("/customer/dashboard", "CUSTOMER")).toBe(
       "/customer/dashboard",
     );
+    const opening = "/customer/accounts/open";
+    expect(safeReturnPath(opening, "CUSTOMER")).toBe(opening);
+    expect(safeReturnPath(opening, "MANAGER")).toBeNull();
+    expect(safeReturnPath(opening, "ADMIN")).toBeNull();
+    for (const path of [
+      opening + "/",
+      opening + "?type=SAVINGS",
+      opening + "#review",
+      "/customer/accounts/%6fpen",
+      "/customer/accounts/OPEN",
+      "https://example.test" + opening,
+    ]) {
+      expect(safeReturnPath(path, "CUSTOMER")).toBeNull();
+    }
     for (const path of [
       branch + "?private=value",
       branch + "#p",

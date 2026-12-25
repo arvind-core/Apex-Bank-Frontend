@@ -64,7 +64,9 @@ export function RoleLoading({ label = "Opening your workspace…" }) {
 export function FocusedWorkspace({ children }) {
   const { pathname } = useLocation();
   useLayoutEffect(() => {
-    document.getElementById("main")?.focus({ preventScroll: true });
+    const main = document.getElementById("main");
+    const heading = main?.querySelector("[data-route-heading]");
+    (heading ?? main)?.focus({ preventScroll: true });
     window.scrollTo(0, 0);
   }, [pathname]);
   return children;

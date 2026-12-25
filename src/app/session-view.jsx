@@ -16,6 +16,12 @@ export function SessionNotice({ session }) {
         Your session expired. Sign in again to change your password.
       </p>
     );
+  if (auth.reauthenticate === "check-accounts")
+    return (
+      <p role="alert" className="session-notice">
+        Sign in again and check your accounts before trying to open an account.
+      </p>
+    );
   if (auth.passwordChanged)
     return (
       <p role="status" className="session-notice">

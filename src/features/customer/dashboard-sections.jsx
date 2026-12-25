@@ -6,6 +6,7 @@ import { formatBankDate } from "@/shared/format";
 import { accountsPath } from "@/shared/navigation/customer-paths";
 import { Button } from "@/shared/ui/button";
 import { AccountCard, Mask, Money } from "./account-presentation";
+import { OpeningEntry } from "./opening-entry";
 import { useCustomer } from "./workspace-context";
 
 const indiaDate = new Intl.DateTimeFormat("en-CA", {
@@ -78,9 +79,12 @@ export function DashboardAccounts({ accounts }) {
       ) : (
         <div className="customer-panel">
           <p>No accounts to show here</p>
-          <Link className="customer-link" to={accountsPath}>
-            View accounts
-          </Link>
+          <div className="customer-actions">
+            <OpeningEntry />
+            <Link className="customer-link" to={accountsPath}>
+              View accounts
+            </Link>
+          </div>
         </div>
       )}
     </section>
