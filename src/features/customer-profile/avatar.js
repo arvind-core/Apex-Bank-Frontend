@@ -2,12 +2,16 @@ import { profilePhotoPath } from "@/shared/http/paths";
 
 const empty = Object.freeze({});
 const labelFor = (data) => {
+  const privateLabels = [data?.email, data?.userId]
+    .filter((value) => typeof value === "string")
+    .map((value) => value.trim().toLowerCase());
   for (const label of [data?.nickname, data?.fullName]) {
     if (
       typeof label === "string" &&
       label.trim() &&
       label.length <= 150 &&
-      !/\p{Cc}/u.test(label)
+      !/[@\p{Cc}]/u.test(label) &&
+      !privateLabels.includes(label.trim().toLowerCase())
     )
       return label.trim();
   }

@@ -1,4 +1,8 @@
 import { matchPath } from "react-router";
+import {
+  accountIdFromPath,
+  accountsPath,
+} from "@/shared/navigation/customer-paths";
 
 export const dashboards = {
   CUSTOMER: "/customer/dashboard",
@@ -35,6 +39,8 @@ export const entryPath = (audience) =>
 export function safeReturnPath(path, role) {
   if (typeof path !== "string" || !Object.hasOwn(dashboards, role)) return null;
   if (path === dashboards[role] || path === securityPath(role)) return path;
+  if (role === "CUSTOMER")
+    return path === accountsPath || accountIdFromPath(path) ? path : null;
   if (role !== "MANAGER" || /[?#\\]/.test(path)) return null;
   for (const page of ["dashboard", "work-queue"]) {
     const match = matchPath(`/manager/branches/:branchId/${page}`, path);

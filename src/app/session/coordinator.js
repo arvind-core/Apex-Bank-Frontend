@@ -1,4 +1,5 @@
 import { apiError } from "@/shared/http/errors";
+import { isAccountId } from "@/shared/navigation/customer-paths";
 import { createReturnTarget } from "./return-target";
 import {
   cookieRoute,
@@ -18,10 +19,15 @@ const deniedCodes = new Set([
 const cancelled = () => ({ error: apiError("CANCELLED") });
 
 function rejectsCurrentIdentity(args, response) {
-  // Backend API §33.1 distinguishes profile eligibility from bearer expiry.
+  // These reads share the backend's currently eligible customer check.
+  const customerRead =
+    ["/customers/me", "/customers/me/dashboard", "/accounts"].includes(
+      args.path,
+    ) ||
+    (args.path.startsWith("/accounts/") && isAccountId(args.path.slice(10)));
   return (
     (args.method ?? "GET").toUpperCase() === "GET" &&
-    args.path === "/customers/me" &&
+    customerRead &&
     response.error?.status === 401 &&
     response.error.code === "AUTHENTICATION_FAILED"
   );

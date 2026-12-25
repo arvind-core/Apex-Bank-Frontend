@@ -1,6 +1,6 @@
 # Apex Bank Frontend
 
-A single React SPA for a simulated Indian bank. The public site introduces accounts, cards and loans, with a masked example of account overview. Customers and employees can sign in with a User ID, password and email verification code. The app supports customer registration, User ID and password recovery, employee invitation acceptance and authenticated password changes. Registration creates a customer identity. Account opening and banking operations are outside this increment. Protected Customer, Manager and Admin dashboards are workspace shells.
+A single React SPA for a simulated Indian bank. The public site introduces accounts, cards and loans, with a masked example of account overview. Customers and employees can sign in with a User ID, password and email verification code. The app supports customer registration, User ID and password recovery, employee invitation acceptance and authenticated password changes. Registration creates a customer identity. The verified customer workspace includes a financial dashboard, an account list and account details. Manager and Admin dashboards are workspace shells.
 
 ## Local setup
 
@@ -27,6 +27,14 @@ Open `http://127.0.0.1:8080`. The public experience works without Java or a back
 - Manager URLs identify the selected branch. An assignment source must authorize it before any branch content loads. This foundation deliberately ships without a production assignment source. Its test seam uses synthetic assignments and aborts obsolete reads.
 - The backend reference is the [pinned Apex Bank backend tree](https://github.com/arvind-core/Apex-Bank-Backend/tree/6b9aad105e8c0955274c8422178f6fc39c6cb555). The public startup liveness probe is one-shot and silent on failure. Vite-exposed values are public. This app needs no local environment file.
 
+## Customer workspace
+
+- `/customer/dashboard` shows the bank snapshot with active balances, UPI availability, pending requests, recent activity, and card and loan dues.
+- `/customer/accounts` shows all account statuses with server-side filters and pagination. Filters and loaded pages are retained briefly in memory for account detail navigation.
+- `/customer/accounts/:accountId` uses the opaque account UUID and shows the stored balance, branch details, and applicable lifecycle dates. Dashboard account status is effective at the server snapshot time. The list and details display the stored status supplied by their endpoints.
+
+Balances and other amounts start hidden and can be revealed for the current customer workspace session. Account and card numbers stay masked. These are read-only screens. Account opening and servicing, payments, full history, and standalone card, loan and pending-request workflows remain outside this scope.
+
 ## Verification
 
 | Command                | Checks                                                              |
@@ -38,6 +46,6 @@ Open `http://127.0.0.1:8080`. The public experience works without Java or a back
 | `npm run test:e2e`     | Fresh production build and Chromium desktop/mobile Playwright suite |
 | `npm run verify`       | Lint, formatting, unit tests, build and browser tests in order      |
 
-Install the locked Chromium before the first browser run with `npx playwright install chromium`. The browser suite runs desktop and mobile Chromium against the production preview. It intercepts backend traffic for authentication, liveness, customer avatars and session transitions. Automated axe checks cover sign-in, registration, OTP and workspace screens. Web Locks, site storage, secure-context Web Crypto and browser JPEG decoding support the corresponding session and avatar features. The proxy test starts its own IPv6 stub on an ephemeral port. Neither suite needs a live backend. Intercepted responses do not establish real Secure-cookie behavior. Live integration requires an explicitly authorized isolated backend and a local test mailbox. The pinned backend uses direct local/test activation for authentication features. Enable the documented JWT, OTP, login, session and workflow switches for the audience under test. Employee acceptance and recovery require provisioned synthetic employee fixtures. Live avatar checks require an available photo provider and a synthetic customer with a photo. Live backend integration, screen-reader review and non-Chromium engines remain unverified.
+Install the locked Chromium before the first browser run with `npx playwright install chromium`. The browser suite runs desktop and mobile Chromium against the production preview. It intercepts backend traffic for authentication, liveness, customer avatars, session transitions and the three customer financial views. Automated axe checks cover sign-in, registration, OTP and populated customer screens. Web Locks, site storage, secure-context Web Crypto and browser JPEG decoding support the corresponding session and avatar features. The proxy test starts its own IPv6 stub on an ephemeral port. Neither suite needs a live backend. Intercepted responses do not establish real Secure-cookie behavior. Live integration requires an explicitly authorized isolated backend and a local test mailbox. The pinned backend uses direct local/test activation for authentication features. Enable the documented JWT, OTP, login, session and workflow switches for the audience under test. Customer financial views also require `CUSTOMER_ACCOUNT_HTTP_ENABLED` and the dashboard requires `CUSTOMER_PROFILE_HTTP_ENABLED` under the documented direct local/test activation. Employee acceptance and recovery require provisioned synthetic employee fixtures. Live avatar checks require an available photo provider and a synthetic customer with a photo. Live backend integration, screen-reader review and non-Chromium engines remain unverified.
 
 Frontend CI uses these checks on every branch push and on pull requests targeting `main`. The workflow uses a hosted Ubuntu runner, the locked npm dependencies and Chromium. Build output, traces, screenshots and browser reports are ignored by Git.
