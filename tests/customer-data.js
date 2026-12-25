@@ -1,5 +1,7 @@
 export const dashboardApiPath = "/api/v1/customers/me/dashboard";
 export const accountsApiPath = "/api/v1/accounts";
+export const typesApiPath = "/api/v1/account-types";
+export const branchesApiPath = "/api/v1/branches";
 export const snapshotTime = "2026-12-24T20:00:00.123456Z";
 export const accountId = (index) =>
   "aaaaaaaa-aaaa-aaaa-aaaa-" + String(index).padStart(12, "0");
@@ -29,6 +31,44 @@ export function accountDetail(index, fields) {
     updatedAt: snapshotTime,
     ...fields,
   };
+}
+
+export const openingBranches = [
+  {
+    ...accountRow(1).branch,
+    address: "98 Synthetic Road, Example District",
+    active: true,
+  },
+  {
+    branchId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+    branchCode: "DEMO-02",
+    ifsc: "APEX0000002",
+    name: "Sample East Branch",
+    address: "15 Fixture Lane, Test District",
+    active: true,
+  },
+];
+
+export function openingTypes(savings = true, current = true) {
+  return {
+    items: [
+      { code: "SAVINGS", name: "Savings Account", available: savings },
+      { code: "CURRENT", name: "Current Account", available: current },
+    ],
+  };
+}
+
+export function createdAccount(
+  index = 1,
+  { branch = openingBranches[0], ...fields } = {},
+) {
+  const { branchId, branchCode, ifsc, name } = branch;
+  return accountRow(index, {
+    accountNumber: "00123456" + String(index).padStart(4, "0"),
+    branch: { branchId, branchCode, ifsc, name },
+    balance: "15.23",
+    ...fields,
+  });
 }
 
 export function accountPage(items, page = 0, totalElements = items.length) {

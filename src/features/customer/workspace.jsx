@@ -7,7 +7,8 @@ import {
   ListChecks,
   Wallet,
 } from "lucide-react";
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
+import { useStore } from "react-redux";
 import { Workspace } from "@/shared/layouts/workspace";
 import { accountsPath } from "@/shared/navigation/customer-paths";
 import { CustomerContext, emptyFilters } from "./workspace-context";
@@ -23,7 +24,12 @@ const customerNav = [
   { label: "Pending requests", icon: ListChecks },
 ];
 
-export function CustomerWorkspace(props) {
+export function CustomerWorkspace({ opening, session, ...props }) {
+  const store = useStore();
+  const { identity } = props;
+  useLayoutEffect(() => {
+    opening.connect(store, identity, session.verifiedWorkSignal(identity));
+  }, [identity, opening, session, store]);
   const [revealed, setRevealed] = useState(false);
   const [selection, setSelection] = useState({
     filters: emptyFilters,
@@ -38,6 +44,7 @@ export function CustomerWorkspace(props) {
         revealed,
         toggleVisibility: () => setRevealed((visible) => !visible),
         userId: props.identity.userId,
+        opening,
         avatar: props.avatar,
         securityPath: props.securityPath,
         onSignOut: props.onSignOut,

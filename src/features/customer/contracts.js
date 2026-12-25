@@ -72,6 +72,83 @@ const details = z.pipe(
   }),
   z.transform(accountView),
 );
+
+const namedOption = z.object({
+  code: accountType,
+  name: branchName,
+  available: z.boolean(),
+});
+const openingBranch = z.object({
+  ...branch.shape,
+  branchId: id,
+  address: z.string().check(
+    z.maxLength(255),
+    z.refine((value) => value.trim().length > 0 && !/\p{Cc}/u.test(value)),
+  ),
+  active: z.boolean(),
+});
+const itemList = (item, field) =>
+  z
+    .object({ items: z.array(item) })
+    .check(
+      z.refine(
+        ({ items }) =>
+          new Set(items.map((item) => item[field])).size === items.length,
+      ),
+    );
+const openingTypes = itemList(namedOption, "code");
+const openingBranches = itemList(openingBranch, "branchId");
+
+export function parseOpeningTypes(payload) {
+  const result = z.safeParse(openingTypes, payload);
+  return result.success ? result.data : null;
+}
+
+export function parseOpeningBranches(payload) {
+  const result = z.safeParse(openingBranches, payload);
+  return result.success
+    ? { items: result.data.items.filter(({ active }) => active) }
+    : null;
+}
+
+const openingReceipt = z.object({
+  ...accountFields,
+  status: z.literal("ACTIVE"),
+  branch: z.object({ ...branch.shape, branchId: id }),
+  balance: amount.check(
+    z.refine(
+      (value) =>
+        /^\d{1,17}(?:\.\d{1,2})?$/.test(String(value)) &&
+        /[1-9]/.test(String(value)),
+    ),
+  ),
+});
+
+export function parseOpeningReceipt(payload, body) {
+  const result = z.safeParse(openingReceipt, payload);
+  if (
+    !result.success ||
+    result.data.accountType !== body.accountType ||
+    result.data.branch.branchId !== body.branchId
+  )
+    return null;
+  const {
+    accountId,
+    accountNumber,
+    accountType,
+    branch,
+    balance,
+    isPrimaryForDefaultPhoneUpi,
+  } = result.data;
+  return {
+    accountId,
+    accountType,
+    branch,
+    maskedAccountNumber: "****" + accountNumber.slice(-4),
+    openingBalance: balance,
+    primaryAtOpening: isPrimaryForDefaultPhoneUpi,
+  };
+}
 const page = z.object({
   items: z.array(summary).check(z.maxLength(pageSize)),
   page: count,

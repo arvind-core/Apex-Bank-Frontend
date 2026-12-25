@@ -20,17 +20,29 @@ const defer = (load, component) =>
 
 const SignInEntry = defer(auth, "SignInEntry");
 const Security = defer(auth, "Security");
-const CustomerWorkspace = defer(customer, "CustomerWorkspace");
 const ManagerWorkspace = defer(manager, "ManagerWorkspace");
 const AdminWorkspace = defer(admin, "AdminWorkspace");
 const CustomerDashboard = defer(customer, "Dashboard");
 const Accounts = defer(customer, "Accounts");
 const AccountDetails = defer(customer, "AccountDetails");
+const OpenAccount = defer(customer, "OpenAccount");
 const ManagerDashboard = defer(manager, "Dashboard");
 const WorkQueue = defer(manager, "WorkQueue");
 const AdminDashboard = defer(admin, "Dashboard");
 
 export function buildRoutes({ theme, session, assignmentSource, avatar }) {
+  const CustomerWorkspace = lazy(async () => {
+    const { CustomerWorkspace, createCustomerOpening } = await customer();
+    const opening = createCustomerOpening();
+    return {
+      default: function CustomerSessionWorkspace(props) {
+        return (
+          <CustomerWorkspace {...props} opening={opening} session={session} />
+        );
+      },
+    };
+  });
+
   function roleRoute(role, audience, Workspace, pages) {
     return {
       path: role.toLowerCase(),
@@ -97,6 +109,7 @@ export function buildRoutes({ theme, session, assignmentSource, avatar }) {
             "Customer dashboard",
           ),
           page("accounts", Accounts, "Accounts", "Accounts"),
+          page("accounts/open", OpenAccount, "Open account", "Open account"),
           page(
             "accounts/:accountId",
             AccountDetails,

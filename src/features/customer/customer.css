@@ -14,6 +14,100 @@
   font-size: 1.25rem;
 }
 
+.opening-page {
+  max-width: 760px;
+}
+
+.opening-form,
+.opening-options,
+.opening-option > span {
+  display: grid;
+  gap: 12px;
+}
+
+.opening-options {
+  min-inline-size: 0;
+}
+
+.opening-options legend {
+  padding-inline: 6px;
+  font-size: 1.125rem;
+  font-weight: 900;
+}
+
+.opening-option {
+  display: flex;
+  align-items: start;
+  gap: 12px;
+  min-block-size: 44px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  cursor: pointer;
+}
+
+.opening-option > span {
+  min-width: 0;
+  gap: 2px;
+}
+
+.opening-branch-description {
+  display: grid;
+  gap: 2px;
+}
+
+.opening-option input {
+  flex: none;
+  width: 1.125rem;
+  height: 1.125rem;
+  margin-block-start: 3px;
+  accent-color: var(--accent);
+}
+
+.opening-option:has(input:checked) {
+  background: var(--inset);
+  border-color: var(--accent);
+}
+
+.opening-option:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.opening-option:has(input:disabled) {
+  cursor: default;
+}
+
+.opening-search {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.opening-search .field {
+  flex: 1 1 15rem;
+  min-width: 0;
+}
+
+@media (max-width: 850px) {
+  .opening-page :is(button, a, input, fieldset) {
+    scroll-margin-block-end: 5rem;
+  }
+}
+
+@media (max-width: 560px) {
+  .opening-page .customer-facts {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 2px;
+  }
+
+  .opening-page .customer-facts dd {
+    margin-block-end: 8px;
+    text-align: start;
+  }
+}
+
 .customer-page-header,
 .customer-section-heading,
 .customer-actions,

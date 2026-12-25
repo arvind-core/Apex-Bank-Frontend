@@ -21,9 +21,13 @@ const cancelled = () => ({ error: apiError("CANCELLED") });
 function rejectsCurrentIdentity(args, response) {
   // These reads share the backend's currently eligible customer check.
   const customerRead =
-    ["/customers/me", "/customers/me/dashboard", "/accounts"].includes(
-      args.path,
-    ) ||
+    [
+      "/customers/me",
+      "/customers/me/dashboard",
+      "/accounts",
+      "/account-types",
+      "/branches",
+    ].includes(args.path) ||
     (args.path.startsWith("/accounts/") && isAccountId(args.path.slice(10)));
   return (
     (args.method ?? "GET").toUpperCase() === "GET" &&
@@ -344,45 +348,110 @@ export function createSessionCoordinator({
     }
   }
 
-  async function passwordChangeRequest(
-    audience,
-    args,
-    signal,
-    complete = false,
-  ) {
+  const expired = (credential) => Date.parse(credential.expiresAt) <= now();
+
+  function writeScope(audience, signal, expected) {
     synchronize();
     const initial = state();
     if (
       signal?.aborted ||
       initial.status !== "verified" ||
-      initial.audience !== audience
+      initial.audience !== audience ||
+      (expected && !sameIdentity(initial.identity, expected))
     )
-      return cancelled();
+      return null;
 
     const stamp = generation;
     const sessionSignal = privateWork.signal;
     const combined = signal
       ? AbortSignal.any([sessionSignal, signal])
       : sessionSignal;
-    const expired = (credential) => Date.parse(credential.expiresAt) <= now();
     const needsRenewal = expired(initial);
+    return {
+      stamp,
+      sessionSignal,
+      combined,
+      prepare(joinRenewal = false) {
+        if (!needsRenewal && !(joinRenewal && renewal?.stamp === stamp))
+          return true;
+        return waitFor(renew(audience, initial.identity), combined).then(
+          () => current(stamp) && !combined.aborted,
+        );
+      },
+      credential(onExpired) {
+        if (!current(stamp) || combined.aborted) return null;
+        const credential = state();
+        if (
+          credential.status !== "verified" ||
+          credential.audience !== audience ||
+          !sameIdentity(credential.identity, initial.identity)
+        )
+          return null;
+        if (
+          expired(credential) ||
+          (needsRenewal && credential.revision <= initial.revision)
+        ) {
+          onExpired();
+          return null;
+        }
+        return credential;
+      },
+    };
+  }
+
+  async function protectedWriteRequest(
+    { audience, identity, reauthenticate = true, returnPath },
+    args,
+    signal,
+  ) {
+    const skipped = { ...cancelled(), notDispatched: true };
+    if (
+      !identity ||
+      roleAudience[identity.role] !== audience ||
+      args.method !== "POST" ||
+      args.path.startsWith("/auth/")
+    )
+      return skipped;
+    const scope = writeScope(audience, signal, identity);
+    if (!scope) return skipped;
+    const ready = scope.prepare(true);
+    if (ready !== true && !(await ready)) return skipped;
+    const credential = scope.credential(() => deny(audience));
+    if (!credential) return skipped;
+
+    const response = await request(
+      { ...args, signal: scope.combined },
+      credential.accessToken,
+    );
+    if (!current(scope.stamp) || scope.combined.aborted) return cancelled();
+    const { status, code } = response.error ?? {};
+    if (
+      (response.invalidBearer ||
+        (status === 401 && code === "AUTHENTICATION_FAILED")) &&
+      state().revision === credential.revision
+    ) {
+      deny(audience, false, reauthenticate);
+      if (returnPath) returnTarget.remember(returnPath, identity.role);
+      return cancelled();
+    }
+    return response;
+  }
+
+  async function passwordChangeRequest(
+    audience,
+    args,
+    signal,
+    complete = false,
+  ) {
+    const scope = writeScope(audience, signal);
+    if (!scope) return cancelled();
+    const { stamp, sessionSignal, combined } = scope;
 
     async function dispatch() {
-      if (!current(stamp) || combined.aborted) return cancelled();
-      const credential = state();
-      if (
-        credential.status !== "verified" ||
-        credential.audience !== audience ||
-        !sameIdentity(credential.identity, initial.identity)
-      )
-        return cancelled();
-      if (
-        expired(credential) ||
-        (needsRenewal && credential.revision <= initial.revision)
-      ) {
-        deny(audience, false, "expired");
-        return cancelled();
-      }
+      const credential = scope.credential(() =>
+        deny(audience, false, "expired"),
+      );
+      if (!credential) return cancelled();
 
       // Observe a dispatched completion even if its confirmation screen closes.
       const response = await request(
@@ -414,10 +483,8 @@ export function createSessionCoordinator({
 
     try {
       // Renewal uses the same Web Lock as completion.
-      if (needsRenewal) {
-        await waitFor(renew(audience, initial.identity), combined);
-        if (!current(stamp) || combined.aborted) return cancelled();
-      }
+      const ready = scope.prepare();
+      if (ready !== true && !(await ready)) return cancelled();
       return complete
         ? ((await tabs.lock(dispatch)) ?? {
             error: apiError("COORDINATION_UNAVAILABLE"),
@@ -578,6 +645,15 @@ export function createSessionCoordinator({
     retry,
     acceptSignIn,
     passwordChangeRequest,
+    protectedWriteRequest,
+    verifiedWorkSignal(identity) {
+      synchronize();
+      const active = state();
+      return active.status === "verified" &&
+        sameIdentity(active.identity, identity)
+        ? privateWork.signal
+        : null;
+    },
     completePasswordChange: (audience, args, signal) =>
       passwordChangeRequest(audience, args, signal, true),
     subscribeInvalidation(listener) {
