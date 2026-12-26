@@ -265,15 +265,17 @@ it.each([
     h.intercept.set("post " + list, () => {
       if (committed) h.state.rows = [h.row({ createdAt: iso(h.clock.bank) })];
       return malformed
-        ? response({ accountId: other, requestId: uuid(1) }, 201)
+        ? response({ accountId: account, requestId: uuid(1) }, 201)
         : lost();
     });
     await h.owner.confirm(account);
     expect(h.view().kind).toBe("unknown");
+    expect(h.view().requestId).toBeUndefined();
     await h.owner.check(account);
     expect(h.writes()).toHaveLength(1);
     expect(h.pending().verified?.items).toHaveLength(committed ? 1 : 0);
     expect(h.view().canReplay).toBe(!committed);
+    expect(h.view().requestId).toBeUndefined();
   },
 );
 
@@ -309,7 +311,7 @@ it.each([
 it.each([
   [409, "ACCOUNT_NOT_ELIGIBLE_FOR_CLOSURE", "financial obligation"],
   [409, "ACTIVE_BRANCH_TRANSFER_EXISTS", "branch transfer"],
-  [409, "ACTIVE_CLOSURE_REQUEST_EXISTS", "already has"],
+  [409, "ACTIVE_CLOSURE_REQUEST_EXISTS", "was already pending"],
   [403, "ACCESS_DENIED", "unavailable"],
   [404, "ACCOUNT_NOT_FOUND", "account is unavailable"],
 ])(
@@ -386,13 +388,17 @@ it.each(["retained", "gone", "resolved"])(
     await h.owner.confirm(account);
     await h.owner.check(account);
     expect(h.view().kind).toBe("unknown");
-    expect(h.view().observation).toContain(
-      outcome === "retained"
-        ? "pending"
-        : outcome === "gone"
-          ? "no longer available"
-          : "Manager decision",
-    );
+    const detail = currentClosureRead(h.store, "closureDetail", {
+      ...arg,
+      requestId: uuid(1),
+    });
+    if (outcome === "gone")
+      expect(detail.error?.code).toBe("CLOSURE_REQUEST_NOT_FOUND");
+    else
+      expect(detail.verified?.status).toBe(
+        outcome === "retained" ? "PENDING" : "REJECTED",
+      );
+    expect(h.view()).not.toHaveProperty("observation");
     expect(h.writes().map(({ method }) => method)).toEqual(["delete"]);
     if (outcome === "retained") {
       await h.owner.startCancellation(account, h.row());
@@ -427,8 +433,15 @@ it.each([404, 409])(
     });
     await h.owner.confirm(account);
     expect(h.view().kind).toBe("rejected");
-    expect(h.view().observation).toContain(
-      status === 404 ? "no longer available" : "Manager decision",
+    const detail = currentClosureRead(h.store, "closureDetail", {
+      ...arg,
+      requestId: uuid(1),
+    });
+    if (status === 404)
+      expect(detail.error?.code).toBe("CLOSURE_REQUEST_NOT_FOUND");
+    else expect(detail.verified?.status).toBe("APPROVED");
+    expect(h.view().message).toMatch(
+      /The bank (?:could not find|declined cancellation)/,
     );
     expect(h.writes()).toHaveLength(1);
     const [{ method, data, params, headers }] = h.writes();
@@ -666,4 +679,109 @@ it("fences submission when a history response contradicts the latest pending loo
   await operation;
   expect(h.view().kind).toBe("rejected");
   expect(h.writes()).toHaveLength(0);
+});
+
+it("keeps the newer decision and the replacement pending request when older recovery reads return last", async () => {
+  const h = await setup();
+  const original = h.row({ reason: "private text for the earlier request" });
+  const detailArg = { ...arg, requestId: original.requestId };
+  await h.cancel(original);
+  h.intercept.set("delete " + exact, lost);
+  await h.owner.confirm(account);
+  await h.owner.check(account);
+  const oldPending = received(h.intercept, "get " + list);
+  const oldDetail = received(h.intercept, "get " + exact);
+  const pendingRead = h.store.dispatch(
+    closureApi.endpoints.closurePending.initiate(arg, { forceRefetch: true }),
+  );
+  const detailRead = h.store.dispatch(
+    closureApi.endpoints.closureDetail.initiate(detailArg, {
+      forceRefetch: true,
+    }),
+  );
+  const pendingConfig = await oldPending.request;
+  await oldDetail.request;
+
+  const decision = {
+    ...original,
+    status: "REJECTED",
+    reviewedAt: iso(h.clock.bank),
+    reviewedBy: uuid(10),
+  };
+  const replacement = h.row({ requestId: uuid(2) });
+  h.state.rows = [decision, replacement];
+  h.intercept.delete("get " + list);
+  h.intercept.delete("get " + exact);
+  await h.owner.refreshVisible(account);
+  const latestDetail = () =>
+    currentClosureRead(h.store, "closureDetail", detailArg);
+  await vi.waitFor(() => {
+    expect(latestDetail().verified?.status).toBe("REJECTED");
+    expect(h.pending().verified?.items[0].requestId).toBe(
+      replacement.requestId,
+    );
+  });
+  const latestGenerations = [h.pending().requestId, latestDetail().requestId];
+  oldDetail.release(response(original, 200, h.bankDate()));
+  oldPending.release(h.page(pendingConfig.params, [original]));
+  await Promise.all([pendingRead, detailRead]);
+  expect([h.pending().requestId, latestDetail().requestId]).toEqual(
+    latestGenerations,
+  );
+  expect(latestDetail().verified?.status).toBe("REJECTED");
+  expect(h.pending().verified?.items[0].requestId).toBe(replacement.requestId);
+  expect(h.view()).toMatchObject({
+    kind: "unknown",
+    requestId: original.requestId,
+  });
+  expect(h.writes().map(({ method }) => method)).toEqual(["delete"]);
+  pendingRead.unsubscribe();
+  detailRead.unsubscribe();
+});
+
+it("cannot restore a retired creation replay by abandoning withdrawal after the competing request expires", async () => {
+  const h = await setup();
+  await h.review();
+  h.intercept.set("post " + list, lost);
+  await h.owner.confirm(account);
+  await h.owner.check(account);
+  expect(h.view().canReplay).toBe(true);
+  const replacement = h.row();
+  await h.cancel(replacement);
+  h.clock.bank += 60_001;
+  h.owner.abandon(account);
+  await h.owner.check(account);
+  expect(h.pending().verified?.totalElements).toBe(0);
+  expect(h.view()).toMatchObject({ kind: "unknown", recoveryRetired: true });
+  expect(h.view().canReplay).toBeFalsy();
+  h.owner.retryReview(account);
+  expect(h.view().kind).toBe("unknown");
+  expect(h.writes().map(({ method }) => method)).toEqual(["post"]);
+});
+
+it("drops a previous customer's unresolved cancellation and ignores the delayed reason after sign-in replacement", async () => {
+  const h = await setup();
+  const original = h.row({ reason: "first customer private reason" });
+  const detailArg = { ...arg, requestId: original.requestId };
+  await h.cancel(original);
+  h.intercept.set("delete " + exact, lost);
+  await h.owner.confirm(account);
+  const oldDetail = received(h.intercept, "get " + exact);
+  const checking = h.owner.check(account);
+  await oldDetail.request;
+  h.state.identity = otherUser;
+  await h.session.acceptSignIn("customer", {
+    ...access("replacement"),
+    status: "AUTHENTICATED",
+    user: otherUser,
+  });
+  const newSignal = h.session.verifiedWorkSignal(otherUser);
+  h.owner.connect(h.store, otherUser, newSignal);
+  oldDetail.release(response(original, 200, h.bankDate()));
+  await checking;
+  const query = currentClosureRead(h.store, "closureDetail", detailArg);
+  expect(query.isUninitialized).toBe(true);
+  expect(h.view()).toBeUndefined();
+  expect(JSON.stringify(h.store.getState())).not.toContain(original.reason);
+  expect(h.writes().map(({ method }) => method)).toEqual(["delete"]);
 });

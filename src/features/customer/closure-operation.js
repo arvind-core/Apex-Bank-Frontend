@@ -42,17 +42,18 @@ const guidance = {
   ACTIVE_BRANCH_TRANSFER_EXISTS:
     "An open branch transfer prevents a new closure request.",
   ACTIVE_CLOSURE_REQUEST_EXISTS:
-    "The bank already has a pending closure request for this account.",
+    "The bank declined this submission because a closure request was already pending.",
   CLOSURE_REQUEST_NOT_CANCELLABLE:
-    "The bank no longer allows cancellation of this request.",
+    "The bank declined cancellation of this request.",
   REQUEST_STATE_CONFLICT:
-    "The original request is no longer available in its expected state.",
+    "The bank declined this action because the request had changed.",
   IDEMPOTENCY_CONFLICT:
     "The bank could not reuse the original submission. Start a new review after checking the account.",
   ACCOUNT_CLOSURE_POLICY_UNAVAILABLE:
     "The bank cannot accept closure requests right now.",
   ACCOUNT_NOT_FOUND: "This account is unavailable.",
-  CLOSURE_REQUEST_NOT_FOUND: "This closure request is no longer available.",
+  CLOSURE_REQUEST_NOT_FOUND:
+    "The bank could not find the request when it received this action.",
 };
 
 const stop = (result) => {
@@ -392,7 +393,7 @@ export function createCustomerClosure({
         return;
       }
       if (previous?.view.kind === "unknown" && previous.operation === "create")
-        forget(previous);
+        retire(previous);
       const record = {
         operation: "cancel",
         requestId,
@@ -430,12 +431,13 @@ export function createCustomerClosure({
     publish();
   }
 
+  // A competing request can make a replay unsafe. Its timestamps cannot
+  // establish the outcome of our submission.
+  const possiblyCompeting = (record, row) =>
+    Date.parse(row.createdAt) >= record.recoverySince;
   const recent = (record, history) =>
-    history?.verified?.pages?.[0]?.items.some(
-      (row) =>
-        row.requestId === record.requestId ||
-        (!record.requestId &&
-          Date.parse(row.createdAt) >= record.recoverySince),
+    history?.verified?.pages?.[0]?.items.some((row) =>
+      possiblyCompeting(record, row),
     );
 
   async function recheckCreate(job, record, replay) {
@@ -589,6 +591,7 @@ export function createCustomerClosure({
       if (!replay) forget(record);
       set(record, replay ? "unknown" : "rejected", {
         message: replay ? unconfirmed : changed,
+        ...(replay && !record.body && { recoveryRetired: true }),
       });
       await refresh(job, { requestId: record.requestId });
       return;
@@ -631,7 +634,6 @@ export function createCustomerClosure({
       record.previous = undefined;
       set(record, "confirmed", {
         receipt: deleting ? null : confirmed,
-        checked: false,
       });
       await refresh(job, {
         removed: deleting ? record.requestId : undefined,
@@ -640,13 +642,6 @@ export function createCustomerClosure({
       return;
     }
     if (isUnknown(result)) {
-      if (
-        !deleting &&
-        result.meta?.status === 201 &&
-        result.data?.accountId === accountId &&
-        isClosureId(result.data.requestId)
-      )
-        record.requestId = result.data.requestId;
       set(record, "unknown", {
         message: unconfirmed,
         recoveryRetired: !deleting && !record.body,
@@ -665,15 +660,7 @@ export function createCustomerClosure({
     }
     await refresh(job, { requestId: record.requestId });
     if (deleting && [404, 409].includes(result.error?.status) && current(job)) {
-      const exact = await readClosure(job, "closureDetail", arg);
-      if (!current(job)) return;
-      const observation =
-        exact.verified && exact.verified.status !== "PENDING"
-          ? "The bank now shows a Manager decision for this request."
-          : exact.error?.status === 404
-            ? "The request is no longer available."
-            : undefined;
-      set(record, "rejected", { ...record.view, observation });
+      await readClosure(job, "closureDetail", arg);
     }
   }
 
@@ -702,7 +689,7 @@ export function createCustomerClosure({
       const uncertain = before.kind === "unknown";
       await refresh(job, { requestId: record.requestId });
       if (!current(job)) return;
-      const [owned, pending, history, exact] = await Promise.all([
+      const [owned, pending, history] = await Promise.all([
         readAccount(job, true),
         readClosure(job, "closurePending"),
         uncertain &&
@@ -713,16 +700,10 @@ export function createCustomerClosure({
           readClosure(job, "closureDetail", exactArg),
       ]);
       if (!current(job) || records.get(accountId) !== record) return;
-      const checked = !!(owned.account && pending.verified);
-      const observed =
-        exact?.verified ?? (exact?.error?.status === 404 ? "gone" : null);
-      let canReplay = false;
-      if (uncertain && record.operation === "create") {
+      if (uncertain && record.operation === "create" && record.body) {
         if (
           pending.verified?.totalElements ||
-          exact?.verified ||
           recent(record, history) ||
-          observed === "gone" ||
           remaining(record) <= 0 ||
           [401, 403, 404].includes(owned.error?.status) ||
           (owned.account &&
@@ -730,50 +711,22 @@ export function createCustomerClosure({
               versionOf(owned.account) !== record.version))
         )
           forget(record);
-        canReplay = Boolean(
-          checked &&
+        const canReplay = Boolean(
+          owned.account &&
           record.body &&
           record.key &&
           remaining(record) > 0 &&
           history?.verified &&
-          pending.verified.totalElements === 0 &&
-          !record.requestId,
+          pending.verified?.totalElements === 0,
         );
+        set(record, "unknown", {
+          message: unconfirmed,
+          canReplay,
+          recoveryRetired: !record.body,
+          replayMono: canReplay ? record.firstDispatch.mono + retention : 0,
+          replayWall: canReplay ? record.firstDispatch.wall + retention : 0,
+        });
       }
-      let observation;
-      if (uncertain && record.operation === "cancel") {
-        if (observed === "gone")
-          observation =
-            "The request is no longer available. Cancellation could not be confirmed.";
-        else if (observed?.status === "PENDING")
-          observation = "The bank still shows this request as pending.";
-        else if (observed)
-          observation =
-            "The bank now shows a Manager decision for this request.";
-      }
-      if (
-        uncertain &&
-        record.operation === "create" &&
-        (pending.verified?.totalElements ||
-          exact?.verified ||
-          recent(record, history))
-      )
-        observation =
-          "The bank has current request information. You can view it here or in request history.";
-      set(record, before.kind, {
-        ...before,
-        checked,
-        observation,
-        canReplay,
-        recoveryRetired:
-          uncertain && record.operation === "create" && !record.body,
-        checkFailed:
-          !checked ||
-          Boolean(exact && !observed) ||
-          Boolean(history && !history.verified),
-        replayMono: canReplay ? record.firstDispatch.mono + retention : 0,
-        replayWall: canReplay ? record.firstDispatch.wall + retention : 0,
-      });
     });
   }
 
@@ -790,7 +743,7 @@ export function createCustomerClosure({
     set(record, "retry", { label: record.label, reason: record.body.reason });
   }
 
-  function observe(accountId, pending) {
+  function observe(accountId, pending, decisions) {
     const record = records.get(accountId);
     if (
       !record ||
@@ -800,16 +753,12 @@ export function createCustomerClosure({
       !record.body
     )
       return;
-    if (pending?.totalElements || remaining(record) <= 0) {
-      forget(record);
-      set(record, "unknown", {
-        message: unconfirmed,
-        recoveryRetired: true,
-        observation: pending?.totalElements
-          ? "The bank shows a pending closure request for this account."
-          : undefined,
-      });
-    }
+    if (
+      pending?.totalElements ||
+      decisions.some((row) => possiblyCompeting(record, row)) ||
+      remaining(record) <= 0
+    )
+      retire(record);
   }
 
   function dismiss(accountId) {

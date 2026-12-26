@@ -24,6 +24,7 @@ import {
   visibilityDeadline,
 } from "./closure-contract";
 import {
+  closureApi,
   useClosureDetailQuery,
   useClosureHistoryInfiniteQuery,
   useClosurePendingQuery,
@@ -364,6 +365,7 @@ function Result({
   waitAt,
   canReplay,
   readFailed,
+  requestMissing,
 }) {
   const confirmed = view.kind === "confirmed";
   const title = confirmed
@@ -383,12 +385,22 @@ function Result({
     >
       <div role="status">
         <p className="closure-result">{title}</p>
-        {view.observation && <p>{view.observation}</p>}
+        {requestMissing ? (
+          <p>
+            The request is no longer available. Cancellation could not be
+            confirmed.
+          </p>
+        ) : view.kind === "unknown" ? (
+          <p>
+            Check current requests or request history for the bank’s latest
+            information.
+          </p>
+        ) : null}
         {view.recoveryRetired && (
           <p>A new submission requires a fresh review.</p>
         )}
       </div>
-      {!busy && (view.checkFailed || (confirmed && readFailed)) && (
+      {!busy && readFailed && (
         <p className="feedback-error">
           Current information could not be verified. Check again to refresh it.
         </p>
@@ -473,7 +485,12 @@ function disagreement(
   );
 }
 
-export function AccountClosure({ account, fresh, lifecycleBusy }) {
+export function AccountClosure({
+  account,
+  accountReadFailed,
+  fresh,
+  lifecycleBusy,
+}) {
   const { closure, userId, revealed } = useCustomer();
   const { accountId } = account;
   const snapshot = useSyncExternalStore(closure.subscribe, closure.get);
@@ -510,6 +527,19 @@ export function AccountClosure({ account, fresh, lifecycleBusy }) {
     requested ? { ...arg, requestId: requested } : skipToken,
     readOnMount,
   );
+  // Recovery may have checked a different request from the one the customer
+  // opened. Observe that exact cache entry without starting another read.
+  const actionDetail = closureApi.endpoints.closureDetail.useQueryState(
+    view?.requestId && !cancelled
+      ? { ...arg, requestId: view.requestId }
+      : skipToken,
+  );
+  const recoveryHistory =
+    closureApi.endpoints.closureHistory.useInfiniteQueryState(
+      view?.kind === "unknown" && view.operation === "create"
+        ? { ...arg, status: "" }
+        : skipToken,
+    );
   const waitAt = Math.max(
     closure.waitUntil(accountId),
     pending.error?.retryAt ?? 0,
@@ -543,6 +573,8 @@ export function AccountClosure({ account, fresh, lifecycleBusy }) {
   );
   const currentDetail =
     detail &&
+    exact.isSuccess &&
+    !exact.isFetching &&
     !closure.expired(accountId, detail) &&
     isVisible(detail, detail.clock, now) &&
     !exact.error
@@ -557,7 +589,13 @@ export function AccountClosure({ account, fresh, lifecycleBusy }) {
     isVisible(pendingRow, pendingPage.clock, now)
       ? pendingRow
       : null;
-  const unavailable = [pending, exact, history].some(
+  const unavailable = [
+    pending,
+    exact,
+    history,
+    actionDetail,
+    recoveryHistory,
+  ].some(
     (query) =>
       [401, 403].includes(query.error?.status) ||
       query.error?.code === "ACCOUNT_NOT_FOUND",
@@ -586,6 +624,23 @@ export function AccountClosure({ account, fresh, lifecycleBusy }) {
       (closure.expired(accountId, row) || !isVisible(row, clock, now)),
   )?.[0];
   const conflict = different?.requestId;
+  const requestMissing =
+    view?.kind === "unknown" &&
+    view.operation === "cancel" &&
+    fresh &&
+    pendingVerified &&
+    !actionDetail.isFetching &&
+    actionDetail.error?.code === "CLOSURE_REQUEST_NOT_FOUND" &&
+    currentPending?.requestId !== view.requestId &&
+    !rows.some((row) => row.requestId === view.requestId);
+  const readFailed =
+    accountReadFailed ||
+    [pending, exact, actionDetail, recoveryHistory].some(
+      (query) =>
+        query.error &&
+        !query.isFetching &&
+        query.error.code !== "CLOSURE_REQUEST_NOT_FOUND",
+    );
   const accessible =
     !unavailable &&
     fresh &&
@@ -603,6 +658,8 @@ export function AccountClosure({ account, fresh, lifecycleBusy }) {
     !currentPending &&
     retryReady &&
     allowCreate &&
+    recoveryHistory.isSuccess &&
+    !recoveryHistory.isFetching &&
     now.mono < view?.replayMono &&
     now.wall < view?.replayWall;
   const expiryMarkers = tracked
@@ -628,8 +685,25 @@ export function AccountClosure({ account, fresh, lifecycleBusy }) {
     else if (conflict) void closure.refreshVisible(accountId, conflict);
   }, [accountId, closure, conflict, expiryMarkers]);
   useEffect(() => {
-    if (pendingVerified) closure.observe(accountId, pendingVerified);
-  }, [accountId, closure, pendingVerified, now]);
+    if (fresh && !unavailable && !different)
+      closure.observe(
+        accountId,
+        pendingVerified,
+        [currentDetail, ...(historyVerified ? rows : [])].filter(
+          (row) => row && row.status !== "PENDING",
+        ),
+      );
+  }, [
+    accountId,
+    closure,
+    currentDetail,
+    different,
+    fresh,
+    historyVerified,
+    pendingVerified,
+    rows,
+    unavailable,
+  ]);
   useEffect(() => {
     if (unavailable) {
       form.reset();
@@ -751,7 +825,7 @@ export function AccountClosure({ account, fresh, lifecycleBusy }) {
           )}
           {displayedPending &&
             !pendingDetailFailed &&
-            (requested !== displayedPending.requestId || !currentDetail) &&
+            requested !== displayedPending.requestId &&
             !different &&
             (!pending.error || isTransient(pending.error.status)) && (
               <div className="closure-content">
@@ -782,7 +856,12 @@ export function AccountClosure({ account, fresh, lifecycleBusy }) {
               row={currentDetail}
               close={closeDetail}
               heading={detailHeading}
-              canReveal={!different && !exact.isFetching}
+              canReveal={
+                fresh &&
+                !different &&
+                (currentDetail?.status !== "PENDING" ||
+                  Boolean(pendingVerified))
+              }
             />
           )}
           {allowCancel &&
@@ -923,7 +1002,8 @@ export function AccountClosure({ account, fresh, lifecycleBusy }) {
               busy={busy}
               waitAt={waitAt}
               canReplay={allowReplay}
-              readFailed={!!pending.error || !fresh}
+              requestMissing={requestMissing}
+              readFailed={readFailed}
             />
           )}
           <History
@@ -938,6 +1018,10 @@ export function AccountClosure({ account, fresh, lifecycleBusy }) {
             rows={rows.filter(
               (row) =>
                 (!different || row.requestId !== different.requestId) &&
+                (row.status !== "PENDING" ||
+                  (fresh &&
+                    pendingVerified &&
+                    requestVersion(row) === requestVersion(currentPending))) &&
                 !(exact.error?.status === 404 && row.requestId === requested) &&
                 !(cancelled && row.requestId === view.requestId),
             )}

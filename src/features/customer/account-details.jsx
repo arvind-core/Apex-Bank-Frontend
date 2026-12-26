@@ -182,6 +182,7 @@ function AccountDetailsPage({ accountId }) {
       {account && (
         <AccountClosure
           account={account}
+          accountReadFailed={Boolean(query.error)}
           fresh={fresh}
           lifecycleBusy={snapshot.busyAccount === accountId}
         />

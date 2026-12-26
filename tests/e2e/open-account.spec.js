@@ -699,10 +699,19 @@ test("handles availability failures, an empty branch list, search and a revoked 
 }) => {
   let typesMode = "unavailable";
   let branchOptions = [];
+  const entryStarted = deferred();
+  const settleEntry = deferred();
+  let typeReads = 0;
   setup(backend, { branches: () => branchOptions });
-  backend.handlers.set(typesApiPath, (route) => {
-    if (typesMode === "unavailable")
+  backend.handlers.set(typesApiPath, async (route) => {
+    typeReads++;
+    if (typesMode === "unavailable") {
+      if (typeReads === 2) {
+        entryStarted.resolve();
+        await settleEntry.promise;
+      }
       return reject(route, 503, "SERVICE_UNAVAILABLE");
+    }
     if (typesMode === "occupied")
       return route.fulfill({ json: openingTypes(false, false) });
     return route.fulfill({ json: openingTypes(true, false) });
@@ -710,13 +719,33 @@ test("handles availability failures, an empty branch list, search and a revoked 
   await page.goto(accountsPath);
   await expect(main(page).getByText("No accounts yet")).toBeVisible();
   await link(page, "Check account availability").click();
+  await entryStarted.promise;
+  const entryFailure = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === typesApiPath &&
+      response.status() === 503,
+  );
+  settleEntry.resolve();
+  await entryFailure;
   await expect(main(page).getByText("Information unavailable")).toBeVisible();
+  await expect(button(page, "Try again")).toHaveAttribute(
+    "aria-disabled",
+    "false",
+  );
+  expect(typeReads).toBe(2);
   expect(branchReads(backend)).toHaveLength(0);
   typesMode = "occupied";
+  const retry = page.waitForRequest(
+    (request) =>
+      request.method() === "GET" &&
+      new URL(request.url()).pathname === typesApiPath,
+  );
   await button(page, "Try again").click();
+  await retry;
   await expect(
     main(page).getByText("No account types are currently available to open."),
   ).toBeVisible();
+  expect(typeReads).toBe(3);
   await expect(link(page, "Back to accounts")).toBeVisible();
   expect(branchReads(backend)).toHaveLength(0);
   typesMode = "available";
@@ -990,4 +1019,69 @@ test("reflows selection, review and confirmation in both themes with long branch
       document.documentElement.style.zoom = "";
     });
   }
+});
+
+test("keeps opening selection errors focused after deferred validation on each submission", async ({
+  page,
+  backend,
+}) => {
+  setup(backend);
+  await page.goto(openPath);
+  const branch = page.getByRole("radio", { name: /^Sample Central Branch/ });
+  const savings = page.getByRole("radio", { name: /^Savings Account/ });
+  await branch.check();
+  await page.evaluate(() => {
+    window.openingSelectionFocus = [];
+    document.addEventListener("focusin", (event) => {
+      window.openingSelectionFocus.push(
+        event.target.getAttribute("role") ?? event.target.name,
+      );
+    });
+  });
+
+  async function assertStableFocus(field, message, activate) {
+    await page.evaluate(() => {
+      window.openingSelectionFocus.length = 0;
+    });
+    await activate();
+    const alert = main(page).getByRole("alert");
+    const errorLink = alert.getByRole("link", { name: message });
+    await expect(errorLink).toHaveAttribute("href", "#" + field);
+    const focus = await page.evaluate(async () => {
+      await new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve)),
+      );
+      return {
+        trace: window.openingSelectionFocus.filter(Boolean),
+        active: document.activeElement.getAttribute("role"),
+      };
+    });
+    expect(focus).toEqual({ trace: ["alert"], active: "alert" });
+    await expect(alert).toBeFocused();
+    await errorLink.press("Enter");
+    await expect(page.locator("#" + field)).toBeFocused();
+  }
+
+  const reviewButton = button(page, "Review selection");
+  await assertStableFocus(
+    "opening-type",
+    "Choose an available account type.",
+    () => reviewButton.press("Enter"),
+  );
+  await assertStableFocus(
+    "opening-type",
+    "Choose an available account type.",
+    () => reviewButton.click(),
+  );
+  await savings.check();
+  const search = page.getByRole("searchbox", { name: "Search branches" });
+  await search.fill(openingBranches[1].ifsc);
+  await button(page, "Clear search").click();
+  await assertStableFocus("opening-branch", "Choose an available branch.", () =>
+    reviewButton.click(),
+  );
+  await assertStableFocus("opening-branch", "Choose an available branch.", () =>
+    reviewButton.press("Enter"),
+  );
+  expect(posts(backend)).toHaveLength(0);
 });

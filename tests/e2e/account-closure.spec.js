@@ -773,3 +773,257 @@ test("never reads closure state from the anonymous deep link", async ({
     backend.calls.filter(({ path }) => path.startsWith(closuresApiPath)),
   ).toEqual([]);
 });
+
+for (const method of ["POST", "DELETE"]) {
+  for (const outcome of ["REJECTED", "APPROVED", "expired"]) {
+    test(`reconciles lost ${method} feedback after the request becomes ${outcome.toLowerCase()}`, async ({
+      page,
+      backend,
+    }) => {
+      const bank = setup(backend);
+      const result = panel(page).getByRole("group", {
+        name: "Closure action result",
+      });
+      if (method === "POST") {
+        backend.writes.set(closuresApiPath, (route) => {
+          bank.add();
+          return route.abort();
+        });
+      } else {
+        const row = bank.add();
+        backend.deletes.set(closuresApiPath + "/" + row.requestId, (route) =>
+          route.abort(),
+        );
+      }
+      await open(page);
+      if (method === "POST") {
+        await review(page);
+        await submit(page);
+      } else {
+        const dialog = await cancelDialog(page);
+        await dialog
+          .getByRole("button", { name: "Cancel closure request", exact: true })
+          .click();
+      }
+      await expect(
+        result.getByText("We couldn’t confirm the request."),
+      ).toBeVisible();
+      await expect(
+        panel(page).getByRole("heading", {
+          name: "Pending closure request",
+          exact: true,
+        }),
+      ).toBeVisible();
+      if (method === "DELETE") {
+        await result
+          .getByRole("button", { name: "Check again" })
+          .press("Enter");
+        await expect(
+          result.getByRole("button", { name: "Check again" }),
+        ).toHaveAttribute("aria-disabled", "false");
+      }
+      await action(page, "View details").click();
+      await expect(
+        panel(page).getByText("Pending", { exact: true }),
+      ).toBeVisible();
+      if (outcome === "expired") {
+        bank.now += 3_600_001;
+      } else {
+        bank.decide(bank.rows[0], outcome);
+        if (outcome === "APPROVED")
+          bank.account = {
+            ...bank.account,
+            status: "CLOSURE_COOLING",
+            closureCoolingEndsAt: new Date(bank.now + 5_400_000).toISOString(),
+          };
+      }
+      await page
+        .getByRole("button", { name: "Refresh account details" })
+        .click();
+      if (outcome === "expired") {
+        await expect(
+          panel(page).getByText("This closure request is no longer available."),
+        ).toBeVisible();
+      } else {
+        await expect(
+          panel(page).getByText(
+            outcome === "APPROVED" ? "Approved" : "Rejected",
+            { exact: true },
+          ),
+        ).toBeVisible();
+        await expect(
+          panel(page).getByText("Manager’s fixture reason"),
+        ).toBeVisible();
+      }
+      await expect(current(page)).toHaveText(
+        outcome === "APPROVED" ? "Closure in progress" : "Active",
+      );
+      await expect(
+        result.getByText("We couldn’t confirm the request."),
+      ).toBeVisible();
+      await expect(
+        result.getByText(
+          /the bank (?:shows a|still shows this request as) pending/i,
+        ),
+      ).toHaveCount(0);
+      await expect(
+        panel(page).getByText("Pending", { exact: true }),
+      ).toHaveCount(0);
+      await expect(action(page, "Withdraw pending request")).toHaveCount(0);
+      await expect(action(page, "Retry same request")).toHaveCount(0);
+      if (method === "DELETE" && outcome === "expired") {
+        await expect(
+          result.getByText(
+            "The request is no longer available. Cancellation could not be confirmed.",
+          ),
+        ).toBeVisible();
+      }
+      expect(writes(backend).map(({ method }) => method)).toEqual([method]);
+      if (outcome !== "APPROVED") {
+        await result
+          .getByRole("button", { name: "Dismiss result" })
+          .press("Enter");
+        await review(page);
+        expect(writes(backend).map(({ method }) => method)).toEqual([method]);
+      }
+    });
+  }
+}
+
+test("keeps an unconfirmed cancellation scoped when another request appears after a failed read", async ({
+  page,
+  backend,
+}) => {
+  const bank = setup(backend);
+  const old = bank.add({ reason: "Original private reason" });
+  backend.deletes.set(closuresApiPath + "/" + old.requestId, (route) =>
+    route.abort(),
+  );
+  await open(page);
+  const result = panel(page).getByRole("group", {
+    name: "Closure action result",
+  });
+  const dialog = await cancelDialog(page);
+  await dialog
+    .getByRole("button", { name: "Cancel closure request", exact: true })
+    .click();
+  await expect(
+    result.getByText("We couldn’t confirm the request."),
+  ).toBeVisible();
+  await action(page, "View details").click();
+  await expect(panel(page).getByText(old.reason)).toBeVisible();
+
+  backend.handlers.set(closuresApiPath, (route) =>
+    reject(route, 500, "UNAVAILABLE"),
+  );
+  await result.getByRole("button", { name: "Check again" }).press("Enter");
+  const warning = result.getByText(
+    "Current information could not be verified. Check again to refresh it.",
+  );
+  await expect(warning).toBeVisible();
+  await expect(action(page, "Withdraw pending request")).toHaveCount(0);
+  await result
+    .getByRole("button", { name: "Back to closure requests" })
+    .press("Enter");
+  await expect(result).toHaveCount(0);
+
+  bank.decide(old, "REJECTED");
+  const replacement = bank.add({ reason: "New pending request reason" });
+  backend.handlers.set(closuresApiPath, bank.list);
+  await page.getByRole("button", { name: "Refresh account details" }).click();
+  await expect(
+    panel(page).getByText("Rejected", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    panel(page).getByRole("heading", {
+      name: "Pending closure request",
+      exact: true,
+    }),
+  ).toBeVisible();
+  await action(page, "View last closure action").press("Enter");
+  await expect(
+    result.getByText("We couldn’t confirm the request."),
+  ).toBeVisible();
+  await expect(warning).toHaveCount(0);
+  await expect(result.getByText(/this request as pending/)).toHaveCount(0);
+  const nextDialog = await cancelDialog(page);
+  await nextDialog.getByRole("button", { name: "Keep request" }).press("Enter");
+  await expect(
+    result.getByText("We couldn’t confirm the request."),
+  ).toBeVisible();
+  await expect(result.getByText(/this request as pending/)).toHaveCount(0);
+  expect(writes(backend).map(({ path }) => path)).toEqual([
+    closuresApiPath + "/" + old.requestId,
+  ]);
+
+  await page
+    .getByRole("link", { name: "Back to accounts", exact: true })
+    .click();
+  const accounts = page.getByRole("main");
+  await accounts.locator(`a[href="${path(other)}"]`).click();
+  await expect(page).toHaveURL(path(other));
+  await expect(panel(page)).toBeVisible();
+  await expect(result).toHaveCount(0);
+  await expect(panel(page).getByText(old.reason)).toHaveCount(0);
+  await page
+    .getByRole("link", { name: "Back to accounts", exact: true })
+    .click();
+  await accounts.locator(`a[href="${path()}"]`).click();
+  await expect(
+    result.getByText("We couldn’t confirm the request."),
+  ).toBeVisible();
+  await action(page, "View details").press("Enter");
+  await expect(panel(page).getByText(replacement.reason)).toBeVisible();
+  await expect(panel(page).getByText(old.reason)).toHaveCount(0);
+  backend.handlers.set(closuresApiPath + "/" + replacement.requestId, (route) =>
+    reject(route, 403, "ACCESS_DENIED"),
+  );
+  await page.getByRole("button", { name: "Refresh account details" }).click();
+  await expect(panel(page).getByRole("alert")).toContainText(
+    "couldn’t provide closure information",
+  );
+  await expect(panel(page).getByText(replacement.reason)).toHaveCount(0);
+  await expect(result).toHaveCount(0);
+  await expect(current(page)).toHaveText("Active");
+  expect(writes(backend).map(({ path }) => path)).toEqual([
+    closuresApiPath + "/" + old.requestId,
+  ]);
+});
+
+test("preserves the earlier refusal while allowing a new review after the pending request resolves", async ({
+  page,
+  backend,
+}) => {
+  const bank = setup(backend);
+  backend.writes.set(closuresApiPath, (route) => {
+    bank.add();
+    return reject(route, 409, "ACTIVE_CLOSURE_REQUEST_EXISTS");
+  });
+  await open(page);
+  await review(page);
+  await submit(page);
+  const result = panel(page).getByRole("group", {
+    name: "Closure action result",
+  });
+  const refusal = result.getByText(
+    "The bank declined this submission because a closure request was already pending.",
+  );
+  await expect(refusal).toBeVisible();
+  await action(page, "View details").click();
+  await expect(panel(page).getByText("Pending", { exact: true })).toBeVisible();
+  bank.decide(bank.rows[0], "REJECTED");
+  await page.getByRole("button", { name: "Refresh account details" }).click();
+  await expect(
+    panel(page).getByText("Rejected", { exact: true }),
+  ).toBeVisible();
+  await expect(refusal).toBeVisible();
+  await expect(panel(page).getByText("Pending", { exact: true })).toHaveCount(
+    0,
+  );
+  await expect(action(page, "Withdraw pending request")).toHaveCount(0);
+  await result
+    .getByRole("button", { name: "Back to closure requests" })
+    .press("Enter");
+  await review(page);
+  expect(writes(backend).map(({ method }) => method)).toEqual(["POST"]);
+});

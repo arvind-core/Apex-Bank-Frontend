@@ -122,7 +122,7 @@ function Selection({
     register,
     handleSubmit,
     setValue,
-    formState: { errors },
+    formState: { errors, submitCount },
   } = form;
   const summary = useRef(null);
   const searchInput = useRef(null);
@@ -139,7 +139,7 @@ function Selection({
   useLayoutEffect(() => {
     if (issue || errors.accountType || errors.branchId)
       summary.current?.focus();
-  }, [issue, errors.accountType, errors.branchId]);
+  }, [issue, errors.accountType, errors.branchId, submitCount]);
 
   function changeSearch(value) {
     setSearch(value);
@@ -517,6 +517,7 @@ export function OpenAccount() {
   const form = useForm({
     resolver: zodResolver(selectionSchema),
     defaultValues: emptySelection,
+    shouldFocusError: false,
   });
   const { control, getValues, reset, setValue } = form;
   const values = useWatch({ control });
