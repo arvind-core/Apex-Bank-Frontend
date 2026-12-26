@@ -1,3 +1,4 @@
+import { pendingStages, transferLabels } from "./branch-transfer-contract";
 import { readable } from "./labels";
 import { useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, ShieldCheck, Wallet } from "lucide-react";
@@ -183,15 +184,23 @@ export function RequestsAndDues({ snapshot }) {
               <li key={item.requestType + item.requestId}>
                 <strong>{item.summary}</strong>
                 <p>
-                  {readable(item.status)}
+                  {item.requestType === "BRANCH_TRANSFER"
+                    ? (transferLabels[item.status] ?? readable(item.status))
+                    : readable(item.status)}
                   {item.direction && ` · ${readable(item.direction)}`}
                 </p>
                 {item.maskedHint && <Mask value={item.maskedHint} />}
-                {item.validTill && (
-                  <p className="muted">
-                    Valid until {formatBankDate(item.validTill)} IST
-                  </p>
-                )}
+                {item.validTill &&
+                  (item.requestType !== "BRANCH_TRANSFER" ||
+                    pendingStages.includes(item.status)) && (
+                    <p className="muted">
+                      Valid until{" "}
+                      {formatBankDate(item.validTill, {
+                        seconds: item.requestType === "BRANCH_TRANSFER",
+                      })}{" "}
+                      IST
+                    </p>
+                  )}
               </li>
             ))}
           </ul>

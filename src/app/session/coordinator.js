@@ -1,8 +1,10 @@
 import { apiError } from "@/shared/http/errors";
 import {
   closurePath,
-  isClosureCancellation,
   isClosureDetailPath,
+  isCustomerRequestCancellation,
+  isTransferDetailPath,
+  transferPath,
 } from "@/shared/http/paths";
 import { isAccountId } from "@/shared/navigation/customer-paths";
 import { createReturnTarget } from "./return-target";
@@ -35,7 +37,9 @@ function rejectsCurrentIdentity(args, response) {
     ].includes(args.path) ||
     (args.path.startsWith("/accounts/") && isAccountId(args.path.slice(10))) ||
     args.path === closurePath ||
-    isClosureDetailPath(args.path);
+    isClosureDetailPath(args.path) ||
+    args.path === transferPath ||
+    isTransferDetailPath(args.path);
   return (
     (args.method ?? "GET").toUpperCase() === "GET" &&
     customerRead &&
@@ -407,19 +411,26 @@ export function createSessionCoordinator({
   }
 
   async function protectedWriteRequest(
-    { audience, identity, reauthenticate = true, returnPath, beforeDispatch },
+    {
+      audience,
+      identity,
+      reauthenticate = true,
+      returnPath,
+      prepareDispatch,
+      beforeDispatch,
+    },
     args,
     signal,
   ) {
     const skipped = { ...cancelled(), notDispatched: true };
-    const closureCancellation =
+    const cancellation =
       args.method === "DELETE" &&
       audience === "customer" &&
-      isClosureCancellation(args);
+      isCustomerRequestCancellation(args);
     if (
       !identity ||
       roleAudience[identity.role] !== audience ||
-      (!closureCancellation &&
+      (!cancellation &&
         (args.method !== "POST" || /^\/auth(?:\/|$)/.test(args.path)))
     )
       return skipped;
@@ -427,6 +438,9 @@ export function createSessionCoordinator({
     if (!scope) return skipped;
     const ready = scope.prepare(true);
     if (ready !== true && !(await ready)) return skipped;
+    // Transfer preflight reads run with the renewed session. The synchronous
+    // guard below checks their versions immediately before sending the write.
+    if (prepareDispatch && !(await prepareDispatch())) return skipped;
     const credential = scope.credential(() => deny(audience));
     if (!credential || beforeDispatch?.() === false || scope.combined.aborted)
       return skipped;
@@ -441,7 +455,8 @@ export function createSessionCoordinator({
       (response.invalidBearer ||
         (status === 401 &&
           (code === "AUTHENTICATION_FAILED" ||
-            reauthenticate === "check-account-closure"))) &&
+            reauthenticate === "check-account-closure" ||
+            reauthenticate === "check-branch-transfer"))) &&
       state().revision === credential.revision
     ) {
       deny(audience, false, reauthenticate);

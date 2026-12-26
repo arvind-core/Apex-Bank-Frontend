@@ -10,6 +10,7 @@ import {
 import { Skeleton, StatePanel, StatusBadge } from "@/shared/ui/feedback";
 import { AccountBalance, Mask, Visibility } from "./account-presentation";
 import { AccountControls } from "./account-controls";
+import { AccountBranchTransfer } from "./account-branch-transfer";
 import { AccountClosure } from "./account-closure";
 import { isTransient, useCustomerAccountDetailsQuery } from "./queries";
 import { ReadFailure, Refresh } from "./read-state";
@@ -55,11 +56,12 @@ function Summary({ account, fresh }) {
   );
 }
 
-function DetailsFacts({ account }) {
+function DetailsFacts({ account, fresh }) {
   return (
     <div className="customer-columns">
       <section className="customer-panel">
         <h2>Branch information</h2>
+        {!fresh && <p className="muted">Last known branch routing</p>}
         <dl className="customer-facts">
           <dt>Branch name</dt>
           <dd>{account.branch.name}</dd>
@@ -90,7 +92,7 @@ export function AccountDetails() {
 }
 
 function AccountDetailsPage({ accountId }) {
-  const { userId, lifecycle, closure } = useCustomer();
+  const { userId, lifecycle, closure, transfer } = useCustomer();
   const query = useCustomerAccountDetailsQuery(
     accountId ? { userId, accountId } : skipToken,
     { refetchOnMountOrArgChange: true },
@@ -101,6 +103,8 @@ function AccountDetailsPage({ accountId }) {
   const snapshot = useSyncExternalStore(lifecycle.subscribe, lifecycle.get);
   const closureSnapshot = useSyncExternalStore(closure.subscribe, closure.get);
   const closureDispatching = closureSnapshot.busy.get(accountId) === "dispatch";
+  const transferViews = useSyncExternalStore(transfer.subscribe, transfer.get);
+  const transferDispatching = transferViews.get(accountId)?.busy === "dispatch";
   const view = snapshot.views.get(accountId);
   const account =
     query.currentData?.accountId === accountId &&
@@ -117,15 +121,18 @@ function AccountDetailsPage({ accountId }) {
     query.requestId !== readOnEntry &&
     query.requestId !== view?.readBeforeResult &&
     snapshot.committingAccount !== accountId &&
-    !closureDispatching,
+    !closureDispatching &&
+    !transferDispatching,
   );
   useLayoutEffect(() => {
     if (
       accountId &&
       (accessDenied || query.error?.status === "INVALID_RESPONSE")
-    )
+    ) {
       closure.leave(accountId, true);
-  }, [accessDenied, accountId, closure, query.error?.status]);
+      transfer.leave(accountId, true);
+    }
+  }, [accessDenied, accountId, closure, query.error?.status, transfer]);
   return (
     <div className="customer-page">
       <header>
@@ -179,6 +186,7 @@ function AccountDetailsPage({ accountId }) {
           snapshot={snapshot}
         />
       )}
+      {account && <AccountBranchTransfer account={account} fresh={fresh} />}
       {account && (
         <AccountClosure
           account={account}
@@ -187,7 +195,7 @@ function AccountDetailsPage({ accountId }) {
           lifecycleBusy={snapshot.busyAccount === accountId}
         />
       )}
-      {account && <DetailsFacts account={account} />}
+      {account && <DetailsFacts account={account} fresh={fresh} />}
     </div>
   );
 }
