@@ -1,5 +1,7 @@
 import { readable } from "./labels";
 import { Button } from "@/shared/ui/button";
+import { Link } from "react-router";
+import { upiPagePath } from "@/shared/navigation/customer-paths";
 import { Skeleton, StatePanel } from "@/shared/ui/feedback";
 import { AccountCard, Visibility } from "./account-presentation";
 import { accountStatuses, accountTypes } from "./contracts";
@@ -73,6 +75,9 @@ export function Accounts() {
         <h1>Accounts</h1>
         <div className="customer-actions">
           <OpeningEntry />
+          <Button asChild variant="secondary">
+            <Link to={upiPagePath}>Manage UPI</Link>
+          </Button>
           <Visibility />
           <Refresh query={query} label="Refresh accounts" />
         </div>

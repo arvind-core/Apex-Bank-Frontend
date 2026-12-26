@@ -3,8 +3,10 @@ export const transferPath = "/branch-transfer-requests";
 export const closurePath = "/account-closure-requests";
 const canonicalUuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
-export const isClosureId = (value) =>
+export const isCanonicalUuid = (value) =>
   typeof value === "string" && value.length === 36 && canonicalUuid.test(value);
+
+export const isClosureId = isCanonicalUuid;
 
 export const closureDetailPath = (id) =>
   isClosureId(id) ? closurePath + "/" + id : null;

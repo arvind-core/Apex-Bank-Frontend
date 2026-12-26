@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, ShieldCheck, Wallet } from "lucide-react";
 import { Link } from "react-router";
 import { formatBankDate } from "@/shared/format";
-import { accountsPath } from "@/shared/navigation/customer-paths";
+import { accountsPath, upiPagePath } from "@/shared/navigation/customer-paths";
 import { Button } from "@/shared/ui/button";
 import { AccountCard, Mask, Money } from "./account-presentation";
 import { OpeningEntry } from "./opening-entry";
@@ -126,6 +126,9 @@ export function Shortcuts({ upi }) {
           {upi.availableCustomCount} available custom UPI{" "}
           {upi.availableCustomCount === 1 ? "ID" : "IDs"}
         </p>
+        <Button asChild variant="secondary">
+          <Link to={upiPagePath}>Manage UPI</Link>
+        </Button>
       </section>
     </div>
   );

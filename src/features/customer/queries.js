@@ -18,11 +18,19 @@ const openingMetadata = new Set([
   "customerAccountTypes",
   "customerOpeningBranches",
 ]);
+const upiReadWaits = new WeakMap();
 const cachedError = (getState, endpoint, arg) =>
   customerApi.endpoints[endpoint].select(arg)(getState()).error;
 const coolingDown = (error) => error?.retryAt > Date.now();
 
-async function read(api, baseQuery, cacheArg, path, parse, params) {
+export async function readCustomer(
+  api,
+  baseQuery,
+  cacheArg,
+  path,
+  parse,
+  params,
+) {
   const auth = api.getState().auth;
   if (
     auth.status !== "verified" ||
@@ -36,6 +44,16 @@ async function read(api, baseQuery, cacheArg, path, parse, params) {
     if (coolingDown(error)) return { error };
   }
 
+  let upiSession;
+  if (api.endpoint === "customerUpis") {
+    upiSession = api.extra.session.verifiedWorkSignal(auth.identity);
+    if (!upiSession || upiSession.aborted || api.signal.aborted)
+      return { error: apiError("CANCELLED") };
+    const wait = upiReadWaits.get(upiSession);
+    if (coolingDown(wait)) return { error: wait };
+    upiReadWaits.delete(upiSession);
+  }
+
   const result = await baseQuery({
     path,
     method: "GET",
@@ -43,6 +61,8 @@ async function read(api, baseQuery, cacheArg, path, parse, params) {
     replay: "safe-read",
     ...(params && { params }),
   });
+  if (upiSession && (upiSession.aborted || api.signal.aborted))
+    return { error: apiError("CANCELLED") };
   const data =
     result.meta?.status === 200 && !api.signal.aborted
       ? parse(result.data)
@@ -76,12 +96,22 @@ async function read(api, baseQuery, cacheArg, path, parse, params) {
       ),
     );
 
-  return {
-    error: {
-      ...apiError(status),
-      ...(result.meta?.retryAt && { retryAt: result.meta.retryAt }),
-    },
+  const retryAt = result.meta?.retryAt;
+  const upiWait =
+    upiSession &&
+    [429, 503].includes(status) &&
+    Number.isSafeInteger(retryAt) &&
+    retryAt > Date.now();
+  const error = {
+    ...apiError(status),
+    ...((upiSession ? upiWait : retryAt) && { retryAt }),
   };
+  if (upiWait) {
+    const previous = upiReadWaits.get(upiSession);
+    if (previous?.retryAt > error.retryAt) return { error: previous };
+    upiReadWaits.set(upiSession, error);
+  }
+  return { error };
 }
 
 const tag = (type, id) => ({ type, id });
@@ -96,7 +126,13 @@ const customerApi = bankApi.injectEndpoints({
     customerDashboard: build.query({
       providesTags: byCustomer("CustomerDashboard"),
       queryFn: (arg, api, _options, baseQuery) =>
-        read(api, baseQuery, arg, "/customers/me/dashboard", parseDashboard),
+        readCustomer(
+          api,
+          baseQuery,
+          arg,
+          "/customers/me/dashboard",
+          parseDashboard,
+        ),
     }),
     customerAccounts: build.infiniteQuery({
       providesTags: byCustomer("CustomerAccounts"),
@@ -113,7 +149,7 @@ const customerApi = bankApi.injectEndpoints({
       },
       queryFn: ({ queryArg, pageParam }, api, _options, baseQuery) => {
         const { status, accountType } = queryArg;
-        return read(
+        return readCustomer(
           api,
           baseQuery,
           queryArg,
@@ -132,8 +168,12 @@ const customerApi = bankApi.injectEndpoints({
       providesTags: (_result, _error, arg) => [detailTag(arg)],
       queryFn: (arg, api, _options, baseQuery) =>
         isAccountId(arg.accountId)
-          ? read(api, baseQuery, arg, "/accounts/" + arg.accountId, (payload) =>
-              parseAccountDetails(payload, arg.accountId),
+          ? readCustomer(
+              api,
+              baseQuery,
+              arg,
+              "/accounts/" + arg.accountId,
+              (payload) => parseAccountDetails(payload, arg.accountId),
             )
           : { error: apiError("INVALID_RESPONSE") },
     }),
@@ -141,13 +181,13 @@ const customerApi = bankApi.injectEndpoints({
       providesTags: byCustomer("AccountTypes"),
       keepUnusedDataFor: Infinity,
       queryFn: (arg, api, _options, baseQuery) =>
-        read(api, baseQuery, arg, "/account-types", parseOpeningTypes),
+        readCustomer(api, baseQuery, arg, "/account-types", parseOpeningTypes),
     }),
     customerOpeningBranches: build.query({
       providesTags: byCustomer("OpeningBranches"),
       keepUnusedDataFor: Infinity,
       queryFn: (arg, api, _options, baseQuery) =>
-        read(api, baseQuery, arg, "/branches", parseOpeningBranches, {
+        readCustomer(api, baseQuery, arg, "/branches", parseOpeningBranches, {
           status: "ACTIVE",
         }),
     }),
@@ -184,29 +224,47 @@ export function currentLifecycleDetail(store, arg) {
     : null;
 }
 
-export async function readLifecycleDetails(
+export async function freshCustomerSnapshot(
   store,
+  name,
   arg,
   signal,
-  afterRefresh = false,
+  join = false,
 ) {
-  const name = "customerAccountDetails";
   const pending = store.dispatch(
     customerApi.util.getRunningQueryThunk(name, arg),
   );
   // A review requires a read started after the customer chose to proceed.
   // After invalidation, a newly started detail read can already be underway.
-  if (pending && !afterRefresh) await pending;
+  if (pending && !join) await pending;
   if (signal.aborted) return {};
   const result = await freshCustomerRead(store, name, arg);
-  const current = lifecycleDetailRead(store, arg);
+  const current = customerApi.endpoints[name].select(arg)(store.getState());
   if (
     signal.aborted ||
     result.requestId !== current.requestId ||
     current.isLoading
   )
     return {};
-  return result.isSuccess && result.data?.accountId === arg.accountId
+  return result.isSuccess && !result.data?.discarded
+    ? { data: result.data, requestId: result.requestId }
+    : { error: result.error };
+}
+
+export async function readLifecycleDetails(
+  store,
+  arg,
+  signal,
+  afterRefresh = false,
+) {
+  const result = await freshCustomerSnapshot(
+    store,
+    "customerAccountDetails",
+    arg,
+    signal,
+    afterRefresh,
+  );
+  return result.data?.accountId === arg.accountId
     ? { account: result.data, requestId: result.requestId }
     : { error: result.error };
 }
@@ -214,31 +272,50 @@ export async function readLifecycleDetails(
 export function refreshCustomerReads(
   store,
   userId,
-  { accountId, branches } = {},
+  {
+    accountId,
+    accountIds = accountId ? [accountId] : [],
+    branches,
+    upiWrite = false,
+    lifecycleExpirySignal,
+  } = {},
 ) {
   const { dispatch, getState } = store;
   const targets = [
     ["customerDashboard", tag("CustomerDashboard", userId)],
     ["customerAccounts", tag("CustomerAccounts", userId)],
   ];
+  if (
+    customerApi.endpoints.customerUpis &&
+    !coolingDown(cachedError(getState, "customerUpis", { userId }))
+  )
+    targets.push(["customerUpis", tag("CustomerUpis", userId)]);
   // Preserve an outstanding server wait period across route changes.
-  if (!coolingDown(cachedError(getState, "customerAccountTypes", { userId })))
+  if (
+    !upiWrite &&
+    !coolingDown(cachedError(getState, "customerAccountTypes", { userId }))
+  )
     targets.push(["customerAccountTypes", tag("AccountTypes", userId)]);
   if (
     branches &&
     !coolingDown(cachedError(getState, "customerOpeningBranches", { userId }))
   )
     targets.push(["customerOpeningBranches", tag("OpeningBranches", userId)]);
-  if (accountId)
-    targets.push(["customerAccountDetails", detailTag({ userId, accountId })]);
-  const tags = targets.map(([, target]) => target);
+  for (const id of accountIds)
+    targets.push([
+      "customerAccountDetails",
+      detailTag({ userId, accountId: id }),
+    ]);
+  const tags = targets.flatMap(([endpoint, target]) =>
+    lifecycleExpirySignal && endpoint === "customerAccounts" ? [] : [target],
+  );
   const tagged = new Set(
     customerApi.util
       .selectInvalidatedBy(getState(), tags)
       .map(({ queryCacheKey }) => queryCacheKey),
   );
   const aborted = [];
-  for (const [endpoint] of targets) {
+  for (const endpoint of new Set(targets.map(([name]) => name))) {
     const args = customerApi.util.selectCachedArgsForQuery(
       getState(),
       endpoint,
@@ -246,26 +323,55 @@ export function refreshCustomerReads(
     for (const arg of args) {
       if (
         arg.userId !== userId ||
-        (endpoint === "customerAccountDetails" && arg.accountId !== accountId)
+        (endpoint === "customerAccountDetails" &&
+          !upiWrite &&
+          !accountIds.includes(arg.accountId))
       )
         continue;
       // A pre-opening response can otherwise fulfill before its invalidation.
       const pending = dispatch(
         customerApi.util.getRunningQueryThunk(endpoint, arg),
       );
+      if (lifecycleExpirySignal && endpoint === "customerAccounts") {
+        const query = customerApi.endpoints.customerAccounts;
+        const refreshPages = () => {
+          if (
+            lifecycleExpirySignal.aborted ||
+            query.select(arg)(getState()).isUninitialized
+          )
+            return;
+          return dispatch(
+            query.initiate(arg, {
+              forceRefetch: true,
+              subscribe: false,
+              refetchCachedPages: true,
+            }),
+          );
+        };
+        if (pending) {
+          pending.abort();
+          aborted.push(pending);
+          void pending.then(refreshPages);
+        } else void refreshPages();
+        continue;
+      }
       if (!pending) continue;
       pending.abort();
       aborted.push(pending);
       // An initial request has no provided tags until it settles.
       if (
         endpoint !== "customerOpeningBranches" &&
-        !tagged.has(pending.queryCacheKey)
+        (!tagged.has(pending.queryCacheKey) ||
+          (upiWrite &&
+            endpoint === "customerAccountDetails" &&
+            !accountIds.includes(arg.accountId)))
       )
         void pending.then(() => {
           const auth = getState().auth;
           if (
             auth.status === "verified" &&
             auth.identity.userId === userId &&
+            !lifecycleExpirySignal?.aborted &&
             !customerApi.endpoints[endpoint].select(arg)(getState())
               .isUninitialized
           )

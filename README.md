@@ -53,6 +53,18 @@ Branch transfers use the same verified customer sign-in and direct `local` or `t
 
 A submission receipt records when the bank accepted the request. The latest request and account reads show current progress and routing. After an interrupted action, **Check again** uses only reads. A lost submission can be deliberately replayed with its original body and key within 24 hours of the first dispatch if fresh checks still support it. Sign-out and reload clear this private replay material. Cancellation sends one DELETE per explicit confirmation.
 
+## Customer UPI management
+
+`/customer/upi` is available from the dashboard, Accounts and account details. It shows the bank-managed default phone address and its destination, custom addresses grouped by account, and UPI PIN actions. Customers can review destination changes, create a lowercase custom prefix, choose a custom primary for an active account, and remove custom addresses from active, suspended or cooling accounts. Removing an address that backs outgoing schedules requires a second confirmation with the bank’s observed count. The destination, availability and custom primary come from refreshed bank records. Pay stays disabled.
+
+For live local testing, use an eligible synthetic customer on the pinned backend with the direct `local` or `test` profile and `server.forward-headers-strategy=none`. Enable `CUSTOMER_ACCOUNT_HTTP_ENABLED`, `JWT_ENABLED`, `LOGIN_ENABLED`, `LOGIN_HTTP_ENABLED`, `SESSION_ENABLED`, `SESSION_HTTP_ENABLED` and `OTP_CRYPTO_ENABLED`. The dashboard also uses `CUSTOMER_PROFILE_HTTP_ENABLED`. Configure `UPI_BANK_SUFFIX`, the backend’s custom UPI policy, customer email OTP policy and delivery to an isolated mailbox. PIN actions require a separate Base64-encoded 32-byte `UPI_PIN_PEPPER` on the backend. Keep the pepper, signing keys and email credentials out of Vite.
+
+**Check again** reads current bank state even when a write result was lost. An uncertain creation can offer a reviewed retry with the same key and lowercase body within 24 hours of the first dispatch, while the verified SPA session and current bank evidence still support it. Sign-out and reload clear the retry. A new primary, remap or removal attempt always requires a new review. Confirmed bank receipts remain visible when reads fail, while stale records carry a warning.
+
+Setup, change and reset share one customer-level UPI PIN. After email verification, the customer separately confirms completion. The bank has no PIN-status endpoint. An uncertain completion retires the attempt and requires a deliberate new action. The frontend keeps PINs, codes and verification references in transient private memory and clears them when the action ends, expires or leaves the page.
+
+UPI Vitest tests use the real session coordinator with synthetic bank results to exercise validation, freshness, recovery and private PIN state. Playwright runs the production preview through the actual Axios transport with intercepted bank traffic on desktop and mobile Chromium. Those runs do not verify live cookie rotation, email delivery, configuration, scheduling or database writes.
+
 ## Verification
 
 | Command                | Checks                                                              |

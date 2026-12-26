@@ -10,6 +10,8 @@ import {
 
 const transfersApiPath = "/api/v1/branch-transfer-requests";
 const closuresApiPath = "/api/v1/account-closure-requests";
+const upisApiPath = "/api/v1/upis";
+const defaultUpiApiPath = "/api/v1/customers/me/default-upi";
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const origin = "http://127.0.0.1:4173";
 const health = "/actuator/health/liveness";
@@ -65,6 +67,7 @@ const test = base.extend({
     const calls = [];
     const problems = [];
     const writes = new Map();
+    const upis = new Map();
     const handlers = new Map([
       [
         "/api/v1/customers/me",
@@ -127,6 +130,88 @@ const test = base.extend({
           ? closuresApiPath
           : null;
       const method = request.method();
+      const upiPath =
+        pathname === upisApiPath ||
+        pathname.startsWith(upisApiPath + "/") ||
+        pathname === defaultUpiApiPath ||
+        /^\/api\/v1\/accounts\/[^/]+\/upis$/.test(pathname);
+      if (requestOrigin === origin && upiPath) {
+        const handler = upis.get(method + " " + pathname);
+        if (handler || (method === "GET" && pathname === upisApiPath)) {
+          const headers = await request.allHeaders();
+          expect(headers.authorization).toMatch(/^Bearer test-bearer-/);
+          expect(headers["x-apexbank-session"]).toBeUndefined();
+          expect(headers.cookie).toBeUndefined();
+          const create = pathname.endsWith("/upis") && pathname !== upisApiPath;
+          const pin = pathname.startsWith(upisApiPath + "/pin/");
+          if (method === "DELETE") {
+            expect(pathname.slice(upisApiPath.length + 1)).toMatch(uuid);
+            expect(["", "?confirmScheduledPaymentDeletion=true"]).toContain(
+              search,
+            );
+          } else expect(search).toBe("");
+          if (create || pin || method === "PATCH") {
+            expect(headers["content-type"]).toBe("application/json");
+            expect(headers.origin).toBe(origin);
+            const body = request.postDataJSON();
+            if (create) {
+              expect(method).toBe("POST");
+              expect(pathname.split("/")[4]).toMatch(uuid);
+              expect(Object.keys(body)).toEqual(["prefix"]);
+              expect(body.prefix).toMatch(/^[a-z0-9][a-z0-9._-]{2,29}$/);
+              expect(body.prefix).not.toMatch(/^[0-9]{8,12}$/);
+            } else if (method === "PATCH") {
+              expect(pathname).toBe(defaultUpiApiPath);
+              expect(Object.keys(body)).toEqual(["accountId"]);
+              expect(body.accountId).toMatch(uuid);
+            } else {
+              expect(method).toBe("POST");
+              if (pathname.endsWith("/verify")) {
+                expect(pathname.split("/").at(-2)).toMatch(uuid);
+                expect(Object.keys(body)).toEqual(["code"]);
+                expect(body.code).toMatch(/^[0-9]{1,12}$/);
+              } else {
+                const action = pathname.split("/").at(-1);
+                expect(["setup", "change", "reset"]).toContain(action);
+                expect(Object.keys(body).sort()).toEqual([
+                  ...(action === "change" ? ["currentPin"] : []),
+                  "newPin",
+                  ...(body.verificationChallengeId === undefined
+                    ? []
+                    : ["verificationChallengeId"]),
+                ]);
+                expect(body.newPin).toMatch(/^[0-9]{6}$/);
+                if (action === "change")
+                  expect(body.currentPin).toMatch(/^[0-9]{6}$/);
+                if (body.verificationChallengeId !== undefined)
+                  expect(body.verificationChallengeId).toMatch(uuid);
+              }
+            }
+          } else {
+            expect(request.postData()).toBeNull();
+            expect(headers["content-type"]).toBeUndefined();
+            if (method === "POST") {
+              expect(pathname.split("/").at(-2)).toMatch(uuid);
+              expect(pathname.split("/").at(-1)).toBe("set-primary");
+            }
+          }
+          if (create) expect(headers["idempotency-key"]).toMatch(uuid);
+          else expect(headers["idempotency-key"]).toBeUndefined();
+          calls.push({
+            path: pathname,
+            search,
+            method,
+            headers,
+            // PIN payloads are asserted in the route handler and left out of accumulated traces.
+            body: pin ? null : request.postData(),
+          });
+          return handler
+            ? handler(route)
+            : route.fulfill({ json: { items: [] } });
+        }
+        problems.push("Unexpected UPI request " + method + " " + pathname);
+        return route.abort();
+      }
       const handler = (
         workflowPath && method === "DELETE"
           ? deletes
@@ -280,7 +365,7 @@ const test = base.extend({
       );
       return route.abort();
     });
-    await runTest({ calls, handlers, writes, deletes });
+    await runTest({ calls, handlers, writes, deletes, upis });
     expect(problems).toEqual([]);
   },
 });
@@ -405,6 +490,8 @@ export {
   cookieCall,
   closuresApiPath,
   transfersApiPath,
+  defaultUpiApiPath,
+  upisApiPath,
   deferred,
   digits,
   employeeRefresh,

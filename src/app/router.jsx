@@ -26,6 +26,7 @@ const CustomerDashboard = defer(customer, "Dashboard");
 const Accounts = defer(customer, "Accounts");
 const AccountDetails = defer(customer, "AccountDetails");
 const OpenAccount = defer(customer, "OpenAccount");
+const UpiPage = defer(customer, "UpiPage");
 const ManagerDashboard = defer(manager, "Dashboard");
 const WorkQueue = defer(manager, "WorkQueue");
 const AdminDashboard = defer(admin, "Dashboard");
@@ -38,6 +39,8 @@ export function buildRoutes({ theme, session, assignmentSource, avatar }) {
       createCustomerLifecycle,
       createCustomerClosure,
       createCustomerTransfer,
+      createCustomerUpi,
+      createCustomerUpiPin,
     } = await customer();
     const opening = createCustomerOpening();
     const writes = new Map();
@@ -51,6 +54,8 @@ export function buildRoutes({ theme, session, assignmentSource, avatar }) {
     }
     const lifecycle = createCustomerLifecycle({ acquireWrite });
     const transfer = createCustomerTransfer({ acquireWrite });
+    const upi = createCustomerUpi({ acquireWrite });
+    const upiPin = createCustomerUpiPin();
     const closure = createCustomerClosure({
       acquireWrite,
       hasOpenTransfer: transfer.hasOpen,
@@ -64,6 +69,8 @@ export function buildRoutes({ theme, session, assignmentSource, avatar }) {
             lifecycle={lifecycle}
             closure={closure}
             transfer={transfer}
+            upi={upi}
+            upiPin={upiPin}
             session={session}
           />
         );
@@ -137,6 +144,7 @@ export function buildRoutes({ theme, session, assignmentSource, avatar }) {
             "Customer dashboard",
           ),
           page("accounts", Accounts, "Accounts", "Accounts"),
+          page("upi", UpiPage, "UPI management", "UPI management"),
           page("accounts/open", OpenAccount, "Open account", "Open account"),
           page(
             "accounts/:accountId",

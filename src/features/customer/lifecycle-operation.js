@@ -827,6 +827,7 @@ export function createCustomerLifecycle({
     expiredVersions.set(accountId, version);
     void refreshCustomerReads(scope.store, scope.identity.userId, {
       accountId,
+      lifecycleExpirySignal: scope.signal,
     });
   }
 
@@ -843,6 +844,11 @@ export function createCustomerLifecycle({
     checkAccount,
     retryFinal,
     observe,
+    deadlineObserved(account) {
+      return (
+        expiredVersions.get(account.accountId) === lifecycleVersion(account)
+      );
+    },
     get: () => snapshot,
     subscribe(listener) {
       listeners.add(listener);
