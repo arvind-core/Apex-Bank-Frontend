@@ -13,6 +13,11 @@ import {
   refreshCustomerReads,
 } from "./queries";
 import {
+  lifecycleDeadline,
+  lifecycleVersion,
+  millisecondsLeft,
+} from "./lifecycle-contract";
+import {
   customPrimary,
   defaultUpi,
   parseUpi,
@@ -154,11 +159,23 @@ function accountMatches(reviewed, latest) {
   );
 }
 
+function deadlineUnverified(current, reviewed, now) {
+  if (!["SUSPENDED", "CLOSURE_COOLING"].includes(current.status)) return false;
+  return (
+    !lifecycleDeadline(current) ||
+    millisecondsLeft(current, now) <= 0 ||
+    (lifecycleVersion(current) === lifecycleVersion(reviewed) &&
+      millisecondsLeft(reviewed, now) <= 0)
+  );
+}
+
 function reviewMatches(review, items, account, oldAccount) {
   const { kind, target, previous } = review;
   if (
-    kind !== "delete" &&
-    (!accountMatches(review.account, account) || account.status !== "ACTIVE")
+    !accountMatches(review.account, account) ||
+    (kind === "delete"
+      ? account.status === "CLOSED"
+      : account.status !== "ACTIVE")
   )
     return false;
   if (kind === "create") return true;
@@ -469,6 +486,7 @@ export function createCustomerUpi({ acquireWrite }) {
     const stillCurrent = () =>
       scope === active && running === job && !signal.aborted;
     let evidence;
+    let deadlines;
     const consistent = () =>
       evidence?.every(([name, arg, requestId]) => {
         const read = selected(active, name, arg);
@@ -486,13 +504,12 @@ export function createCustomerUpi({ acquireWrite }) {
           prepareDispatch: async () => {
             const [upis, account, old] = await Promise.all([
               readList(active, signal),
-              review.kind !== "delete" &&
-                freshCustomerSnapshot(
-                  store,
-                  "customerAccountDetails",
-                  accountArg,
-                  signal,
-                ),
+              freshCustomerSnapshot(
+                store,
+                "customerAccountDetails",
+                accountArg,
+                signal,
+              ),
               oldId &&
                 freshCustomerSnapshot(
                   store,
@@ -520,11 +537,11 @@ export function createCustomerUpi({ acquireWrite }) {
               creation.baseline = new Set(
                 upis.data.items.map((item) => item.upiId),
               );
+            deadlines = [[account.data, review.account]];
+            if (oldId) deadlines.push([old.data, review.oldAccount]);
             evidence = [
               ["customerUpis", listArg, upis.requestId],
-              ...(account
-                ? [["customerAccountDetails", accountArg, account.requestId]]
-                : []),
+              ["customerAccountDetails", accountArg, account.requestId],
             ];
             if (oldId)
               evidence.push(["customerAccountDetails", oldArg, old.requestId]);
@@ -534,6 +551,9 @@ export function createCustomerUpi({ acquireWrite }) {
             if (
               !stillCurrent() ||
               !consistent() ||
+              deadlines.some(([current, reviewed]) =>
+                deadlineUnverified(current, reviewed, clockSample()),
+              ) ||
               (mode === "retry" &&
                 (retry !== creation || !beforeEnd(creation.end)))
             )

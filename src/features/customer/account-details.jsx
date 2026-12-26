@@ -201,7 +201,7 @@ function AccountDetailsPage({ accountId }) {
         <AccountUpiSection
           account={account}
           fresh={fresh}
-          readError={query.error}
+          detailQuery={query}
         />
       )}
     </div>

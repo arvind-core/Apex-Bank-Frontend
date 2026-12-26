@@ -2,7 +2,7 @@ import axios, { AxiosHeaders } from "axios";
 import { apiError, retryTime } from "./errors";
 
 import { apiPrefix, photoPath } from "./paths";
-import { isUpiApiPath } from "./upi-paths";
+import { isUpiApiPath, upisPath } from "./upi-paths";
 const identityPath = "/auth/me";
 const cookiePath = /^\/auth\/(?:employee\/)?(?:logout|refresh)$/;
 const jsonMediaType = /^application\/(?:json|[\w.+-]+\+json)(?:\s*;|$)/i;
@@ -137,7 +137,11 @@ export function createTransport(
           /^Bearer\s+error="invalid_token"$/i.test(
             response.headers["www-authenticate"] ?? "",
           ),
-        retryAt: retryTime(response.headers["retry-after"]),
+        retryAt: retryTime(
+          response.headers["retry-after"],
+          Date.now(),
+          path === upisPath && method === "GET",
+        ),
       };
     } catch (error) {
       return {

@@ -18,6 +18,7 @@ const openingMetadata = new Set([
   "customerAccountTypes",
   "customerOpeningBranches",
 ]);
+const upiReadWaits = new WeakMap();
 const cachedError = (getState, endpoint, arg) =>
   customerApi.endpoints[endpoint].select(arg)(getState()).error;
 const coolingDown = (error) => error?.retryAt > Date.now();
@@ -38,9 +39,19 @@ export async function readCustomer(
   )
     return { error: apiError(401) };
 
-  if (openingMetadata.has(api.endpoint) || api.endpoint === "customerUpis") {
+  if (openingMetadata.has(api.endpoint)) {
     const error = cachedError(api.getState, api.endpoint, cacheArg);
     if (coolingDown(error)) return { error };
+  }
+
+  let upiSession;
+  if (api.endpoint === "customerUpis") {
+    upiSession = api.extra.session.verifiedWorkSignal(auth.identity);
+    if (!upiSession || upiSession.aborted || api.signal.aborted)
+      return { error: apiError("CANCELLED") };
+    const wait = upiReadWaits.get(upiSession);
+    if (coolingDown(wait)) return { error: wait };
+    upiReadWaits.delete(upiSession);
   }
 
   const result = await baseQuery({
@@ -50,6 +61,8 @@ export async function readCustomer(
     replay: "safe-read",
     ...(params && { params }),
   });
+  if (upiSession && (upiSession.aborted || api.signal.aborted))
+    return { error: apiError("CANCELLED") };
   const data =
     result.meta?.status === 200 && !api.signal.aborted
       ? parse(result.data)
@@ -83,12 +96,22 @@ export async function readCustomer(
       ),
     );
 
-  return {
-    error: {
-      ...apiError(status),
-      ...(result.meta?.retryAt && { retryAt: result.meta.retryAt }),
-    },
+  const retryAt = result.meta?.retryAt;
+  const upiWait =
+    upiSession &&
+    [429, 503].includes(status) &&
+    Number.isSafeInteger(retryAt) &&
+    retryAt > Date.now();
+  const error = {
+    ...apiError(status),
+    ...((upiSession ? upiWait : retryAt) && { retryAt }),
   };
+  if (upiWait) {
+    const previous = upiReadWaits.get(upiSession);
+    if (previous?.retryAt > error.retryAt) return { error: previous };
+    upiReadWaits.set(upiSession, error);
+  }
+  return { error };
 }
 
 const tag = (type, id) => ({ type, id });
@@ -254,6 +277,7 @@ export function refreshCustomerReads(
     accountIds = accountId ? [accountId] : [],
     branches,
     upiWrite = false,
+    lifecycleExpirySignal,
   } = {},
 ) {
   const { dispatch, getState } = store;
@@ -282,7 +306,9 @@ export function refreshCustomerReads(
       "customerAccountDetails",
       detailTag({ userId, accountId: id }),
     ]);
-  const tags = targets.map(([, target]) => target);
+  const tags = targets.flatMap(([endpoint, target]) =>
+    lifecycleExpirySignal && endpoint === "customerAccounts" ? [] : [target],
+  );
   const tagged = new Set(
     customerApi.util
       .selectInvalidatedBy(getState(), tags)
@@ -306,6 +332,29 @@ export function refreshCustomerReads(
       const pending = dispatch(
         customerApi.util.getRunningQueryThunk(endpoint, arg),
       );
+      if (lifecycleExpirySignal && endpoint === "customerAccounts") {
+        const query = customerApi.endpoints.customerAccounts;
+        const refreshPages = () => {
+          if (
+            lifecycleExpirySignal.aborted ||
+            query.select(arg)(getState()).isUninitialized
+          )
+            return;
+          return dispatch(
+            query.initiate(arg, {
+              forceRefetch: true,
+              subscribe: false,
+              refetchCachedPages: true,
+            }),
+          );
+        };
+        if (pending) {
+          pending.abort();
+          aborted.push(pending);
+          void pending.then(refreshPages);
+        } else void refreshPages();
+        continue;
+      }
       if (!pending) continue;
       pending.abort();
       aborted.push(pending);
@@ -322,6 +371,7 @@ export function refreshCustomerReads(
           if (
             auth.status === "verified" &&
             auth.identity.userId === userId &&
+            !lifecycleExpirySignal?.aborted &&
             !customerApi.endpoints[endpoint].select(arg)(getState())
               .isUninitialized
           )

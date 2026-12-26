@@ -1,4 +1,10 @@
-import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useRetryReady } from "@/shared/http/use-retry-ready";
 import { useCustomer } from "./workspace-context";
 
@@ -13,6 +19,10 @@ export function useUpiActions(fallback) {
   const [dialog, setDialog] = useState(null);
   const [message, setMessage] = useState(null);
   const ready = useRetryReady(view.retryAt);
+  const focusFallback = useCallback(
+    () => fallback.current?.focus(),
+    [fallback],
+  );
 
   useLayoutEffect(() => {
     alive.current = true;
@@ -76,6 +86,7 @@ export function useUpiActions(fallback) {
     view,
     upi,
     restoreFocus,
+    focusFallback,
     message,
     clearMessage: () => setMessage(null),
   };

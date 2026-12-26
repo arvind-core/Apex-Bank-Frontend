@@ -45,6 +45,7 @@ export function ReadFailure({
   onResetFilters,
 }) {
   const { onSignOut } = useCustomer();
+  const retryReady = useRetryReady(error.retryAt);
   const status = error.status;
   const heading = nextPage
     ? "Couldn’t load more accounts"
@@ -59,7 +60,7 @@ export function ReadFailure({
       ? "Previously loaded accounts are still shown."
       : "Refresh failed. You’re viewing previously loaded information.";
   }
-  if (status === 429)
+  if ((status === 429 || status === 503) && !retryReady)
     description += " Retry becomes available after the waiting period.";
   return (
     <StatePanel

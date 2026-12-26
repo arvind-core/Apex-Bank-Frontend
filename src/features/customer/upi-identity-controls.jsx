@@ -48,14 +48,32 @@ export function AccountName({ account }) {
   );
 }
 
-export function CopyAddress({ address }) {
+export function CopyAddress({ address, lastKnown, focusFallback }) {
   const [notice, setNotice] = useState("");
+  const control = useRef(null);
+  useLayoutEffect(() => {
+    const element = control.current;
+    return () => {
+      if (document.activeElement !== element) return;
+      queueMicrotask(() => {
+        if (
+          (!element.isConnected || element.disabled) &&
+          (document.activeElement === document.body ||
+            document.activeElement === element)
+        )
+          focusFallback?.();
+      });
+    };
+  }, [focusFallback, lastKnown]);
   return (
     <div className="upi-address">
+      {lastKnown && <span className="muted">Last known UPI address</span>}
       <span>{address}</span>
       <Button
+        ref={control}
         variant="secondary"
         aria-label={"Copy UPI address " + address}
+        disabled={lastKnown}
         onClick={async () => {
           try {
             await navigator.clipboard.writeText(address);
@@ -69,9 +87,11 @@ export function CopyAddress({ address }) {
       >
         Copy address
       </Button>
-      <span className="muted" role="status">
-        {notice}
-      </span>
+      {!lastKnown && (
+        <span className="muted" role="status">
+          {notice}
+        </span>
+      )}
     </div>
   );
 }
@@ -282,21 +302,24 @@ export function AccountUpiGroup({
   actions,
   showAccount = true,
   identitiesFresh,
+  deadlinePending,
 }) {
   const name = useId();
   const rows =
     items?.filter((item) => item.type === "CUSTOM" && item.accountId === id) ??
     [];
   const status = actions.view.accountFailures.get(id);
-  const canChange =
+  const current =
     accountIsFresh &&
-    account?.status === "ACTIVE" &&
+    identitiesFresh &&
     !status &&
+    account?.status !== "CLOSED";
+  const canChange =
+    current &&
+    account?.status === "ACTIVE" &&
     !actions.blocked &&
     Boolean(items);
-  const canRemove = Boolean(
-    items && account && !actions.blocked && account.status !== "CLOSED",
-  );
+  const canRemove = current && Boolean(items && account) && !actions.blocked;
   const retry = account && actions.upi.retryFor(account);
   if (status && !isTransient(status))
     return (
@@ -316,10 +339,18 @@ export function AccountUpiGroup({
         </h3>
       )}
       {!showAccount && <h3 id={name}>Custom UPI IDs for this account</h3>}
-      {(!accountIsFresh || status) && (
-        <p className="muted">
-          Eligibility could not be verified. Check the latest account details.
+      {deadlinePending ? (
+        <p role="status">
+          Account deadline reached. Waiting for current bank records.
         </p>
+      ) : (
+        (!accountIsFresh ||
+          status ||
+          (account?.status === "CLOSED" && rows.length > 0)) && (
+          <p className="muted">
+            Eligibility could not be verified. Check the latest account details.
+          </p>
+        )
       )}
       {items && (
         <p className="muted">
@@ -330,17 +361,19 @@ export function AccountUpiGroup({
         <ul className="upi-rows">
           {rows.map((item) => (
             <li key={item.upiId}>
-              <CopyAddress address={item.upiAddress} />
+              <CopyAddress
+                address={item.upiAddress}
+                lastKnown={!current}
+                focusFallback={actions.focusFallback}
+              />
               <div className="upi-row-status">
                 {item.isPrimary && (
                   <span className="upi-primary">
-                    {identitiesFresh
-                      ? "Custom primary"
-                      : "Last known custom primary"}
+                    {current ? "Custom primary" : "Last known custom primary"}
                   </span>
                 )}
                 <span>
-                  {!accountIsFresh || !identitiesFresh || status
+                  {!current
                     ? "Eligibility could not be verified"
                     : account.status === "ACTIVE"
                       ? "Available for payments"

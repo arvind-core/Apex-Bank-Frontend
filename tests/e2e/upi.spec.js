@@ -620,3 +620,483 @@ test("reconciles a lost removal without attributing it to this browser", async (
       .map(({ path, search }) => [path, search]),
   ).toEqual([[path, ""]]);
 });
+
+const readsOf = (backend, path) =>
+  backend.calls.filter((call) => call.method === "GET" && call.path === path);
+
+test("reconciles a loaded non-default custom UPI at its closure deadline", async ({
+  page,
+  backend,
+}) => {
+  const now = Math.floor(Date.now() / 1000) * 1000;
+  await page.clock.install({ time: now });
+  const deadline = new Date(now + 10_000).toISOString();
+  const target = custom(1, { accountId: other });
+  const state = ledger(backend, {
+    items: [phone(), target],
+    status: { 2: "CLOSURE_COOLING" },
+  });
+  const detailPath = accountsApiPath + "/" + other;
+  backend.handlers.set(detailPath, (route) =>
+    ok(
+      route,
+      accountDetail(2, {
+        status: state.status[2],
+        accountType: "CURRENT",
+        ...(state.status[2] === "CLOSURE_COOLING"
+          ? { closureCoolingEndsAt: deadline }
+          : { closedAt: deadline }),
+      }),
+    ),
+  );
+  await page.goto(upiPage);
+  const address = page.getByText(target.upiAddress, { exact: true });
+  const group = page.getByRole("region", { name: /Current account/ });
+  await expect(address).toBeVisible();
+  await expect(group.getByText("Unavailable for payments")).toBeVisible();
+  const detailReads = readsOf(backend, detailPath).length;
+  expect(readsOf(backend, upisApiPath)).toHaveLength(1);
+
+  state.status[2] = "CLOSED";
+  state.items = [phone()];
+  await page.clock.fastForward(15_000);
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
+  await expect(address).toHaveCount(0);
+  expect(detailReads).toBe(1);
+  await expect.poll(() => readsOf(backend, detailPath).length).toBe(2);
+  await expect.poll(() => readsOf(backend, accountsApiPath).length).toBe(2);
+  expect(readsOf(backend, upisApiPath)).toHaveLength(2);
+  const mapped = page.getByRole("region", { name: "Default phone UPI" });
+  await expect(
+    mapped.getByText("Available for phone payments", { exact: true }),
+  ).toBeVisible();
+  await expect(mapped).toContainText("Savings account");
+  expect(
+    backend.calls.filter(
+      ({ method, path }) =>
+        method !== "GET" && !path.startsWith("/api/v1/auth/"),
+    ),
+  ).toEqual([]);
+});
+
+test("honors a UPI list wait after the unused query is evicted", async ({
+  page,
+  backend,
+}) => {
+  const now = Math.floor(Date.now() / 1000) * 1000;
+  await page.clock.install({ time: now });
+  ledger(backend);
+  let rateLimited = true;
+  backend.upis.set("GET " + upisApiPath, (route) =>
+    rateLimited
+      ? route.fulfill({
+          status: 429,
+          json: { code: "RATE_LIMIT_EXCEEDED" },
+          headers: { "Retry-After": "180" },
+        })
+      : ok(route, { items: [phone()] }),
+  );
+
+  await page.goto(upiPage);
+  await expect(page.getByText(/Too many requests/)).toBeVisible();
+  expect(readsOf(backend, upisApiPath)).toHaveLength(1);
+  await page
+    .getByRole("link", { name: "Accounts", exact: true })
+    .last()
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Accounts", exact: true }),
+  ).toBeVisible();
+  await expect.poll(() => readsOf(backend, accountsApiPath).length).toBe(2);
+  await page.clock.runFor(100);
+  await page.clock.fastForward(70_000);
+  await page.getByRole("link", { name: "Manage UPI" }).click();
+  await expect(page.getByText(/Too many requests/)).toBeVisible();
+  expect(readsOf(backend, upisApiPath)).toHaveLength(1);
+
+  await expect(button(page, "Check again")).toBeDisabled();
+  await page.clock.fastForward(111_000);
+  await expect(button(page, "Check again")).toBeEnabled();
+  expect(readsOf(backend, upisApiPath)).toHaveLength(1);
+  rateLimited = false;
+  await button(page, "Check again").click();
+  await expect(
+    page.getByText(phone().upiAddress, { exact: true }),
+  ).toBeVisible();
+  expect(readsOf(backend, upisApiPath)).toHaveLength(2);
+});
+
+test("quarantines an elapsed custom address through a delayed and failed bank refresh", async ({
+  page,
+  backend,
+}) => {
+  const now = Math.floor(Date.now() / 1000) * 1000;
+  await page.clock.install({ time: now });
+  const endTime = now + 20_000;
+  const end = new Date(endTime).toISOString();
+  const target = custom(1, { accountId: other });
+  const state = ledger(backend, {
+    items: [phone(), target],
+    status: { 2: "CLOSURE_COOLING" },
+  });
+  const path = accountsApiPath + "/" + other;
+  backend.handlers.set(path, (route) =>
+    route.fulfill({
+      headers: { Date: new Date(now).toUTCString() },
+      json: accountDetail(2, {
+        status: state.status[2],
+        accountType: "CURRENT",
+        ...(state.status[2] === "CLOSED"
+          ? { closedAt: end }
+          : { closureCoolingEndsAt: end }),
+      }),
+    }),
+  );
+  const refresh = deferred();
+  let upiRequest = 0;
+  backend.upis.set("GET " + upisApiPath, async (route) => {
+    upiRequest += 1;
+    if (upiRequest === 2) {
+      await refresh.promise;
+      return ok(route, { code: "UNAVAILABLE" }, 503);
+    }
+    return ok(route, { items: state.items });
+  });
+
+  await page.goto(upiPage);
+  const copy = button(page, "Copy UPI address " + target.upiAddress);
+  const group = page.getByRole("region", { name: /Current account/ });
+  await expect(copy).toBeEnabled();
+  await expect(button(group, "Remove UPI")).toBeEnabled();
+  await page.clock.pauseAt(endTime - 5);
+  await copy.focus();
+  await expect(copy).toBeFocused();
+  expect(readsOf(backend, upisApiPath)).toHaveLength(1);
+
+  await page.clock.runFor(1000);
+  await expect(copy).toBeDisabled();
+  await expect(button(group, "Remove UPI")).toBeDisabled();
+  await expect(group.getByText("Last known UPI address")).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "UPI management" }),
+  ).toBeFocused();
+  await page.clock.runFor(100);
+  await expect.poll(() => upiRequest).toBe(2);
+  await page.clock.resume();
+  refresh.resolve();
+  await expect(
+    page.getByRole("heading", { name: "Information unavailable" }),
+  ).toBeVisible();
+  await expect(copy).toBeDisabled();
+
+  for (const event of ["pageshow", "focus", "visibilitychange"]) {
+    await page.evaluate((name) => {
+      const target = name === "visibilitychange" ? document : window;
+      target.dispatchEvent(new Event(name));
+    }, event);
+  }
+  await page.clock.runFor(1000);
+  expect(upiRequest).toBe(2);
+  expect(readsOf(backend, path)).toHaveLength(2);
+  await expect(group.getByText(/Account deadline reached/)).toBeVisible();
+
+  state.status[2] = "CLOSED";
+  await button(page, "Check again").click();
+  await expect.poll(() => readsOf(backend, path).length).toBe(3);
+  await expect(copy).toBeDisabled();
+  await expect(group.getByText("Last known UPI address")).toBeVisible();
+  state.items = [phone()];
+  await button(page, "Check again").click();
+  await expect(copy).toHaveCount(0);
+  expect(upiRequest).toBe(4);
+
+  const reissued = custom(2, { upiAddress: target.upiAddress });
+  state.items.push(reissued);
+  await button(page, "Check again").click();
+  const savings = page.getByRole("region", { name: /Savings account/ });
+  await expect(
+    button(savings, "Copy UPI address " + reissued.upiAddress),
+  ).toBeEnabled();
+  await expect(group).toHaveCount(0);
+  expect(upiRequest).toBe(5);
+  expect(
+    backend.calls.filter(
+      ({ method, path }) =>
+        method !== "GET" && !path.startsWith("/api/v1/auth/"),
+    ),
+  ).toEqual([]);
+});
+
+test("reconciles suspension after a related group is loaded on a later page", async ({
+  page,
+  backend,
+}) => {
+  const now = Math.floor(Date.now() / 1000) * 1000;
+  await page.clock.install({ time: now });
+  const n = 21;
+  const account = accountId(n);
+  const detail = accountsApiPath + "/" + account;
+  const target = custom(1, { accountId: account });
+  const state = ledger(backend, {
+    rows: Array.from({ length: n }, (_, i) => i + 1),
+    items: [phone(), target],
+    status: {
+      ...Object.fromEntries(
+        Array.from({ length: 19 }, (_, i) => [i + 2, "CLOSED"]),
+      ),
+      [n]: "SUSPENDED",
+    },
+  });
+  let windowEnd = now + 15_000;
+  let bankTime = now;
+  backend.handlers.set(detail, (route) =>
+    route.fulfill({
+      headers: { Date: new Date(bankTime).toUTCString() },
+      json: accountDetail(n, {
+        status: state.status[n],
+        accountType: "CURRENT",
+        ...(state.status[n] === "SUSPENDED" && {
+          suspendedUntil: new Date(windowEnd).toISOString(),
+        }),
+      }),
+    }),
+  );
+  const pages = () =>
+    readsOf(backend, accountsApiPath).map(({ search }) =>
+      new URLSearchParams(search).get("page"),
+    );
+  await page.goto(upiPage);
+  const group = page.getByRole("region", { name: /Current account/ });
+  const copy = button(group, "Copy UPI address " + target.upiAddress);
+  await expect(copy).toBeEnabled();
+  await expect(group.getByText("Unavailable for payments")).toBeVisible();
+  expect(readsOf(backend, detail)).toHaveLength(1);
+  await button(page, "Load more accounts").click();
+  await expect(button(page, "Load more accounts")).toHaveCount(0);
+  await expect(
+    page.getByLabel("New default destination").locator("option"),
+  ).toHaveCount(2);
+  await expect(copy).toBeEnabled();
+  expect(readsOf(backend, detail)).toHaveLength(1);
+  expect(pages()).toEqual(["0", "1"]);
+
+  bankTime = windowEnd;
+  windowEnd += 15_000;
+  await page.clock.fastForward(15_000);
+  await expect.poll(pages).toEqual(["0", "1", "0", "1"]);
+  await expect(group.getByText("Unavailable for payments")).toBeVisible();
+  await expect(copy).toBeEnabled();
+  expect(readsOf(backend, detail)).toHaveLength(2);
+
+  bankTime = windowEnd;
+  state.status[n] = "ACTIVE";
+  await page.clock.fastForward(15_000);
+  await expect(
+    group.getByText("Available for payments", { exact: true }),
+  ).toBeVisible();
+  await expect(button(group, "Add custom UPI")).toBeEnabled();
+  await expect(button(group, "Set custom primary")).toBeEnabled();
+  await expect(
+    page.getByLabel("New default destination").locator("option"),
+  ).toHaveCount(3);
+  expect(pages()).toEqual(["0", "1", "0", "1", "0", "1"]);
+  expect(readsOf(backend, upisApiPath)).toHaveLength(3);
+  expect(readsOf(backend, detail)).toHaveLength(3);
+});
+
+test("keeps the default phone address reserved after its mapped account closes", async ({
+  page,
+  backend,
+}) => {
+  const now = Math.floor(Date.now() / 1000) * 1000;
+  const end = new Date(now + 10_000).toISOString();
+  await page.clock.install({ time: now });
+  const target = custom(1);
+  const state = ledger(backend, {
+    items: [phone(), target],
+    status: { 1: "CLOSURE_COOLING" },
+  });
+  const detail = accountsApiPath + "/" + id;
+  backend.handlers.set(detail, (route) =>
+    ok(
+      route,
+      accountDetail(1, {
+        status: state.status[1],
+        isPrimaryForDefaultPhoneUpi: state.status[1] !== "CLOSED",
+        ...(state.status[1] === "CLOSED"
+          ? { closedAt: end }
+          : { closureCoolingEndsAt: end }),
+      }),
+    ),
+  );
+  await page.goto(upiPage);
+  await expect(
+    page.getByText("Mapped but unavailable for phone payments"),
+  ).toBeVisible();
+  await expect(
+    button(page, "Copy UPI address " + target.upiAddress),
+  ).toBeEnabled();
+  expect(readsOf(backend, detail)).toHaveLength(1);
+  state.items = [phone(null)];
+  state.status[1] = "CLOSED";
+  await page.clock.fastForward(11_000);
+  await expect(page.getByText("Reserved without a destination")).toBeVisible();
+  await expect(
+    button(page, "Copy UPI address " + phone().upiAddress),
+  ).toBeEnabled();
+  await expect(
+    button(page, "Copy UPI address " + target.upiAddress),
+  ).toHaveCount(0);
+  expect(readsOf(backend, detail)).toHaveLength(2);
+  expect(readsOf(backend, upisApiPath)).toHaveLength(2);
+});
+
+test("preserves a 503 HTTP-date wait through detail entry and repeated invalidations", async ({
+  page,
+  backend,
+}) => {
+  const now = Math.floor(Date.now() / 1000) * 1000;
+  const deadline = now + 180_000;
+  await page.clock.install({ time: now });
+  ledger(backend);
+  let limited = true;
+  backend.upis.set("GET " + upisApiPath, (route) =>
+    limited
+      ? route.fulfill({
+          status: 503,
+          json: { code: "UNAVAILABLE" },
+          headers: { "Retry-After": new Date(deadline).toUTCString() },
+        })
+      : ok(route, { items: [phone()] }),
+  );
+  await page.goto(upiPage);
+  await expect(button(page, "Check again")).toBeDisabled();
+  await expect(page.getByText(/Retry becomes available/)).toBeVisible();
+  await page
+    .getByRole("link", { name: "Accounts", exact: true })
+    .last()
+    .click();
+  await expect.poll(() => readsOf(backend, accountsApiPath).length).toBe(2);
+  await page.clock.runFor(100);
+  await page.clock.fastForward(70_000);
+  await page.getByRole("link", { name: /View savings account/ }).click();
+  const panel = page.getByRole("region", { name: "UPI", exact: true });
+  await expect(panel.getByText(/Retry becomes available/)).toBeVisible();
+  const detail = accountsApiPath + "/" + id;
+  for (let index = 0; index < 2; index += 1) {
+    const count = readsOf(backend, detail).length;
+    await button(page, "Refresh account details").click();
+    await expect.poll(() => readsOf(backend, detail).length).toBe(count + 1);
+    await expect(button(page, "Refresh account details")).toBeEnabled();
+  }
+  await expect(button(panel, "Check again")).toBeDisabled();
+  expect(readsOf(backend, upisApiPath)).toHaveLength(1);
+
+  await page.getByRole("link", { name: "Manage UPI" }).click();
+  await expect(page.getByText(/Retry becomes available/)).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "UPI management" }),
+  ).toBeVisible();
+  await expect
+    .poll(
+      () =>
+        readsOf(backend, accountsApiPath).filter(
+          ({ search }) => new URLSearchParams(search).get("page") === "0",
+        ).length,
+    )
+    .toBeGreaterThanOrEqual(3);
+  await page.clock.runFor(250);
+  await expect(button(page, "Check again")).toBeDisabled();
+  expect(readsOf(backend, upisApiPath)).toHaveLength(1);
+  limited = false;
+  await page.clock.fastForward(111_000);
+  await expect(button(page, "Check again")).toBeEnabled();
+  expect(readsOf(backend, upisApiPath)).toHaveLength(1);
+  await button(page, "Check again").click();
+  await expect(
+    page.getByText(phone().upiAddress, { exact: true }),
+  ).toBeVisible();
+  expect(readsOf(backend, upisApiPath)).toHaveLength(2);
+});
+
+for (const header of [undefined, "2035-01-01"]) {
+  test(
+    "offers an explicit retry when Retry-After is " +
+      (header ? "malformed" : "absent"),
+    async ({ page, backend }) => {
+      ledger(backend);
+      let limited = true;
+      backend.upis.set("GET " + upisApiPath, (route) =>
+        limited
+          ? route.fulfill({
+              status: 429,
+              json: { code: "RATE_LIMIT_EXCEEDED" },
+              ...(header && { headers: { "Retry-After": header } }),
+            })
+          : ok(route, { items: [phone()] }),
+      );
+      await page.goto(upiPage);
+      await expect(page.getByText(/Too many requests/)).toBeVisible();
+      await expect(page.getByText(/Retry becomes available/)).toHaveCount(0);
+      await expect(button(page, "Check again")).toBeEnabled();
+      expect(readsOf(backend, upisApiPath)).toHaveLength(1);
+      limited = false;
+      await button(page, "Check again").click();
+      await expect(
+        page.getByText(phone().upiAddress, { exact: true }),
+      ).toBeVisible();
+      expect(readsOf(backend, upisApiPath)).toHaveLength(2);
+    },
+  );
+}
+
+test("account detail and UPI controls share one closure deadline reconciliation", async ({
+  page,
+  backend,
+}) => {
+  const now = Math.floor(Date.now() / 1000) * 1000;
+  const end = new Date(now + 10_000).toISOString();
+  await page.clock.install({ time: now });
+  const target = custom(1, { accountId: other });
+  const state = ledger(backend, {
+    items: [phone(), target],
+    status: { 2: "CLOSURE_COOLING" },
+  });
+  const path = accountsApiPath + "/" + other;
+  backend.handlers.set(path, (route) =>
+    ok(
+      route,
+      accountDetail(2, {
+        status: state.status[2],
+        accountType: "CURRENT",
+        ...(state.status[2] === "CLOSED"
+          ? { closedAt: end }
+          : { closureCoolingEndsAt: end }),
+      }),
+    ),
+  );
+  await page.goto("/customer/accounts/" + other);
+  const panel = page.getByRole("region", { name: "UPI", exact: true });
+  await expect(
+    button(panel, "Copy UPI address " + target.upiAddress),
+  ).toBeEnabled();
+  expect(readsOf(backend, path)).toHaveLength(1);
+  state.status[2] = "CLOSED";
+  state.items = [phone()];
+  await page.clock.fastForward(11_000);
+  await expect(panel.getByText(target.upiAddress, { exact: true })).toHaveCount(
+    0,
+  );
+  await expect.poll(() => readsOf(backend, path).length).toBe(2);
+  expect(readsOf(backend, upisApiPath)).toHaveLength(2);
+  await page.clock.fastForward(20_000);
+  expect(readsOf(backend, upisApiPath)).toHaveLength(2);
+  expect(
+    backend.calls.filter(
+      ({ method, path }) =>
+        method !== "GET" && !path.startsWith("/api/v1/auth/"),
+    ),
+  ).toEqual([]);
+});

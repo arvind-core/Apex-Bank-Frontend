@@ -12,6 +12,7 @@ import { useClosureClock } from "./closure-clock";
 import { upiAccountLabel } from "./labels";
 import { lifecycleDeadline, millisecondsLeft } from "./lifecycle-contract";
 import {
+  customerApi,
   isTransient,
   useCustomerAccountDetailsQuery,
   useCustomerAccountsInfiniteQuery,
@@ -34,6 +35,9 @@ const usable = (query) => !query.error || isTransient(query.error.status);
 const fresh = (query) => query.isSuccess && !query.isFetching && !query.error;
 const eligible = (account, verified) =>
   verified && account?.status === "ACTIVE";
+const timedAccount = (account) =>
+  account?.status === "SUSPENDED" || account?.status === "CLOSURE_COOLING";
+
 function useUpiLifecycle(account, isFresh) {
   const { lifecycle } = useCustomer();
   const deadline = lifecycleDeadline(account);
@@ -44,22 +48,62 @@ function useUpiLifecycle(account, isFresh) {
       ? [{ mono: anchor.mono + offset, wall: anchor.wall + offset }]
       : [],
   );
-  const expired = Boolean(deadline && millisecondsLeft(account, clock) <= 0);
+  const due = Boolean(deadline && millisecondsLeft(account, clock) <= 0);
   useEffect(() => {
-    if (expired && isFresh) lifecycle.observe(account.accountId, account, true);
-  }, [account, expired, isFresh, lifecycle]);
+    if (due && isFresh) lifecycle.observe(account.accountId, account, true);
+  }, [account, due, isFresh, lifecycle]);
+  return due || Boolean(deadline && lifecycle.deadlineObserved(account));
 }
 
-function RelatedUpiGroup({ id, items, actions, identitiesFresh }) {
+function useUpiAccountEvidence(query, summary, summaryFresh = true) {
+  const detail = query?.currentData?.accountId ? query.currentData : null;
+  const detailFresh = Boolean(query && fresh(query) && detail);
+  const deadlinePending = useUpiLifecycle(detail, detailFresh);
+  const denied = Boolean(query && !usable(query));
+  const account = denied ? null : detail || summary;
+  const consistent =
+    !summary ||
+    !detail ||
+    (summary.status === detail.status && summary.primary === detail.primary);
+  const verified = Boolean(
+    account &&
+    summaryFresh &&
+    consistent &&
+    !deadlinePending &&
+    (!query ||
+      (detailFresh && (!timedAccount(detail) || lifecycleDeadline(detail)))),
+  );
+  return { account, verified, deadlinePending, denied };
+}
+
+function OverviewUpiGroup({
+  id,
+  summary,
+  summaryFresh,
+  shared,
+  items,
+  actions,
+  identitiesFresh,
+}) {
   const { userId } = useCustomer();
-  const query = useCustomerAccountDetailsQuery(
-    { userId, accountId: id },
+  const arg = { userId, accountId: id };
+  const cached = customerApi.endpoints.customerAccountDetails.useQueryState(
+    shared ? skipToken : arg,
+  );
+  // Keep the detail subscription when a related account enters the loaded pages,
+  // or when a refreshed summary arrives before its exact detail.
+  const needsDetail =
+    !shared && (!summary || timedAccount(summary) || !cached.isUninitialized);
+  const detail = useCustomerAccountDetailsQuery(
+    needsDetail ? arg : skipToken,
     listOptions,
   );
-  const account =
-    query.currentData?.accountId === id ? query.currentData : null;
-  useUpiLifecycle(account, fresh(query));
-  if (!usable(query))
+  const { account, verified, deadlinePending, denied } = useUpiAccountEvidence(
+    shared ?? (needsDetail ? detail : null),
+    summary,
+    summaryFresh,
+  );
+  if (denied)
     return (
       <p role="status">
         Account details unavailable. Eligibility could not be verified.
@@ -69,7 +113,8 @@ function RelatedUpiGroup({ id, items, actions, identitiesFresh }) {
     <AccountUpiGroup
       id={id}
       account={account}
-      accountIsFresh={fresh(query)}
+      accountIsFresh={verified}
+      deadlinePending={deadlinePending}
       identitiesFresh={identitiesFresh}
       items={items}
       actions={actions}
@@ -83,6 +128,8 @@ function DefaultPhoneUpi({
   lastKnown,
   account,
   accountFresh,
+  deadlinePending,
+  focusFallback,
   children,
 }) {
   const name = useId();
@@ -100,7 +147,12 @@ function DefaultPhoneUpi({
       </p>
       {item && (
         <>
-          <CopyAddress key={item.upiId} address={item.upiAddress} />
+          <CopyAddress
+            key={item.upiId}
+            address={item.upiAddress}
+            lastKnown={lastKnown || (item.accountId !== null && !consistent)}
+            focusFallback={focusFallback}
+          />
           {item.accountId === null ? (
             <p>
               {lastKnown
@@ -118,11 +170,13 @@ function DefaultPhoneUpi({
                 </p>
               )}
               <p>
-                {!consistent || lastKnown
-                  ? "Eligibility could not be verified."
-                  : account.status === "ACTIVE"
-                    ? "Available for phone payments"
-                    : "Mapped but unavailable for phone payments"}
+                {deadlinePending
+                  ? "Account deadline reached. Waiting for current bank records."
+                  : !consistent || lastKnown
+                    ? "Eligibility could not be verified."
+                    : account.status === "ACTIVE"
+                      ? "Available for phone payments"
+                      : "Mapped but unavailable for phone payments"}
               </p>
             </>
           )}
@@ -207,25 +261,39 @@ function UpiReadState({
   );
 }
 
-function useUpiData() {
+function useUpiData({
+  scopedQuery,
+  scoped,
+  accountFresh,
+  summaries,
+  summariesFresh,
+} = {}) {
   const { userId } = useCustomer();
   const list = useCustomerUpisQuery({ userId }, listOptions);
   const items = usable(list) ? list.currentData?.items : undefined;
   const item = items && defaultUpi(items);
-  const destination = useCustomerAccountDetailsQuery(
-    item?.accountId ? { userId, accountId: item.accountId } : skipToken,
+  const shared =
+    item?.accountId && item.accountId === scoped?.accountId
+      ? scopedQuery
+      : null;
+  const query = useCustomerAccountDetailsQuery(
+    item?.accountId && !shared
+      ? { userId, accountId: item.accountId }
+      : skipToken,
     listOptions,
   );
-  const account =
-    usable(destination) &&
-    destination.currentData?.accountId === item?.accountId
-      ? destination.currentData
-      : null;
-  useUpiLifecycle(account, fresh(destination));
+  const destination = shared ?? query;
+  const summary = shared ? scoped : summaries?.get(item?.accountId);
+  const destinationEvidence = useUpiAccountEvidence(
+    destination,
+    summary,
+    !summary || (shared ? accountFresh : summariesFresh),
+  );
+  const { account, verified } = destinationEvidence;
   const mappingVerified = Boolean(
     item &&
     (item.accountId === null ||
-      (fresh(destination) && account?.primary && account.status !== "CLOSED")),
+      (verified && account.primary && account.status !== "CLOSED")),
   );
   const suffixes = new Set(
     items?.map(({ upiAddress }) => upiAddress.split("@")[1]),
@@ -237,6 +305,7 @@ function useUpiData() {
     destination,
     account,
     mappingVerified,
+    destinationEvidence,
     suffix: suffixes.size === 1 ? suffixes.values().next().value : undefined,
   };
 }
@@ -247,58 +316,73 @@ export function UpiPage() {
   const { userId } = useCustomer();
   const fallback = useRef(null);
   const actions = useUpiActions(fallback);
-  const { list, items, item, destination, account, mappingVerified, suffix } =
-    useUpiData();
   const accounts = useCustomerAccountsInfiniteQuery(
     { userId, status: "", accountType: "", version: "upi" },
     listOptions,
   );
   const pages = usable(accounts) ? accounts.currentData?.pages : undefined;
-  const shown = Array.from(
-    new Map(
-      pages?.flatMap(({ items }) => items).map((row) => [row.accountId, row]),
-    ).values(),
+  const summaries = new Map(
+    pages?.flatMap(({ items }) => items).map((row) => [row.accountId, row]),
   );
-  const accountIds = new Set(shown.map((row) => row.accountId));
-  const related = [
-    ...new Set(
-      items?.filter((row) => row.type === "CUSTOM").map((row) => row.accountId),
-    ),
-  ].filter((id) => !accountIds.has(id));
+  const {
+    list,
+    items,
+    item,
+    destination,
+    account,
+    mappingVerified,
+    destinationEvidence,
+    suffix,
+  } = useUpiData({ summaries, summariesFresh: fresh(accounts) });
+  const shown = [...summaries.values()];
+  const customIds = new Set(
+    items?.filter((row) => row.type === "CUSTOM").map((row) => row.accountId),
+  );
+  const groupIds = [...new Set([...summaries.keys(), ...customIds])];
   const [selection, select] = useState("");
-  const selected = useCustomerAccountDetailsQuery(
-    selection ? { userId, accountId: selection } : skipToken,
+  const selectionArg =
+    selection && selection !== item?.accountId
+      ? { userId, accountId: selection }
+      : skipToken;
+  const selectedQuery = useCustomerAccountDetailsQuery(
+    selectionArg,
     listOptions,
   );
-  const selectedAccount =
-    selected.currentData?.accountId === selection ? selected.currentData : null;
+  const selected =
+    selection && selection === item?.accountId ? destination : selectedQuery;
+  const { account: selectedAccount, verified: selectionVerified } =
+    useUpiAccountEvidence(selected, summaries.get(selection), fresh(accounts));
   const eligibleAccounts = shown.filter((row) => row.status === "ACTIVE");
   const canMap = operationAllowed(
     actions,
     fresh(list) &&
       fresh(accounts) &&
       mappingVerified &&
-      fresh(selected) &&
       !actions.view.accountFailures.has(selection) &&
-      eligible(selectedAccount, true) &&
+      eligible(selectedAccount, selectionVerified) &&
       selection !== item?.accountId &&
       !selectedAccount?.primary,
   );
   const readIds = [
-    ...new Set([
-      ...related,
-      ...(item?.accountId ? [item.accountId] : []),
-      ...(selection ? [selection] : []),
-      ...accountIds,
-    ]),
+    ...new Set([...groupIds, item?.accountId, selection].filter(Boolean)),
   ];
-  const listItems = fresh(list) ? items : undefined;
-  const dialogKind = actions.dialog?.review.kind;
-  const reviewCurrent = reviewedUpiStillListed(
-    actions.dialog?.review,
-    listItems,
+  const identitiesFresh = fresh(list);
+  const review = actions.dialog?.review;
+  const dialogKind = review?.kind;
+  const reviewId = review?.account.accountId;
+  const cachedReview =
+    customerApi.endpoints.customerAccountDetails.useQueryState(
+      reviewId ? { userId, accountId: reviewId } : skipToken,
+    );
+  const reviewedAccount = useUpiAccountEvidence(
+    cachedReview.isUninitialized ? null : cachedReview,
+    summaries.get(reviewId),
+    !summaries.has(reviewId) || fresh(accounts),
   );
-
+  const reviewCurrent = reviewedUpiStillListed(
+    review,
+    identitiesFresh ? items : undefined,
+  );
   return (
     <div className="customer-page">
       <header className="customer-page-header">
@@ -323,7 +407,9 @@ export function UpiPage() {
         itemsKnown={Boolean(items)}
         lastKnown={!fresh(list)}
         account={account}
-        accountFresh={fresh(destination)}
+        accountFresh={destinationEvidence.verified}
+        deadlinePending={destinationEvidence.deadlinePending}
+        focusFallback={actions.focusFallback}
       >
         {accounts.isFetching && !pages && (
           <Skeleton label="Loading owned accounts…" />
@@ -413,35 +499,30 @@ export function UpiPage() {
           <p className="muted">Previously loaded accounts</p>
         )}
         {items &&
-          shown
+          groupIds
             .filter(
-              ({ status, accountId }) =>
-                status !== "CLOSED" ||
-                items.some(
-                  (row) => row.accountId === accountId && row.type === "CUSTOM",
-                ),
+              (id) =>
+                summaries.get(id)?.status !== "CLOSED" || customIds.has(id),
             )
-            .map((row) => (
-              <AccountUpiGroup
-                key={row.accountId}
-                id={row.accountId}
-                account={row}
-                accountIsFresh={fresh(accounts)}
-                identitiesFresh={Boolean(listItems)}
+            .map((id) => (
+              <OverviewUpiGroup
+                key={id}
+                id={id}
+                summary={summaries.get(id)}
+                summaryFresh={!summaries.has(id) || fresh(accounts)}
+                shared={
+                  id === item?.accountId
+                    ? destination
+                    : id === selection
+                      ? selected
+                      : null
+                }
                 items={items}
-                actions={listItems ? actions : { ...actions, blocked: true }}
+                identitiesFresh={identitiesFresh}
+                actions={actions}
               />
             ))}
-        {related.map((id) => (
-          <RelatedUpiGroup
-            key={id}
-            id={id}
-            items={items}
-            identitiesFresh={Boolean(listItems)}
-            actions={listItems ? actions : { ...actions, blocked: true }}
-          />
-        ))}
-        {items && accounts.isSuccess && !shown.length && !related.length && (
+        {items && accounts.isSuccess && !groupIds.length && (
           <p>No accounts are available for custom UPI IDs.</p>
         )}
       </section>
@@ -450,7 +531,12 @@ export function UpiPage() {
         actions={actions}
         suffix={suffix}
         canSubmit={
-          reviewCurrent && (dialogKind === "map" ? canMap : !actions.blocked)
+          reviewCurrent &&
+          (dialogKind === "map"
+            ? canMap
+            : !actions.blocked &&
+              reviewedAccount.verified &&
+              reviewedAccount.account?.status !== "CLOSED")
         }
       />
     </div>
@@ -460,18 +546,23 @@ export function UpiPage() {
 export function AccountUpiSection({
   account: scoped,
   fresh: accountFresh,
-  readError,
+  detailQuery,
 }) {
   const fallback = useRef(null);
   const actions = useUpiActions(fallback);
   const { list, items, item, destination, account, mappingVerified, suffix } =
-    useUpiData();
-  const canUse = fresh(list) && accountFresh;
+    useUpiData({ scopedQuery: detailQuery, scoped, accountFresh });
+  const { verified, deadlinePending } = useUpiAccountEvidence(
+    detailQuery,
+    scoped,
+    accountFresh,
+  );
+  const canUse = fresh(list) && verified;
   const useAsDefault = Boolean(
     item &&
     item.accountId !== scoped.accountId &&
     !actions.view.accountFailures.has(scoped.accountId) &&
-    eligible(scoped, accountFresh) &&
+    eligible(scoped, verified) &&
     !scoped.primary &&
     mappingVerified,
   );
@@ -492,23 +583,27 @@ export function AccountUpiSection({
         list={list}
         actions={actions}
         accountIds={[scoped.accountId, item?.accountId].filter(Boolean)}
-        relatedError={readError || destination.error}
+        relatedError={detailQuery.error || destination.error}
         relatedBusy={destination.isFetching}
       />
       <AccountUpiGroup
         id={scoped.accountId}
         account={scoped}
-        accountIsFresh={accountFresh}
+        accountIsFresh={verified}
+        deadlinePending={deadlinePending}
         items={items}
         identitiesFresh={fresh(list)}
-        actions={fresh(list) ? actions : { ...actions, blocked: true }}
+        actions={actions}
         showAccount={false}
       />
-      {item?.accountId === scoped.accountId && scoped.primary && (
-        <p>
-          Default phone UPI destination <StatusBadge status={scoped.status} />
-        </p>
-      )}
+      {fresh(list) &&
+        verified &&
+        item?.accountId === scoped.accountId &&
+        scoped.primary && (
+          <p>
+            Default phone UPI destination <StatusBadge status={scoped.status} />
+          </p>
+        )}
       {item &&
         Boolean(scoped.primary) !== (item.accountId === scoped.accountId) && (
           <p role="status">
@@ -543,7 +638,8 @@ export function AccountUpiSection({
             fresh(list) ? items : undefined,
           ) &&
           !actions.blocked &&
-          (accountFresh || actions.dialog?.review.kind === "delete") &&
+          verified &&
+          scoped.status !== "CLOSED" &&
           (actions.dialog?.review.kind !== "map" || useAsDefault)
         }
       />

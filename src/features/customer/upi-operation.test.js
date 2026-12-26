@@ -1084,3 +1084,176 @@ it("retires a PIN action on expiry while a dispatched receipt can still settle",
     notice: { kind: "confirmed" },
   });
 });
+
+const readUpis = (h, identity = customer) =>
+  h.store.dispatch(
+    upiApi.endpoints.customerUpis.initiate(
+      { userId: identity.userId },
+      { forceRefetch: true, subscribe: false },
+    ),
+  );
+const listRequests = (h) =>
+  h.request.mock.calls.filter(
+    ([{ path, method }]) => path === upisPath && method === "GET",
+  );
+
+it.each([429, 503])(
+  "retains a sanitized %s UPI wait across cache reset, renewal, invalidations and write preflight",
+  async (status) => {
+    const h = await fixture();
+    const wait = Date.now() + 180_000;
+    const original = h.session.verifiedWorkSignal(customer);
+    h.handlers.set("GET /upis", () =>
+      fail(
+        status,
+        "BANK_PRIVATE_CODE",
+        { privateAddress: "private@fixture-bank" },
+        wait,
+      ),
+    );
+    expect((await readUpis(h)).error).toMatchObject({ status, retryAt: wait });
+    h.store.dispatch(upiApi.util.resetApiState());
+
+    h.handlers.set("POST /auth/refresh", () =>
+      json(access("renewed-upi-fixture")),
+    );
+    h.handlers.set("GET /accounts/" + one, (_args, token) =>
+      token === "upi-fixture"
+        ? { ...fail(401, "AUTHENTICATION_REQUIRED"), invalidBearer: true }
+        : json(h.data.accounts.get(one)),
+    );
+    const details = await h.session.authorizedRequest({
+      path: "/accounts/" + one,
+      method: "GET",
+      replay: "safe-read",
+    });
+    expect(details.status).toBe(200);
+    expect(h.store.getState().auth.accessToken).toBe("renewed-upi-fixture");
+    expect(h.session.verifiedWorkSignal(customer)).toBe(original);
+
+    const held = await readUpis(h);
+    expect(held.error).toEqual({ ...apiError(status), retryAt: wait });
+    await refreshCustomerReads(h.store, customer.userId, { accountId: one });
+    h.store.dispatch(upiApi.util.resetApiState());
+    await h.owner.submit(
+      { kind: "create", account: h.account(), prefix: "retry-name" },
+      route,
+    );
+    expect(h.writes()).toEqual([]);
+    expect(listRequests(h)).toHaveLength(1);
+    const recorded = JSON.stringify([
+      h.store.getState(),
+      recordedActions.get(h.store),
+    ]);
+    for (const privateValue of [
+      pin,
+      "private@fixture-bank",
+      "BANK_PRIVATE_CODE",
+      "retry-name",
+    ])
+      expect(recorded).not.toContain(privateValue);
+
+    vi.spyOn(Date, "now").mockReturnValue(wait);
+    h.handlers.delete("GET /upis");
+    expect((await readUpis(h)).data.items).toEqual(h.data.items);
+    expect(listRequests(h)).toHaveLength(2);
+  },
+);
+
+it("clears the UPI wait at sign-out, including when the same customer signs in again", async () => {
+  const h = await fixture();
+  h.handlers.set("GET /upis", () =>
+    fail(429, "RATE_LIMIT_EXCEEDED", undefined, Date.now() + 180_000),
+  );
+  expect((await readUpis(h)).error.status).toBe(429);
+  const previous = h.session.verifiedWorkSignal(customer);
+  await h.session.signOut();
+  expect(previous.aborted).toBe(true);
+  const reauthenticate = (identity) =>
+    h.session.acceptSignIn("customer", async () =>
+      json({
+        ...access("replacement-upi"),
+        status: "AUTHENTICATED",
+        user: identity,
+      }),
+    );
+  expect(await reauthenticate(customer)).toBe(true);
+  h.handlers.delete("GET /upis");
+  expect((await readUpis(h)).data.items).toEqual(h.data.items);
+  await h.session.signOut();
+  const second = {
+    ...customer,
+    userId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0081",
+  };
+  h.handlers.set("GET /auth/me", () => json(second));
+  expect(await reauthenticate(second)).toBe(true);
+  expect((await readUpis(h)).error.status).toBe(401);
+  expect((await readUpis(h, second)).data.items).toEqual(h.data.items);
+  expect(listRequests(h)).toHaveLength(3);
+});
+
+it("ignores a late UPI Retry-After from a query aborted by session invalidation", async () => {
+  const h = await fixture();
+  const delayed = deferred();
+  h.handlers.set("GET /upis", () => delayed.promise);
+  const first = readUpis(h);
+  await vi.waitFor(() => expect(listRequests(h)).toHaveLength(1));
+  h.tabs.invalidate(true);
+  expect(h.store.getState().auth.status).toBe("signed-out");
+  const second = {
+    ...customer,
+    userId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaa0081",
+  };
+  h.handlers.set("GET /auth/me", () => json(second));
+  expect(
+    await h.session.acceptSignIn("customer", async () =>
+      json({
+        ...access("replacement-upi"),
+        status: "AUTHENTICATED",
+        user: second,
+      }),
+    ),
+  ).toBe(true);
+  h.handlers.delete("GET /upis");
+  expect((await readUpis(h, second)).data.items).toEqual(h.data.items);
+  delayed.resolve(fail(503, "PRIVATE_ERROR", undefined, Date.now() + 180_000));
+  await first;
+  expect((await readUpis(h, second)).data.items).toEqual(h.data.items);
+  expect(listRequests(h)).toHaveLength(3);
+  expect(JSON.stringify(h.store.getState())).not.toContain("PRIVATE_ERROR");
+});
+
+it.each(["SUSPENDED", "CLOSURE_COOLING"])(
+  "allows removal while %s is current and refuses it at the exact deadline or after closing",
+  async (status) => {
+    const now = Math.floor(Date.now() / 1000) * 1000;
+    vi.spyOn(Date, "now").mockReturnValue(now);
+    const h = await fixture();
+    const until =
+      status === "SUSPENDED" ? "suspendedUntil" : "closureCoolingEndsAt";
+    const uuid = h.data.items[1].upiId;
+    const review = {
+      kind: "delete",
+      account: h.account(),
+      target: h.data.items[1],
+    };
+    const initial = { status, [until]: iso(now + 10_000) };
+    h.data.accounts.set(one, accountDetail(1, initial));
+    h.handlers.set("DELETE " + upiDetailPath(uuid), () =>
+      fail(409, "SCHEDULED_PAYMENT_DELETION_CONFIRMATION_REQUIRED", {
+        affectedScheduledPaymentCount: 1,
+      }),
+    );
+    expect(await h.owner.submit(review, route)).toEqual({ scheduleCount: 1 });
+    vi.mocked(Date.now).mockReturnValue(now + 10_000);
+    expect(await h.owner.submit(review, route, "schedule")).toHaveProperty(
+      "message",
+    );
+    h.data.accounts.set(
+      one,
+      accountDetail(1, { status: "CLOSED", closedAt: iso(now + 10_000) }),
+    );
+    expect(await h.owner.submit(review, route)).toHaveProperty("message");
+    expect(h.writes()).toHaveLength(1);
+  },
+);

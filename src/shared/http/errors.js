@@ -80,10 +80,15 @@ export function apiError(status, payload, headers) {
   };
 }
 
-export function retryTime(header, now = Date.now()) {
+const httpDate =
+  /^(?:[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT|[A-Z][a-z]+, \d{2}-[A-Z][a-z]{2}-\d{2} \d{2}:\d{2}:\d{2} GMT|[A-Z][a-z]{2} [A-Z][a-z]{2} (?: \d|\d{2}) \d{2}:\d{2}:\d{2} \d{4})(?![\s\S])/;
+
+export function retryTime(header, now = Date.now(), strictHttpDate = false) {
   if (!header) return 0;
-  const date = /^\d{1,9}$/.test(header)
-    ? now + Number(header) * 1000
-    : Date.parse(header);
-  return Number.isFinite(date) ? Math.max(date, now) : 0;
+  if (/^\d{1,9}(?![\s\S])/.test(header)) return now + Number(header) * 1000;
+  if (strictHttpDate && !httpDate.test(header)) return 0;
+  const date = Date.parse(header);
+  return Number.isFinite(date) && (!strictHttpDate || date > now)
+    ? Math.max(date, now)
+    : 0;
 }
