@@ -1,4 +1,32 @@
 export const apiPrefix = "/api/v1";
+export const closurePath = "/account-closure-requests";
+const canonicalUuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+
+export const isClosureId = (value) =>
+  typeof value === "string" && value.length === 36 && canonicalUuid.test(value);
+
+export const closureDetailPath = (id) =>
+  isClosureId(id) ? closurePath + "/" + id : null;
+
+export const isClosureDetailPath = (path) =>
+  typeof path === "string" &&
+  path === closureDetailPath(path.slice(closurePath.length + 1));
+
+export function isClosureCancellation({
+  path,
+  body,
+  params,
+  headers,
+  responseMedia,
+}) {
+  return (
+    isClosureDetailPath(path) &&
+    body === undefined &&
+    params === undefined &&
+    headers === undefined &&
+    responseMedia === undefined
+  );
+}
 export const photoPath = /^\/customer-profile-photos\/view\/[A-Za-z0-9_-]{43}$/;
 
 export function profilePhotoPath(url) {

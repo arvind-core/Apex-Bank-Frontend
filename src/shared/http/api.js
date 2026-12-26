@@ -45,6 +45,8 @@ export const bankApi = createApi({
     "CustomerAccount",
     "AccountTypes",
     "OpeningBranches",
+    "CustomerClosures",
+    "CustomerClosure",
   ],
   endpoints: () => ({}),
 });

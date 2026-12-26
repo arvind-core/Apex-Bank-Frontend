@@ -1,4 +1,9 @@
 import { apiError } from "@/shared/http/errors";
+import {
+  closurePath,
+  isClosureCancellation,
+  isClosureDetailPath,
+} from "@/shared/http/paths";
 import { isAccountId } from "@/shared/navigation/customer-paths";
 import { createReturnTarget } from "./return-target";
 import {
@@ -28,7 +33,9 @@ function rejectsCurrentIdentity(args, response) {
       "/account-types",
       "/branches",
     ].includes(args.path) ||
-    (args.path.startsWith("/accounts/") && isAccountId(args.path.slice(10)));
+    (args.path.startsWith("/accounts/") && isAccountId(args.path.slice(10))) ||
+    args.path === closurePath ||
+    isClosureDetailPath(args.path);
   return (
     (args.method ?? "GET").toUpperCase() === "GET" &&
     customerRead &&
@@ -405,11 +412,15 @@ export function createSessionCoordinator({
     signal,
   ) {
     const skipped = { ...cancelled(), notDispatched: true };
+    const closureCancellation =
+      args.method === "DELETE" &&
+      audience === "customer" &&
+      isClosureCancellation(args);
     if (
       !identity ||
       roleAudience[identity.role] !== audience ||
-      args.method !== "POST" ||
-      args.path.startsWith("/auth/")
+      (!closureCancellation &&
+        (args.method !== "POST" || /^\/auth(?:\/|$)/.test(args.path)))
     )
       return skipped;
     const scope = writeScope(audience, signal, identity);
@@ -428,7 +439,9 @@ export function createSessionCoordinator({
     const { status, code } = response.error ?? {};
     if (
       (response.invalidBearer ||
-        (status === 401 && code === "AUTHENTICATION_FAILED")) &&
+        (status === 401 &&
+          (code === "AUTHENTICATION_FAILED" ||
+            reauthenticate === "check-account-closure"))) &&
       state().revision === credential.revision
     ) {
       deny(audience, false, reauthenticate);

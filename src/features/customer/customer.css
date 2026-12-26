@@ -459,3 +459,77 @@
   height: auto;
   min-height: 2.75rem;
 }
+
+.closure-panel,
+.closure-content,
+.closure-history-rows {
+  display: grid;
+  gap: 0.65rem;
+  min-width: 0;
+}
+
+.closure-panel h2,
+.closure-panel h3 {
+  scroll-margin-block: 5rem;
+}
+
+.closure-panel h3,
+.closure-result {
+  font-size: 1.125rem;
+  font-weight: 700;
+}
+
+.closure-panel > button,
+.closure-content > button,
+.closure-content > .status-badge,
+.closure-history-rows button {
+  justify-self: start;
+}
+
+.closure-panel button,
+.closure-dialog-actions button {
+  min-height: 2.75rem;
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+}
+
+.closure-card {
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.65rem;
+}
+
+.closure-reason,
+.closure-reason-input {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.closure-reason-input {
+  width: 100%;
+  min-height: 4rem;
+  padding-block: 0.65rem;
+}
+
+.closure-history-rows li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding-block: 0.65rem;
+  border-block-start: 1px solid var(--border);
+}
+
+.closure-filter {
+  display: grid;
+  max-width: 12rem;
+  gap: 0.3rem;
+}
+
+@media (max-width: 850px) {
+  .closure-panel :is(button, select, textarea) {
+    scroll-margin-block-end: calc(5rem + env(safe-area-inset-bottom));
+  }
+}

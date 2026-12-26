@@ -1,5 +1,5 @@
 import { accountLabel } from "./labels";
-import { useState, useSyncExternalStore } from "react";
+import { useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { Link, useLocation } from "react-router";
 import { skipToken } from "@reduxjs/toolkit/query";
 import { formatBankDate } from "@/shared/format";
@@ -10,6 +10,7 @@ import {
 import { Skeleton, StatePanel, StatusBadge } from "@/shared/ui/feedback";
 import { AccountBalance, Mask, Visibility } from "./account-presentation";
 import { AccountControls } from "./account-controls";
+import { AccountClosure } from "./account-closure";
 import { isTransient, useCustomerAccountDetailsQuery } from "./queries";
 import { ReadFailure, Refresh } from "./read-state";
 import { useCustomer } from "./workspace-context";
@@ -89,7 +90,7 @@ export function AccountDetails() {
 }
 
 function AccountDetailsPage({ accountId }) {
-  const { userId, lifecycle } = useCustomer();
+  const { userId, lifecycle, closure } = useCustomer();
   const query = useCustomerAccountDetailsQuery(
     accountId ? { userId, accountId } : skipToken,
     { refetchOnMountOrArgChange: true },
@@ -98,6 +99,8 @@ function AccountDetailsPage({ accountId }) {
     query.isFetching ? undefined : query.requestId,
   );
   const snapshot = useSyncExternalStore(lifecycle.subscribe, lifecycle.get);
+  const closureSnapshot = useSyncExternalStore(closure.subscribe, closure.get);
+  const closureDispatching = closureSnapshot.busy.get(accountId) === "dispatch";
   const view = snapshot.views.get(accountId);
   const account =
     query.currentData?.accountId === accountId &&
@@ -113,8 +116,16 @@ function AccountDetailsPage({ accountId }) {
     !query.error &&
     query.requestId !== readOnEntry &&
     query.requestId !== view?.readBeforeResult &&
-    snapshot.committingAccount !== accountId,
+    snapshot.committingAccount !== accountId &&
+    !closureDispatching,
   );
+  useLayoutEffect(() => {
+    if (
+      accountId &&
+      (accessDenied || query.error?.status === "INVALID_RESPONSE")
+    )
+      closure.leave(accountId, true);
+  }, [accessDenied, accountId, closure, query.error?.status]);
   return (
     <div className="customer-page">
       <header>
@@ -126,7 +137,13 @@ function AccountDetailsPage({ accountId }) {
           {account && (
             <div className="customer-actions">
               <Visibility />
-              <Refresh query={query} label="Refresh account details" />
+              <Refresh
+                query={{
+                  ...query,
+                  refetch: () => closure.refreshVisible(accountId),
+                }}
+                label="Refresh account details"
+              />
             </div>
           )}
         </div>
@@ -144,7 +161,7 @@ function AccountDetailsPage({ accountId }) {
             <ReadFailure
               error={query.error}
               busy={query.isFetching}
-              retry={query.refetch}
+              retry={() => closure.refreshVisible(accountId)}
               timestamp={account && query.fulfilledTimeStamp}
             />
           )}
@@ -160,6 +177,13 @@ function AccountDetailsPage({ accountId }) {
           account={account}
           fresh={fresh}
           snapshot={snapshot}
+        />
+      )}
+      {account && (
+        <AccountClosure
+          account={account}
+          fresh={fresh}
+          lifecycleBusy={snapshot.busyAccount === accountId}
         />
       )}
       {account && <DetailsFacts account={account} />}
