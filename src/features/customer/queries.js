@@ -1,6 +1,7 @@
 import { bankApi } from "@/shared/http/api";
 import { apiError } from "@/shared/http/errors";
 import { isAccountId } from "@/shared/navigation/customer-paths";
+import { monotonic } from "@/shared/verification/clock";
 import {
   pageSize,
   parseAccounts,
@@ -46,7 +47,24 @@ async function read(api, baseQuery, cacheArg, path, parse, params) {
     result.meta?.status === 200 && !api.signal.aborted
       ? parse(result.data)
       : null;
-  if (data) return { data };
+  if (data) {
+    if (api.endpoint === "customerAccountDetails") {
+      const serverDate = result.meta.serverDate;
+      const server =
+        typeof serverDate === "string" ? Date.parse(serverDate) : NaN;
+      const wall = Date.now();
+      data.lifecycleClock = {
+        server:
+          Number.isFinite(server) &&
+          new Date(server).toUTCString() === serverDate
+            ? server
+            : wall,
+        wall,
+        mono: monotonic(),
+      };
+    }
+    return { data };
+  }
   const status = result.error?.status ?? "INVALID_RESPONSE";
 
   // A rejected RTK Query refresh keeps its previous data by default. Discard it
@@ -151,6 +169,46 @@ export function freshCustomerRead(store, endpoint, arg) {
   return store.dispatch(
     query.initiate(arg, { forceRefetch: true, subscribe: false }),
   );
+}
+
+export function lifecycleDetailRead(store, arg) {
+  return customerApi.endpoints.customerAccountDetails.select(arg)(
+    store.getState(),
+  );
+}
+
+export function currentLifecycleDetail(store, arg) {
+  const current = lifecycleDetailRead(store, arg);
+  return current.isSuccess && current.data?.accountId === arg.accountId
+    ? current.data
+    : null;
+}
+
+export async function readLifecycleDetails(
+  store,
+  arg,
+  signal,
+  afterRefresh = false,
+) {
+  const name = "customerAccountDetails";
+  const pending = store.dispatch(
+    customerApi.util.getRunningQueryThunk(name, arg),
+  );
+  // A review requires a read started after the customer chose to proceed.
+  // After invalidation, a newly started detail read can already be underway.
+  if (pending && !afterRefresh) await pending;
+  if (signal.aborted) return {};
+  const result = await freshCustomerRead(store, name, arg);
+  const current = lifecycleDetailRead(store, arg);
+  if (
+    signal.aborted ||
+    result.requestId !== current.requestId ||
+    current.isLoading
+  )
+    return {};
+  return result.isSuccess && result.data?.accountId === arg.accountId
+    ? { account: result.data, requestId: result.requestId }
+    : { error: result.error };
 }
 
 export function refreshCustomerReads(

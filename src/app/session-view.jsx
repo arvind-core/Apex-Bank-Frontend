@@ -22,6 +22,13 @@ export function SessionNotice({ session }) {
         Sign in again and check your accounts before trying to open an account.
       </p>
     );
+  if (auth.reauthenticate === "check-account-controls")
+    return (
+      <p role="alert" className="session-notice">
+        Sign in again and check the account’s current status before trying
+        another change.
+      </p>
+    );
   if (auth.passwordChanged)
     return (
       <p role="status" className="session-notice">

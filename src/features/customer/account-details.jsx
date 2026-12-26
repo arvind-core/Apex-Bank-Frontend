@@ -1,4 +1,5 @@
 import { accountLabel } from "./labels";
+import { useState, useSyncExternalStore } from "react";
 import { Link, useLocation } from "react-router";
 import { skipToken } from "@reduxjs/toolkit/query";
 import { formatBankDate } from "@/shared/format";
@@ -8,15 +9,10 @@ import {
 } from "@/shared/navigation/customer-paths";
 import { Skeleton, StatePanel, StatusBadge } from "@/shared/ui/feedback";
 import { AccountBalance, Mask, Visibility } from "./account-presentation";
+import { AccountControls } from "./account-controls";
 import { isTransient, useCustomerAccountDetailsQuery } from "./queries";
 import { ReadFailure, Refresh } from "./read-state";
 import { useCustomer } from "./workspace-context";
-
-const lifecycleDate = {
-  SUSPENDED: ["suspendedUntil", "Suspended until"],
-  CLOSURE_COOLING: ["closureCoolingEndsAt", "Closure cooling ends"],
-  CLOSED: ["closedAt", "Closed"],
-};
 
 function DateFact({ label, value }) {
   if (!value) return null;
@@ -24,68 +20,101 @@ function DateFact({ label, value }) {
     <>
       <dt>{label}</dt>
       <dd>
-        <time dateTime={value}>{formatBankDate(value)} IST</time>
+        <time dateTime={value}>
+          {formatBankDate(value, { seconds: true })} IST
+        </time>
       </dd>
     </>
   );
 }
 
-function Details({ account }) {
-  const [dateField, dateLabel] = lifecycleDate[account.status] ?? [];
+function Summary({ account, fresh }) {
   return (
-    <>
-      <section className="customer-panel detail-summary">
-        <div className="customer-section-heading">
-          <h2>{accountLabel(account.accountType)}</h2>
+    <section className="customer-panel detail-summary">
+      <div className="customer-section-heading">
+        <h2>{accountLabel(account.accountType)}</h2>
+        <div
+          role="group"
+          aria-label={
+            fresh ? "Current account status" : "Last known account status"
+          }
+        >
+          {!fresh && <span className="muted">Last known status </span>}
           <StatusBadge status={account.status} />
         </div>
-        <Mask value={account.maskedAccountNumber} />
-        <AccountBalance account={account} />
-        <p>
-          {account.primary
-            ? "Primary for default phone UPI"
-            : "No primary default phone UPI mapping for this account"}
-        </p>
-      </section>
-      <div className="customer-columns">
-        <section className="customer-panel">
-          <h2>Branch information</h2>
-          <dl className="customer-facts">
-            <dt>Branch name</dt>
-            <dd>{account.branch.name}</dd>
-            <dt>Branch code</dt>
-            <dd>{account.branch.branchCode}</dd>
-            <dt>IFSC</dt>
-            <dd>{account.branch.ifsc}</dd>
-          </dl>
-        </section>
-        <section className="customer-panel">
-          <h2>Lifecycle dates</h2>
-          <dl className="customer-facts">
-            <DateFact label="Created" value={account.createdAt} />
-            <DateFact label="Last updated" value={account.updatedAt} />
-            <DateFact label={dateLabel} value={account[dateField]} />
-          </dl>
-        </section>
       </div>
-    </>
+      <Mask value={account.maskedAccountNumber} />
+      <AccountBalance account={account} />
+      <p>
+        {account.primary
+          ? "Primary for default phone UPI"
+          : "No primary default phone UPI mapping for this account"}
+      </p>
+    </section>
+  );
+}
+
+function DetailsFacts({ account }) {
+  return (
+    <div className="customer-columns">
+      <section className="customer-panel">
+        <h2>Branch information</h2>
+        <dl className="customer-facts">
+          <dt>Branch name</dt>
+          <dd>{account.branch.name}</dd>
+          <dt>Branch code</dt>
+          <dd>{account.branch.branchCode}</dd>
+          <dt>IFSC</dt>
+          <dd>{account.branch.ifsc}</dd>
+        </dl>
+      </section>
+      <section className="customer-panel">
+        <h2>Lifecycle dates</h2>
+        <dl className="customer-facts">
+          <DateFact label="Created" value={account.createdAt} />
+          <DateFact label="Last updated" value={account.updatedAt} />
+          {account.status === "CLOSED" && (
+            <DateFact label="Closed" value={account.closedAt} />
+          )}
+        </dl>
+      </section>
+    </div>
   );
 }
 
 export function AccountDetails() {
-  const { userId } = useCustomer();
   const { pathname } = useLocation();
   const accountId = accountIdFromPath(pathname);
+  return <AccountDetailsPage key={accountId} accountId={accountId} />;
+}
+
+function AccountDetailsPage({ accountId }) {
+  const { userId, lifecycle } = useCustomer();
   const query = useCustomerAccountDetailsQuery(
     accountId ? { userId, accountId } : skipToken,
     { refetchOnMountOrArgChange: true },
   );
+  const [readOnEntry] = useState(() =>
+    query.isFetching ? undefined : query.requestId,
+  );
+  const snapshot = useSyncExternalStore(lifecycle.subscribe, lifecycle.get);
+  const view = snapshot.views.get(accountId);
   const account =
     query.currentData?.accountId === accountId &&
     (!query.error || isTransient(query.error.status))
       ? query.currentData
       : null;
   const unavailable = !accountId || query.error?.status === 404;
+  const accessDenied = [401, 403, 404].includes(query.error?.status);
+  const fresh = Boolean(
+    account &&
+    query.isSuccess &&
+    !query.isFetching &&
+    !query.error &&
+    query.requestId !== readOnEntry &&
+    query.requestId !== view?.readBeforeResult &&
+    snapshot.committingAccount !== accountId,
+  );
   return (
     <div className="customer-page">
       <header>
@@ -119,12 +148,21 @@ export function AccountDetails() {
               timestamp={account && query.fulfilledTimeStamp}
             />
           )}
-          {account && <Details account={account} />}
+          {account && <Summary account={account} fresh={fresh} />}
           <span className="sr-only" role="status">
             {query.isFetching && account ? "Refreshing account details…" : ""}
           </span>
         </>
       )}
+      {accountId && !accessDenied && (
+        <AccountControls
+          accountId={accountId}
+          account={account}
+          fresh={fresh}
+          snapshot={snapshot}
+        />
+      )}
+      {account && <DetailsFacts account={account} />}
     </div>
   );
 }

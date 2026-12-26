@@ -25,7 +25,11 @@ export async function bankBaseQuery({ writeFor, ...args }, api) {
         }
       : {
           data: result.data,
-          meta: { status: result.status, pending: result.pending },
+          meta: {
+            status: result.status,
+            pending: result.pending,
+            ...(result.serverDate && { serverDate: result.serverDate }),
+          },
         };
   } catch {
     return { error: apiError("INVALID_RESPONSE") };

@@ -400,7 +400,7 @@ export function createSessionCoordinator({
   }
 
   async function protectedWriteRequest(
-    { audience, identity, reauthenticate = true, returnPath },
+    { audience, identity, reauthenticate = true, returnPath, beforeDispatch },
     args,
     signal,
   ) {
@@ -417,7 +417,8 @@ export function createSessionCoordinator({
     const ready = scope.prepare(true);
     if (ready !== true && !(await ready)) return skipped;
     const credential = scope.credential(() => deny(audience));
-    if (!credential) return skipped;
+    if (!credential || beforeDispatch?.() === false || scope.combined.aborted)
+      return skipped;
 
     const response = await request(
       { ...args, signal: scope.combined },

@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { useClock } from "./clock";
+import { useClock } from "@/shared/verification/clock";
 import { useWorkflow } from "./workflow";
 import { createAuthCommands, unexpected } from "./commands";
 import {
