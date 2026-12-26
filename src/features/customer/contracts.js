@@ -64,6 +64,10 @@ const summary = z.pipe(z.object(accountFields), z.transform(accountView));
 const details = z.pipe(
   z.object({
     ...accountFields,
+    branch: z.object({
+      ...branch.shape,
+      branchId: z.optional(z.catch(id, undefined)),
+    }),
     createdAt: instant,
     updatedAt: instant,
     suspendedUntil: z.optional(instant),

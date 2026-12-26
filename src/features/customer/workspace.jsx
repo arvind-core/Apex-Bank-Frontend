@@ -28,6 +28,7 @@ export function CustomerWorkspace({
   opening,
   lifecycle,
   closure,
+  transfer,
   session,
   ...props
 }) {
@@ -38,7 +39,8 @@ export function CustomerWorkspace({
     opening.connect(store, identity, signal);
     lifecycle.connect(store, identity, signal);
     closure.connect(store, identity, signal);
-  }, [closure, identity, lifecycle, opening, session, store]);
+    transfer.connect(store, identity, signal);
+  }, [closure, identity, lifecycle, opening, session, store, transfer]);
   const [revealed, setRevealed] = useState(false);
   const [selection, setSelection] = useState({
     filters: emptyFilters,
@@ -56,6 +58,7 @@ export function CustomerWorkspace({
         opening,
         lifecycle,
         closure,
+        transfer,
         avatar: props.avatar,
         securityPath: props.securityPath,
         onSignOut: props.onSignOut,

@@ -29,6 +29,13 @@ export function SessionNotice({ session }) {
         another change.
       </p>
     );
+  if (auth.reauthenticate === "check-branch-transfer")
+    return (
+      <p role="alert" className="session-notice">
+        Sign in again and check the account’s branch transfer before trying
+        another change.
+      </p>
+    );
   if (auth.reauthenticate === "check-account-closure")
     return (
       <p role="alert" className="session-notice">

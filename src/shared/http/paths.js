@@ -1,4 +1,5 @@
 export const apiPrefix = "/api/v1";
+export const transferPath = "/branch-transfer-requests";
 export const closurePath = "/account-closure-requests";
 const canonicalUuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
@@ -12,7 +13,14 @@ export const isClosureDetailPath = (path) =>
   typeof path === "string" &&
   path === closureDetailPath(path.slice(closurePath.length + 1));
 
-export function isClosureCancellation({
+export const transferDetailPath = (id) =>
+  isClosureId(id) ? transferPath + "/" + id : null;
+
+export const isTransferDetailPath = (path) =>
+  typeof path === "string" &&
+  path === transferDetailPath(path.slice(transferPath.length + 1));
+
+export function isCustomerRequestCancellation({
   path,
   body,
   params,
@@ -20,7 +28,7 @@ export function isClosureCancellation({
   responseMedia,
 }) {
   return (
-    isClosureDetailPath(path) &&
+    (isClosureDetailPath(path) || isTransferDetailPath(path)) &&
     body === undefined &&
     params === undefined &&
     headers === undefined &&

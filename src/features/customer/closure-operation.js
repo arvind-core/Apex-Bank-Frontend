@@ -86,6 +86,7 @@ const matchingPending = (data, row) =>
 
 export function createCustomerClosure({
   acquireWrite = () => () => {},
+  hasOpenTransfer = () => false,
   mono = monotonic,
   wall = Date.now,
   createKey = () => crypto.randomUUID(),
@@ -287,6 +288,7 @@ export function createCustomerClosure({
       jobs.has(accountId) ||
       wall() < waitUntil(accountId) ||
       records.has(accountId) ||
+      hasOpenTransfer(accountId) ||
       !eligibleForClosure(account)
     )
       return false;
@@ -567,6 +569,7 @@ export function createCustomerClosure({
         );
       }
       if (
+        hasOpenTransfer(accountId) ||
         !eligibleForClosure(account.data) ||
         versionOf(account.data) !== record.version ||
         currentPending.verified.totalElements !== 0

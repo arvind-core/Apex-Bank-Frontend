@@ -8,6 +8,7 @@ import {
   typesApiPath,
 } from "../customer-data";
 
+const transfersApiPath = "/api/v1/branch-transfer-requests";
 const closuresApiPath = "/api/v1/account-closure-requests";
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const origin = "http://127.0.0.1:4173";
@@ -117,16 +118,24 @@ const test = base.extend({
       const closure =
         pathname === closuresApiPath ||
         pathname.startsWith(closuresApiPath + "/");
+      const transfer =
+        pathname === transfersApiPath ||
+        pathname.startsWith(transfersApiPath + "/");
+      const workflowPath = transfer
+        ? transfersApiPath
+        : closure
+          ? closuresApiPath
+          : null;
       const method = request.method();
       const handler = (
-        closure && method === "DELETE"
+        workflowPath && method === "DELETE"
           ? deletes
-          : post || (closure && method === "POST")
+          : post || (workflowPath && method === "POST")
             ? writes
             : handlers
       ).get(pathname);
       if (requestOrigin === origin && handler) {
-        if (closure) {
+        if (workflowPath) {
           const headers = await request.headersArray();
           const values = (name) =>
             headers
@@ -137,8 +146,10 @@ const test = base.extend({
           ]);
           expect(values("x-apexbank-session")).toEqual([]);
           expect(values("cookie")).toEqual([]);
-          if (pathname !== closuresApiPath) {
-            expect(pathname.slice(closuresApiPath.length + 1)).toMatch(uuid);
+          if (transfer && ["POST", "DELETE"].includes(method))
+            expect(values("origin")).toEqual([origin]);
+          if (pathname !== workflowPath) {
+            expect(pathname.slice(workflowPath.length + 1)).toMatch(uuid);
             expect(search).toBe("");
             expect(["GET", "DELETE"]).toContain(method);
           } else if (method === "GET") {
@@ -146,19 +157,45 @@ const test = base.extend({
             expect(new Set(params.keys()).size).toBe(params.size);
             expect(
               [...params.keys()].every((key) =>
-                ["accountId", "status", "page", "pageSize"].includes(key),
+                [
+                  "accountId",
+                  "status",
+                  "page",
+                  "pageSize",
+                  ...(transfer ? ["sort"] : []),
+                ].includes(key),
               ),
             ).toBe(true);
             expect(params.get("accountId")).toMatch(uuid);
             expect(params.get("page")).toMatch(/^\d+$/);
             expect(["1", "20"]).toContain(params.get("pageSize"));
+            const transferOpen = [
+              "PENDING_CURRENT_BRANCH_APPROVAL",
+              "PENDING_DESTINATION_BRANCH_APPROVAL",
+              "SCHEDULED",
+              "PROCESSING",
+            ];
+            if (transfer) {
+              expect(params.get("sort")).toBe("createdAt,desc");
+              expect(Number(params.get("page"))).toBeLessThanOrEqual(10_000);
+            }
             if (params.has("status"))
-              expect(["PENDING", "APPROVED", "REJECTED"]).toContain(
-                params.get("status"),
-              );
+              expect(
+                transfer
+                  ? [
+                      ...transferOpen,
+                      "REJECTED",
+                      "CANCELLED",
+                      "COMPLETED",
+                      "FAILED",
+                    ]
+                  : ["PENDING", "APPROVED", "REJECTED"],
+              ).toContain(params.get("status"));
             if (params.get("pageSize") === "1") {
               expect(params.get("page")).toBe("0");
-              expect(params.get("status")).toBe("PENDING");
+              expect(transfer ? transferOpen : ["PENDING"]).toContain(
+                params.get("status"),
+              );
             }
           } else {
             expect(method).toBe("POST");
@@ -173,11 +210,12 @@ const test = base.extend({
             ]);
             const body = request.postDataJSON();
             expect(body.accountId).toMatch(uuid);
-            expect(Object.keys(body).sort()).toEqual(
-              body.reason === undefined
-                ? ["accountId"]
-                : ["accountId", "reason"],
-            );
+            if (transfer) expect(body.destinationBranchId).toMatch(uuid);
+            expect(Object.keys(body).sort()).toEqual([
+              "accountId",
+              ...(transfer ? ["destinationBranchId"] : []),
+              ...(body.reason === undefined ? [] : ["reason"]),
+            ]);
           } else {
             expect(values("idempotency-key")).toEqual([]);
             expect(values("content-type")).toEqual([]);
@@ -366,6 +404,7 @@ export {
   branch,
   cookieCall,
   closuresApiPath,
+  transfersApiPath,
   deferred,
   digits,
   employeeRefresh,

@@ -5,4 +5,5 @@ export { AccountDetails } from "./account-details";
 export { OpenAccount } from "./open-account";
 export { createCustomerOpening } from "./opening-operation";
 export { createCustomerLifecycle } from "./lifecycle-operation";
+export { createCustomerTransfer } from "./branch-transfer-operation";
 export { createCustomerClosure } from "./closure-operation";

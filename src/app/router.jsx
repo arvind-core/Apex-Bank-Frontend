@@ -37,6 +37,7 @@ export function buildRoutes({ theme, session, assignmentSource, avatar }) {
       createCustomerOpening,
       createCustomerLifecycle,
       createCustomerClosure,
+      createCustomerTransfer,
     } = await customer();
     const opening = createCustomerOpening();
     const writes = new Map();
@@ -49,7 +50,11 @@ export function buildRoutes({ theme, session, assignmentSource, avatar }) {
       };
     }
     const lifecycle = createCustomerLifecycle({ acquireWrite });
-    const closure = createCustomerClosure({ acquireWrite });
+    const transfer = createCustomerTransfer({ acquireWrite });
+    const closure = createCustomerClosure({
+      acquireWrite,
+      hasOpenTransfer: transfer.hasOpen,
+    });
     return {
       default: function CustomerSessionWorkspace(props) {
         return (
@@ -58,6 +63,7 @@ export function buildRoutes({ theme, session, assignmentSource, avatar }) {
             opening={opening}
             lifecycle={lifecycle}
             closure={closure}
+            transfer={transfer}
             session={session}
           />
         );

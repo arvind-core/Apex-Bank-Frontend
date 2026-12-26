@@ -491,9 +491,12 @@ export function AccountClosure({
   fresh,
   lifecycleBusy,
 }) {
-  const { closure, userId, revealed } = useCustomer();
+  const { closure, transfer, userId, revealed } = useCustomer();
   const { accountId } = account;
   const snapshot = useSyncExternalStore(closure.subscribe, closure.get);
+  const transferViews = useSyncExternalStore(transfer.subscribe, transfer.get);
+  const hasOpenTransfer =
+    Boolean(transferViews.get(accountId)) && transfer.hasOpen(accountId);
   const view = snapshot.views.get(accountId);
   const busy = snapshot.busy.get(accountId);
   const [editing, setEditing] = useState(false);
@@ -651,6 +654,7 @@ export function AccountClosure({
   const allowCreate =
     accessible &&
     pendingPage.totalElements === 0 &&
+    !hasOpenTransfer &&
     eligibleForClosure(account);
   const allowCancel =
     accessible && currentPending && !pendingDetailFailed && retryReady;
@@ -891,6 +895,8 @@ export function AccountClosure({
               >
                 Request account closure
               </Button>
+            ) : hasOpenTransfer ? (
+              <p>An open branch transfer prevents a new closure request.</p>
             ) : (
               <p>
                 {account.status === "ACTIVE" &&
