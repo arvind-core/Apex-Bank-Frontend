@@ -29,6 +29,13 @@ export function SessionNotice({ session }) {
         another change.
       </p>
     );
+  if (auth.reauthenticate === "check-account-closure")
+    return (
+      <p role="alert" className="session-notice">
+        Sign in again and check the account’s closure requests before trying
+        another change.
+      </p>
+    );
   if (auth.passwordChanged)
     return (
       <p role="status" className="session-notice">

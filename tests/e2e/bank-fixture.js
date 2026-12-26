@@ -8,6 +8,8 @@ import {
   typesApiPath,
 } from "../customer-data";
 
+const closuresApiPath = "/api/v1/account-closure-requests";
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const origin = "http://127.0.0.1:4173";
 const health = "/actuator/health/liveness";
 const refresh = "/api/v1/auth/refresh";
@@ -58,6 +60,7 @@ function verified(backend, role, path = refresh) {
 
 const test = base.extend({
   backend: async ({ context }, runTest) => {
+    const deletes = new Map();
     const calls = [];
     const problems = [];
     const writes = new Map();
@@ -69,6 +72,27 @@ const test = base.extend({
       ],
       [dashboardApiPath, (route) => route.fulfill({ json: emptyDashboard() })],
       [typesApiPath, (route) => route.fulfill({ json: { items: [] } })],
+      [
+        closuresApiPath,
+        (route) => {
+          const { searchParams } = new URL(route.request().url());
+          expect(Object.fromEntries(searchParams)).toEqual({
+            accountId: expect.stringMatching(uuid),
+            status: "PENDING",
+            page: "0",
+            pageSize: "1",
+          });
+          return route.fulfill({
+            json: {
+              items: [],
+              page: 0,
+              pageSize: 1,
+              totalElements: 0,
+              totalPages: 0,
+            },
+          });
+        },
+      ],
       [health, (route) => route.fulfill({ json: { status: "UP" } })],
     ]);
     context.on("weberror", (error) => problems.push(error.error().message));
@@ -90,8 +114,76 @@ const test = base.extend({
         request.method() === "POST" &&
         (pathname === accountsApiPath ||
           pathname.startsWith(accountsApiPath + "/"));
-      const handler = (post ? writes : handlers).get(pathname);
+      const closure =
+        pathname === closuresApiPath ||
+        pathname.startsWith(closuresApiPath + "/");
+      const method = request.method();
+      const handler = (
+        closure && method === "DELETE"
+          ? deletes
+          : post || (closure && method === "POST")
+            ? writes
+            : handlers
+      ).get(pathname);
       if (requestOrigin === origin && handler) {
+        if (closure) {
+          const headers = await request.headersArray();
+          const values = (name) =>
+            headers
+              .filter((header) => header.name.toLowerCase() === name)
+              .map(({ value }) => value);
+          expect(values("authorization")).toEqual([
+            expect.stringMatching(/^Bearer test-bearer-/),
+          ]);
+          expect(values("x-apexbank-session")).toEqual([]);
+          expect(values("cookie")).toEqual([]);
+          if (pathname !== closuresApiPath) {
+            expect(pathname.slice(closuresApiPath.length + 1)).toMatch(uuid);
+            expect(search).toBe("");
+            expect(["GET", "DELETE"]).toContain(method);
+          } else if (method === "GET") {
+            const params = new URLSearchParams(search);
+            expect(new Set(params.keys()).size).toBe(params.size);
+            expect(
+              [...params.keys()].every((key) =>
+                ["accountId", "status", "page", "pageSize"].includes(key),
+              ),
+            ).toBe(true);
+            expect(params.get("accountId")).toMatch(uuid);
+            expect(params.get("page")).toMatch(/^\d+$/);
+            expect(["1", "20"]).toContain(params.get("pageSize"));
+            if (params.has("status"))
+              expect(["PENDING", "APPROVED", "REJECTED"]).toContain(
+                params.get("status"),
+              );
+            if (params.get("pageSize") === "1") {
+              expect(params.get("page")).toBe("0");
+              expect(params.get("status")).toBe("PENDING");
+            }
+          } else {
+            expect(method).toBe("POST");
+          }
+          if (method === "POST") {
+            expect(search).toBe("");
+            expect(values("idempotency-key")).toEqual([
+              expect.stringMatching(uuid),
+            ]);
+            expect(values("content-type")).toEqual([
+              expect.stringMatching(/^application\/json/),
+            ]);
+            const body = request.postDataJSON();
+            expect(body.accountId).toMatch(uuid);
+            expect(Object.keys(body).sort()).toEqual(
+              body.reason === undefined
+                ? ["accountId"]
+                : ["accountId", "reason"],
+            );
+          } else {
+            expect(values("idempotency-key")).toEqual([]);
+            expect(values("content-type")).toEqual([]);
+            expect(request.postData()).toBeNull();
+          }
+        }
         if (
           pathname === dashboardApiPath ||
           pathname === accountsApiPath ||
@@ -150,7 +242,7 @@ const test = base.extend({
       );
       return route.abort();
     });
-    await runTest({ calls, handlers, writes });
+    await runTest({ calls, handlers, writes, deletes });
     expect(problems).toEqual([]);
   },
 });
@@ -273,6 +365,7 @@ export {
   authHandlers,
   branch,
   cookieCall,
+  closuresApiPath,
   deferred,
   digits,
   employeeRefresh,

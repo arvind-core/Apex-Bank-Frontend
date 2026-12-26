@@ -7,6 +7,7 @@ const variants = cva("button", {
     variant: {
       primary: "button-primary",
       secondary: "button-secondary",
+      destructive: "button-destructive",
       ghost: "button-ghost",
     },
   },

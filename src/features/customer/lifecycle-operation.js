@@ -99,6 +99,7 @@ export function createCustomerLifecycle({
   mono = monotonic,
   wall = Date.now,
   createKey = () => crypto.randomUUID(),
+  acquireWrite = () => () => {},
 } = {}) {
   const listeners = new Set();
   const records = new Map();
@@ -121,6 +122,7 @@ export function createCustomerLifecycle({
 
   function clear() {
     flight?.controller.abort();
+    flight?.release?.();
     flight = undefined;
     retryAt = 0;
     records.clear();
@@ -235,7 +237,12 @@ export function createCustomerLifecycle({
     publish();
   }
 
-  function run(accountId, accepted, task, { write = false } = {}) {
+  function run(
+    accountId,
+    accepted,
+    task,
+    { write = false, final = false } = {},
+  ) {
     const record = records.get(accountId);
     if (
       !scope ||
@@ -244,11 +251,19 @@ export function createCustomerLifecycle({
       (write && wall() < retryAt)
     )
       return;
-    const job = { scope, accountId, controller: new AbortController() };
+    const release = final ? acquireWrite(accountId) : undefined;
+    if (final && !release) return;
+    const job = {
+      scope,
+      accountId,
+      controller: new AbortController(),
+      release,
+    };
     flight = job;
     publish();
     return task(job, record).finally(() => {
       if (job === flight) {
+        job.release?.();
         flight = undefined;
         publish();
       }
@@ -698,7 +713,7 @@ export function createCustomerLifecycle({
         });
         await sendFinal(job, record, account, false);
       },
-      { write: true },
+      { write: true, final: true },
     );
   }
 
@@ -727,7 +742,7 @@ export function createCustomerLifecycle({
         if (current(job) && account && record.view.canReplay)
           await sendFinal(job, record, account, true);
       },
-      { write: true },
+      { write: true, final: true },
     );
   }
 

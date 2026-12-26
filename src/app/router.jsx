@@ -36,9 +36,20 @@ export function buildRoutes({ theme, session, assignmentSource, avatar }) {
       CustomerWorkspace,
       createCustomerOpening,
       createCustomerLifecycle,
+      createCustomerClosure,
     } = await customer();
     const opening = createCustomerOpening();
-    const lifecycle = createCustomerLifecycle();
+    const writes = new Map();
+    function acquireWrite(accountId) {
+      if (writes.has(accountId)) return null;
+      const token = Symbol();
+      writes.set(accountId, token);
+      return () => {
+        if (writes.get(accountId) === token) writes.delete(accountId);
+      };
+    }
+    const lifecycle = createCustomerLifecycle({ acquireWrite });
+    const closure = createCustomerClosure({ acquireWrite });
     return {
       default: function CustomerSessionWorkspace(props) {
         return (
@@ -46,6 +57,7 @@ export function buildRoutes({ theme, session, assignmentSource, avatar }) {
             {...props}
             opening={opening}
             lifecycle={lifecycle}
+            closure={closure}
             session={session}
           />
         );

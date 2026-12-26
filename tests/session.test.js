@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createBankStore } from "@/app/store";
-import { bankApi } from "@/shared/http/api";
+import { bankApi, bankBaseQuery } from "@/shared/http/api";
 import { apiError } from "@/shared/http/errors";
 import { access, admin, customer, deferred, memoryTabs } from "./fixtures";
 
@@ -696,5 +696,102 @@ describe("definitive rejection of a verified customer identity", () => {
       "/auth/me",
       args.path,
     ]);
+  });
+});
+
+describe("protected closure cancellation", () => {
+  const path = "/account-closure-requests/10000000-0000-4000-8000-000000000001";
+  const args = { path, method: "DELETE" };
+  const writeFor = { identity: customer, audience: "customer" };
+
+  it("dispatches one verified bodyless DELETE and preserves the 204 through base query", async () => {
+    const { store, session, request } = testStore(({ method }) =>
+      method === "DELETE" ? json(null, 204) : undefined,
+    );
+    await session.restore("customer");
+    const result = await store.dispatch((_dispatch, _getState, extra) =>
+      bankBaseQuery({ ...args, writeFor }, { extra }),
+    );
+    expect(result).toMatchObject({ data: null, meta: { status: 204 } });
+    expect(request.mock.lastCall).toEqual([
+      { ...args, signal: expect.any(AbortSignal) },
+      "candidate-1",
+    ]);
+  });
+
+  it("rejects other DELETE paths, methods, body, query, headers and audiences before dispatch", async () => {
+    const { session, request } = testStore();
+    await session.restore("customer");
+    for (const change of [
+      { path: path + "/" },
+      { path: path + "?x=1" },
+      { path: path + "\n" },
+      { path: path.replace("000001", "00000A") },
+      { path: path.replace("000001", "1") },
+      { path: "/accounts/10000000-0000-4000-8000-000000000001" },
+      { path: "/auth/logout" },
+      { method: "PATCH" },
+      { method: "GET" },
+      { body: null },
+      { params: {} },
+      { headers: { "Content-Type": "application/json" } },
+    ])
+      expect(
+        await session.protectedWriteRequest(writeFor, { ...args, ...change }),
+      ).toMatchObject({ notDispatched: true });
+    expect(
+      await session.protectedWriteRequest(
+        { ...writeFor, audience: "employee" },
+        args,
+      ),
+    ).toMatchObject({ notDispatched: true });
+    expect(
+      await session.protectedWriteRequest(
+        { identity: admin, audience: "employee" },
+        args,
+      ),
+    ).toMatchObject({ notDispatched: true });
+    expect(
+      await session.protectedWriteRequest(
+        { ...writeFor, beforeDispatch: () => false },
+        args,
+      ),
+    ).toMatchObject({ notDispatched: true });
+    expect(
+      await session.protectedWriteRequest(writeFor, {
+        path: "/auth/logout",
+        method: "POST",
+      }),
+    ).toMatchObject({ notDispatched: true });
+    expect(request).toHaveBeenCalledTimes(2);
+    await session.protectedWriteRequest(writeFor, {
+      path: "/accounts",
+      method: "POST",
+      body: {},
+    });
+    expect(request.mock.lastCall[0]).toMatchObject({
+      path: "/accounts",
+      method: "POST",
+      body: {},
+    });
+  });
+
+  it("never replays an invalid bearer on the DELETE and invalidates the session", async () => {
+    const { session, request, auth } = testStore(({ method }) =>
+      method === "DELETE" ? expired : undefined,
+    );
+    await session.restore("customer");
+    const signal = session.verifiedWorkSignal(customer);
+    const result = await session.protectedWriteRequest(writeFor, args);
+    expect(result.error.status).toBe("CANCELLED");
+    expect(result).not.toHaveProperty("notDispatched");
+    expect(signal.aborted).toBe(true);
+    expect(auth().status).toBe("signed-out");
+    expect(
+      request.mock.calls.filter(([arg]) => arg.method === "DELETE"),
+    ).toHaveLength(1);
+    expect(
+      request.mock.calls.filter(([arg]) => arg.path === "/auth/refresh"),
+    ).toHaveLength(1);
   });
 });

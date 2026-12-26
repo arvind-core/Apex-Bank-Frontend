@@ -13,6 +13,7 @@ export function Overlay({
   open,
   onOpenChange,
   busy = false,
+  onOpenAutoFocus,
   onCloseAutoFocus,
 }) {
   return (
@@ -22,6 +23,7 @@ export function Overlay({
         <Primitive.Overlay className="scrim" />
         <Primitive.Content
           className={cn("dialog", drawer && "drawer")}
+          onOpenAutoFocus={onOpenAutoFocus}
           onCloseAutoFocus={onCloseAutoFocus}
           onEscapeKeyDown={(event) => {
             if (busy) event.preventDefault();
