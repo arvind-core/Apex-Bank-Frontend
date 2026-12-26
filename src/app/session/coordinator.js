@@ -6,6 +6,11 @@ import {
   isTransferDetailPath,
   transferPath,
 } from "@/shared/http/paths";
+import {
+  isCustomerUpiWrite,
+  isUpiApiPath,
+  upisPath,
+} from "@/shared/http/upi-paths";
 import { isAccountId } from "@/shared/navigation/customer-paths";
 import { createReturnTarget } from "./return-target";
 import {
@@ -34,6 +39,7 @@ function rejectsCurrentIdentity(args, response) {
       "/accounts",
       "/account-types",
       "/branches",
+      upisPath,
     ].includes(args.path) ||
     (args.path.startsWith("/accounts/") && isAccountId(args.path.slice(10))) ||
     args.path === closurePath ||
@@ -427,21 +433,25 @@ export function createSessionCoordinator({
       args.method === "DELETE" &&
       audience === "customer" &&
       isCustomerRequestCancellation(args);
-    if (
-      !identity ||
-      roleAudience[identity.role] !== audience ||
-      (!cancellation &&
-        (args.method !== "POST" || /^\/auth(?:\/|$)/.test(args.path)))
-    )
+    const upi = isUpiApiPath(args.path);
+    const allowed = upi
+      ? audience === "customer" && isCustomerUpiWrite(args)
+      : cancellation ||
+        (args.method === "POST" && !/^\/auth(?:\/|$)/.test(args.path));
+    if (!identity || roleAudience[identity.role] !== audience || !allowed)
       return skipped;
     const scope = writeScope(audience, signal, identity);
     if (!scope) return skipped;
     const ready = scope.prepare(true);
     if (ready !== true && !(await ready)) return skipped;
-    // Transfer preflight reads run with the renewed session. The synchronous
+    // Preflight reads run with the renewed session. The synchronous
     // guard below checks their versions immediately before sending the write.
     if (prepareDispatch && !(await prepareDispatch())) return skipped;
-    const credential = scope.credential(() => deny(audience));
+    const credential = scope.credential(() => {
+      if (!upi) return deny(audience);
+      deny(audience, false, reauthenticate);
+      if (returnPath) returnTarget.remember(returnPath, identity.role);
+    });
     if (!credential || beforeDispatch?.() === false || scope.combined.aborted)
       return skipped;
 
@@ -456,6 +466,8 @@ export function createSessionCoordinator({
         (status === 401 &&
           (code === "AUTHENTICATION_FAILED" ||
             reauthenticate === "check-account-closure" ||
+            reauthenticate === "check-upis" ||
+            reauthenticate === "restart-upi-pin" ||
             reauthenticate === "check-branch-transfer"))) &&
       state().revision === credential.revision
     ) {
@@ -630,6 +642,17 @@ export function createSessionCoordinator({
     const initial = state();
     if (signal?.aborted) return cancelled();
     if (initial.status !== "verified") return { error: apiError(401) };
+    if (
+      isUpiApiPath(args.path) &&
+      (initial.identity.role !== "CUSTOMER" ||
+        args.path !== upisPath ||
+        (args.method ?? "GET") !== "GET" ||
+        args.params !== undefined ||
+        args.body !== undefined ||
+        args.headers !== undefined ||
+        args.responseMedia !== undefined)
+    )
+      return { error: apiError(403) };
     const stamp = generation;
     const combined = signal
       ? AbortSignal.any([privateWork.signal, signal])

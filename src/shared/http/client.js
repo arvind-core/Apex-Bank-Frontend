@@ -2,6 +2,7 @@ import axios, { AxiosHeaders } from "axios";
 import { apiError, retryTime } from "./errors";
 
 import { apiPrefix, photoPath } from "./paths";
+import { isUpiApiPath } from "./upi-paths";
 const identityPath = "/auth/me";
 const cookiePath = /^\/auth\/(?:employee\/)?(?:logout|refresh)$/;
 const jsonMediaType = /^application\/(?:json|[\w.+-]+\+json)(?:\s*;|$)/i;
@@ -64,6 +65,7 @@ export function createTransport(
       throw new TypeError("Expected an authorized profile photo read");
     }
     const session = cookiePath.test(path);
+    const upi = isUpiApiPath(path);
     const requestHeaders = new AxiosHeaders(session ? {} : headers);
     requestHeaders.delete(["Authorization", "X-ApexBank-Session", "Cookie"]);
     requestHeaders.set("Authorization", false);
@@ -77,6 +79,12 @@ export function createTransport(
     } else if (credential) {
       requestHeaders.set("Authorization", `Bearer ${credential}`, true);
     }
+    if (upi && method !== "GET")
+      requestHeaders.set(
+        "Content-Type",
+        body === undefined ? false : "application/json",
+        true,
+      );
     if (jpeg) requestHeaders.set("Accept", "image/jpeg");
     try {
       const response = await instance.request({
@@ -84,7 +92,9 @@ export function createTransport(
         method,
         params,
         responseType: jpeg ? "blob" : "text",
-        ...(jpeg && { fetchOptions: { redirect: "error", cache: "no-store" } }),
+        ...((jpeg || upi) && {
+          fetchOptions: { redirect: "error", cache: "no-store" },
+        }),
         validateStatus: () => true,
         transformResponse: [(data) => data],
         data: body,

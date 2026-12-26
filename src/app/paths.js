@@ -3,6 +3,7 @@ import {
   accountIdFromPath,
   accountOpeningPath,
   accountsPath,
+  upiPagePath,
 } from "@/shared/navigation/customer-paths";
 
 export const dashboards = {
@@ -43,6 +44,7 @@ export function safeReturnPath(path, role) {
   if (role === "CUSTOMER")
     return path === accountsPath ||
       path === accountOpeningPath ||
+      path === upiPagePath ||
       accountIdFromPath(path)
       ? path
       : null;

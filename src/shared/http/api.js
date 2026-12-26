@@ -43,6 +43,7 @@ export const bankApi = createApi({
     "CustomerDashboard",
     "CustomerAccounts",
     "CustomerAccount",
+    "CustomerUpis",
     "AccountTypes",
     "OpeningBranches",
     "CustomerTransfers",

@@ -14,6 +14,7 @@ import { AccountBranchTransfer } from "./account-branch-transfer";
 import { AccountClosure } from "./account-closure";
 import { isTransient, useCustomerAccountDetailsQuery } from "./queries";
 import { ReadFailure, Refresh } from "./read-state";
+import { AccountUpiSection } from "./upi-page";
 import { useCustomer } from "./workspace-context";
 
 function DateFact({ label, value }) {
@@ -196,6 +197,13 @@ function AccountDetailsPage({ accountId }) {
         />
       )}
       {account && <DetailsFacts account={account} fresh={fresh} />}
+      {account && (
+        <AccountUpiSection
+          account={account}
+          fresh={fresh}
+          readError={query.error}
+        />
+      )}
     </div>
   );
 }

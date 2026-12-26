@@ -533,3 +533,101 @@
     scroll-margin-block-end: calc(5rem + env(safe-area-inset-bottom));
   }
 }
+
+.upi-default,
+.upi-pin,
+.upi-group,
+.upi-form,
+.upi-pin-choices,
+.upi-pin-choice,
+.upi-rows,
+.upi-rows li {
+  display: grid;
+  gap: 0.75rem;
+  min-width: 0;
+  justify-items: start;
+}
+
+.upi-pin-choices,
+.upi-group {
+  width: 100%;
+}
+
+.upi-group {
+  margin-top: 1rem;
+  padding-block: 1rem;
+  border-top: 1px solid var(--border);
+}
+
+.upi-rows {
+  width: 100%;
+  list-style: none;
+  padding: 0;
+}
+
+.upi-rows li {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  padding: 0.75rem;
+}
+
+.upi-address {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.upi-address span,
+.upi-wrap,
+.upi-review-facts dd,
+.upi-group h3 {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.upi-default .customer-section-heading {
+  width: 100%;
+}
+
+.upi-form .field,
+.upi-form .customer-filter {
+  width: min(100%, 29rem);
+  min-width: 0;
+}
+
+.upi-form .customer-filter select {
+  width: 100%;
+  max-width: 100%;
+}
+
+.upi-prefix-input {
+  resize: vertical;
+}
+
+.upi-row-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+}
+
+.upi-primary {
+  font-weight: 700;
+}
+
+.upi-review-facts {
+  margin-block: 1rem;
+}
+
+.upi-review-facts dd {
+  margin: 0;
+}
+
+.upi-rows .button,
+.upi-default .button,
+.upi-pin .button {
+  white-space: normal;
+}

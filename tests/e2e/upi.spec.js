@@ -1,0 +1,622 @@
+import { expect } from "@playwright/test";
+import {
+  accountDetail,
+  accountId,
+  accountPage,
+  accountRow,
+  accountsApiPath,
+  dashboardApiPath,
+  emptyDashboard,
+} from "../customer-data";
+import {
+  accessibility,
+  challengeId,
+  defaultUpiApiPath,
+  deferred,
+  employeeRefresh,
+  fillForm,
+  test,
+  theme,
+  upisApiPath,
+  verified,
+} from "./bank-fixture";
+
+test.use({ trace: "off" });
+
+const upiPage = "/customer/upi";
+const id = accountId(1);
+const other = accountId(2);
+const phone = (accountId = id) => ({
+  upiId: "a1111111-1111-4111-8111-111111111111",
+  type: "DEFAULT_PHONE",
+  upiAddress: "9500000142@bank-demo",
+  accountId,
+  status: accountId ? "ACTIVE" : "RESERVED",
+  isPrimary: false,
+});
+const custom = (number, fields) => ({
+  upiId: accountId(200 + number),
+  type: "CUSTOM",
+  upiAddress: number === 1 ? "old@bank-demo" : "second@bank-demo",
+  accountId: id,
+  status: "ACTIVE",
+  isPrimary: false,
+  ...fields,
+});
+const button = (page, name) => page.getByRole("button", { name, exact: true });
+const ok = (route, json, status = 200) => route.fulfill({ json, status });
+
+function ledger(
+  backend,
+  { rows = [1, 2], items = [phone()], status = {} } = {},
+) {
+  verified(backend, "CUSTOMER");
+  const state = { items, rows, status, upiStatus: 200 };
+  const fields = (n) => ({
+    status: state.status[n] ?? "ACTIVE",
+    accountType: n === 1 ? "SAVINGS" : "CURRENT",
+    isPrimaryForDefaultPhoneUpi:
+      state.items.find(({ type }) => type === "DEFAULT_PHONE")?.accountId ===
+      accountId(n),
+    ...(state.status[n] === "SUSPENDED" && {
+      suspendedUntil: "2030-01-01T00:00:00Z",
+    }),
+    ...(state.status[n] === "CLOSURE_COOLING" && {
+      closureCoolingEndsAt: "2030-01-01T00:00:00Z",
+    }),
+  });
+  backend.upis.set("GET " + upisApiPath, (route) =>
+    state.upiStatus === 200
+      ? ok(route, { items: state.items })
+      : ok(route, { code: "FORBIDDEN" }, state.upiStatus),
+  );
+  backend.handlers.set(accountsApiPath, (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    const page = Number(params.get("page"));
+    const filtered = state.rows
+      .map((n) => accountRow(n, fields(n)))
+      .filter(
+        (row) =>
+          (!params.has("status") || params.get("status") === row.status) &&
+          (!params.has("accountType") ||
+            params.get("accountType") === row.accountType),
+      );
+    return ok(
+      route,
+      accountPage(
+        filtered.slice(page * 20, page * 20 + 20),
+        page,
+        filtered.length,
+      ),
+    );
+  });
+  for (const n of rows)
+    backend.handlers.set(accountsApiPath + "/" + accountId(n), (route) =>
+      ok(route, accountDetail(n, fields(n))),
+    );
+  backend.handlers.set(dashboardApiPath, (route) => {
+    const dest =
+      state.items.find(({ type }) => type === "DEFAULT_PHONE")?.accountId ??
+      null;
+    return ok(
+      route,
+      emptyDashboard({
+        upi: {
+          defaultAccountId: dest,
+          defaultAvailable:
+            dest !== null &&
+            state.rows.some(
+              (n) => dest === accountId(n) && fields(n).status === "ACTIVE",
+            ),
+          availableCustomCount: state.items.filter(
+            (item) =>
+              item.type === "CUSTOM" &&
+              state.rows.some(
+                (n) =>
+                  accountId(n) === item.accountId &&
+                  fields(n).status === "ACTIVE",
+              ),
+          ).length,
+          detailPath: "/api/v1/upis",
+        },
+      }),
+    );
+  });
+  return state;
+}
+
+function pinChallenge(status, extra) {
+  const now = Date.now();
+  const expiresAt = new Date(now + 180_000).toISOString();
+  return {
+    status,
+    challengeId,
+    expiresAt,
+    serverTime: new Date(now).toISOString(),
+    ...(status === "VERIFIED"
+      ? { consumptionExpiresAt: expiresAt }
+      : {
+          codeLength: 6,
+          resendAvailableAt: new Date(now + 30_000).toISOString(),
+        }),
+    ...extra,
+  };
+}
+
+test("reviews creation, custom primary and schedule-aware removal using stable IDs", async ({
+  page,
+  backend,
+}) => {
+  const first = custom(1, { isPrimary: true });
+  const state = ledger(backend, {
+    items: [phone(), first, custom(8, { accountId: other, isPrimary: true })],
+  });
+  const created = custom(2, { upiAddress: "mixed.name@new-configured-bank" });
+  const createPath = accountsApiPath + "/" + id + "/upis";
+  backend.upis.set("POST " + createPath, async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ prefix: "mixed.name" });
+    state.items.push(created);
+    return ok(route, created, 201);
+  });
+  backend.upis.set(
+    "POST " + upisApiPath + "/" + created.upiId + "/set-primary",
+    (route) => {
+      state.items = state.items.map((row) =>
+        row.upiId === first.upiId
+          ? { ...row, isPrimary: false }
+          : row.upiId === created.upiId
+            ? { ...row, isPrimary: true }
+            : row,
+      );
+      return ok(route, { ...created, isPrimary: true });
+    },
+  );
+  let deletionReads = 0;
+  backend.upis.set("DELETE " + upisApiPath + "/" + created.upiId, (route) => {
+    const confirmed = new URL(route.request().url()).search;
+    deletionReads += 1;
+    if (!confirmed)
+      return ok(
+        route,
+        {
+          code: "SCHEDULED_PAYMENT_DELETION_CONFIRMATION_REQUIRED",
+          details: { affectedScheduledPaymentCount: 2 },
+        },
+        409,
+      );
+    expect(deletionReads).toBe(3);
+    state.items = state.items.filter((row) => row.upiId !== created.upiId);
+    return route.fulfill({ status: 204 });
+  });
+  await page.goto("/customer/dashboard");
+  await page.getByRole("link", { name: "Manage UPI" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+    "UPI management",
+  );
+  await accessibility(page);
+  const savings = page.getByRole("region", { name: /Savings account/ });
+  await button(savings, "Add custom UPI").click();
+  await page.getByLabel("Custom UPI prefix", { exact: true }).fill("ABC\n");
+  await button(page, "Review custom UPI").click();
+  await expect(page.getByRole("alert")).toContainText("reserved");
+  await page.getByLabel("Custom UPI prefix", { exact: true }).fill("12345678");
+  await button(page, "Review custom UPI").click();
+  await expect(page.getByRole("alert")).toContainText("reserved");
+  expect(
+    backend.calls.filter(
+      ({ method, path }) => method === "POST" && path === createPath,
+    ),
+  ).toHaveLength(0);
+  await page
+    .getByLabel("Custom UPI prefix", { exact: true })
+    .fill("MiXeD.NaMe");
+  await expect(page.getByText("mixed.name", { exact: true })).toBeVisible();
+  await button(page, "Review custom UPI").click();
+  await expect(button(page, "Cancel")).toBeFocused();
+  await button(page, "Edit prefix").click();
+  await expect(
+    page.getByLabel("Custom UPI prefix", { exact: true }),
+  ).toHaveValue("mixed.name");
+  await button(page, "Review custom UPI").click();
+  await button(page, "Create custom UPI").click();
+  const row = savings
+    .getByRole("listitem")
+    .filter({ hasText: created.upiAddress });
+  await expect(row).toBeVisible();
+  await button(row, "Set custom primary").click();
+  await expect(page.getByRole("dialog")).toContainText(first.upiAddress);
+  await button(page, "Set as custom primary").click();
+  await expect(row.getByText("Custom primary")).toBeVisible();
+  await expect(
+    page
+      .getByRole("region", { name: /Current account/ })
+      .getByText("Custom primary"),
+  ).toBeVisible();
+  await button(row, "Remove UPI").click();
+  await expect(button(page, "Cancel")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(button(row, "Remove UPI")).toBeFocused();
+  expect(deletionReads).toBe(0);
+  await button(row, "Remove UPI").click();
+  await button(page.getByRole("dialog"), "Remove custom UPI").click();
+  await expect(page.getByRole("dialog")).toContainText(
+    "Outgoing schedules observed",
+  );
+  await expect(button(page, "Cancel")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(deletionReads).toBe(1);
+  await button(row, "Remove UPI").click();
+  await button(page.getByRole("dialog"), "Remove custom UPI").click();
+  await button(page, "Remove UPI and affected schedules").click();
+  await expect(
+    page.getByText("The bank confirmed the custom UPI removal."),
+  ).toBeVisible();
+  await expect(row).toHaveCount(0);
+  await expect(
+    savings.getByText("Custom primary", { exact: true }),
+  ).toHaveCount(0);
+  expect(
+    backend.calls
+      .filter(({ method }) => method === "DELETE")
+      .map(({ search }) => search),
+  ).toEqual(["", "", "?confirmScheduledPaymentDeletion=true"]);
+});
+
+test("remaps an unavailable destination to an account reached on a later page", async ({
+  page,
+  backend,
+}) => {
+  const available = 21;
+  const selected = accountId(available);
+  const state = ledger(backend, {
+    rows: Array.from({ length: available }, (_, i) => i + 1),
+    items: [phone(), custom(1)],
+    status: Object.fromEntries(
+      Array.from({ length: 20 }, (_, i) => [
+        i + 1,
+        i === 0 ? "SUSPENDED" : "CLOSED",
+      ]),
+    ),
+  });
+  backend.upis.set("PATCH " + defaultUpiApiPath, (route) => {
+    expect(route.request().postDataJSON()).toEqual({ accountId: selected });
+    state.items = [phone(selected), custom(1)];
+    return ok(route, { accountId: selected, upiAddress: phone().upiAddress });
+  });
+  await page.goto(upiPage);
+  await expect(
+    page.getByText("Mapped but unavailable for phone payments"),
+  ).toBeVisible();
+  const group = page.getByRole("region", { name: /Savings account/ });
+  await expect(group.getByText("Unavailable for payments")).toBeVisible();
+  await expect(button(group, "Remove UPI")).toBeEnabled();
+  await expect(button(group, "Set custom primary")).toBeDisabled();
+  await button(page, "Load more accounts").click();
+  await page.getByLabel("New default destination").selectOption(selected);
+  await button(page, "Review default destination").click();
+  await expect(page.getByRole("dialog")).toContainText("Current destination");
+  await button(page, "Change default destination").click();
+  await expect(
+    page.getByText("Available for phone payments", { exact: true }),
+  ).toBeVisible();
+  expect(
+    backend.calls.filter(
+      ({ method, path }) => method === "PATCH" && path === defaultUpiApiPath,
+    ),
+  ).toHaveLength(1);
+  for (const account of [id, selected])
+    expect(
+      backend.calls.filter(
+        ({ method, path }) =>
+          method === "GET" && path === accountsApiPath + "/" + account,
+      ).length,
+    ).toBeGreaterThanOrEqual(2);
+});
+
+test("reserved phone UPI has no account requirement for three-stage PIN setup", async ({
+  page,
+  backend,
+}) => {
+  const consoleLines = [];
+  page.on("console", (message) => consoleLines.push(message.text()));
+  ledger(backend, { rows: [], items: [phone(null)] });
+  const actionPath = upisApiPath + "/pin/setup";
+  const codePath = upisApiPath + "/pin/challenges/" + challengeId + "/verify";
+  const firstPin = "012345";
+  const code = "001291";
+  let completed = 0;
+  backend.upis.set("POST " + actionPath, (route) => {
+    const body = route.request().postDataJSON();
+    if (!body.verificationChallengeId) {
+      expect(body).toEqual({ newPin: firstPin });
+      return ok(route, pinChallenge("SECOND_FACTOR_REQUIRED"), 202);
+    }
+    expect(body).toEqual({
+      newPin: firstPin,
+      verificationChallengeId: challengeId,
+    });
+    completed += 1;
+    return route.fulfill({ status: 204 });
+  });
+  backend.upis.set("POST " + codePath, (route) => {
+    expect(route.request().postDataJSON()).toEqual({ code });
+    return ok(route, pinChallenge("VERIFIED"));
+  });
+  await page.goto(upiPage);
+  await expect(page.getByText("Reserved without a destination")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Open account" })).toBeVisible();
+  await theme(page, "Dark");
+  await accessibility(page);
+  await button(page, "Setup UPI PIN").click();
+  await expect(
+    page.getByRole("heading", { name: "Setup UPI PIN" }),
+  ).toBeFocused();
+  await fillForm(page, {
+    "New UPI PIN": firstPin,
+    "Confirm new UPI PIN": "123456",
+  });
+  await button(page, "Request email code").click();
+  await expect(page.getByRole("alert")).toContainText("must match");
+  await page.getByLabel("Confirm new UPI PIN", { exact: true }).fill(firstPin);
+  await button(page, "Request email code").click();
+  await expect(
+    page.getByRole("heading", { name: "Verify your email code" }),
+  ).toBeFocused();
+  await expect(button(page, "Request email code again")).toBeDisabled();
+  await fillForm(page, { "Email verification code": code });
+  await page.getByLabel("Email verification code").press("Enter");
+  await expect(
+    page.getByRole("heading", { name: "Confirm the PIN update" }),
+  ).toBeFocused();
+  expect(completed).toBe(0);
+  await accessibility(page);
+  await button(page, "Confirm UPI PIN update").click();
+  await expect(
+    page.getByText("The bank confirmed the UPI PIN update."),
+  ).toBeVisible();
+  expect(completed).toBe(1);
+  const visible = await page.locator("body").innerText();
+  for (const secret of [firstPin, code, challengeId])
+    expect(visible).not.toContain(secret);
+  const stored = await page.evaluate(() =>
+    JSON.stringify([history.state, { ...localStorage }, { ...sessionStorage }]),
+  );
+  for (const secret of [firstPin, code, challengeId])
+    expect(stored).not.toContain(secret);
+  for (const secret of [firstPin, code, challengeId]) {
+    expect(consoleLines.join("\n")).not.toContain(secret);
+    expect(page.url()).not.toContain(secret);
+  }
+});
+
+test("a dispatched PIN final request remains unconfirmed after navigation and never replays", async ({
+  page,
+  backend,
+}) => {
+  ledger(backend);
+  const final = deferred();
+  let completed = 0;
+  const pin = "054321";
+  const path = upisApiPath + "/pin/reset";
+  backend.upis.set("POST " + path, async (route) => {
+    const body = route.request().postDataJSON();
+    if (!body.verificationChallengeId)
+      return ok(route, pinChallenge("VERIFIED"), 202);
+    expect(body).toEqual({ newPin: pin, verificationChallengeId: challengeId });
+    completed += 1;
+    await final.promise;
+    return route.abort("failed");
+  });
+  await page.goto(upiPage);
+  await button(page, "Reset UPI PIN").click();
+  await fillForm(page, { "New UPI PIN": pin, "Confirm new UPI PIN": pin });
+  await button(page, "Request email code").click();
+  await expect(
+    page.getByRole("heading", { name: "Confirm the PIN update" }),
+  ).toBeFocused();
+  expect(completed).toBe(0);
+  await button(page, "Confirm UPI PIN update").click();
+  await expect.poll(() => completed).toBe(1);
+  await page
+    .getByRole("link", { name: "Accounts", exact: true })
+    .last()
+    .click();
+  final.resolve();
+  await page.getByRole("link", { name: "Manage UPI" }).click();
+  await expect(
+    page.getByText(/PIN update outcome is unconfirmed/),
+  ).toBeVisible();
+  await expect(page.getByLabel("New UPI PIN", { exact: true })).toHaveCount(0);
+  expect(completed).toBe(1);
+});
+
+test("a hard UPI read denial clears cached addresses and controls", async ({
+  page,
+  backend,
+}) => {
+  const state = ledger(backend, { items: [phone(), custom(1)] });
+  await page.goto(upiPage);
+  await expect(
+    page.getByText(custom(1).upiAddress, { exact: true }),
+  ).toBeVisible();
+  state.upiStatus = 403;
+  await button(page, "Check again").click();
+  await expect(
+    page.getByRole("heading", { name: "Access unavailable" }),
+  ).toBeVisible();
+  await expect(
+    page.getByText(custom(1).upiAddress, { exact: true }),
+  ).toHaveCount(0);
+  await expect(button(page, "Remove UPI")).toHaveCount(0);
+  await expect(button(page, "Setup UPI PIN")).toBeEnabled();
+});
+
+test("wraps a long address and copies only on request at a narrow width", async ({
+  page,
+  backend,
+}) => {
+  const longAddress = "a".repeat(30) + "@" + "b".repeat(63);
+  ledger(backend, { items: [phone(), custom(1, { upiAddress: longAddress })] });
+  await page.setViewportSize({ width: 320, height: 750 });
+  await page.addInitScript(() => {
+    window.copiedUpi = [];
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        writeText: async (text) => {
+          window.copiedUpi.push(text);
+        },
+      },
+    });
+  });
+  await page.goto("/customer/accounts/" + id);
+  const address = page.getByText(longAddress, { exact: true });
+  await expect(address).toBeVisible();
+  expect(await page.evaluate(() => window.copiedUpi)).toEqual([]);
+  await button(page, "Copy UPI address " + longAddress).click();
+  await expect(page.getByText("UPI address copied.")).toBeVisible();
+  expect(await page.evaluate(() => window.copiedUpi)).toEqual([longAddress]);
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = async () => {
+      throw new DOMException("Clipboard unavailable", "NotAllowedError");
+    };
+  });
+  await button(page, "Copy UPI address " + longAddress).click();
+  await expect(page.getByText(/Could not copy the UPI address/)).toBeVisible();
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = "125%";
+  });
+  await expect(address).toBeVisible();
+  const overflow = await page.evaluate(
+    () =>
+      document.documentElement.scrollWidth -
+      document.documentElement.clientWidth,
+  );
+  expect(overflow).toBeLessThanOrEqual(1);
+  await accessibility(page);
+});
+
+test("keeps a change receipt after refresh fails and recovers with GET only", async ({
+  page,
+  backend,
+}) => {
+  const target = custom(1);
+  const state = ledger(backend, { items: [phone(), target] });
+  const path = upisApiPath + "/" + target.upiId + "/set-primary";
+  backend.upis.set("POST " + path, (route) => {
+    state.items[1] = { ...target, isPrimary: true };
+    state.upiStatus = 503;
+    return ok(route, state.items[1]);
+  });
+  await page.goto(upiPage);
+  await button(page, "Set custom primary").click();
+  await button(page, "Set as custom primary").click();
+  await expect(
+    page.getByText("The bank confirmed the custom primary selection."),
+  ).toBeVisible();
+  await expect(
+    page.getByText(
+      "The latest bank records could not be refreshed. Use Check again.",
+    ),
+  ).toBeVisible();
+  await expect(button(page, "Set custom primary")).toBeDisabled();
+  state.upiStatus = 200;
+  await button(page, "Check again").click();
+  await expect(page.getByText("Custom primary", { exact: true })).toBeVisible();
+  await expect(
+    page.getByText(
+      "The latest bank records could not be refreshed. Use Check again.",
+    ),
+  ).toHaveCount(0);
+  expect(
+    backend.calls.filter(
+      (call) => call.method === "POST" && call.path === path,
+    ),
+  ).toHaveLength(1);
+});
+
+for (const role of ["MANAGER", "ADMIN"]) {
+  test("blocks UPI deep links for " + role, async ({ page, backend }) => {
+    verified(backend, role, employeeRefresh);
+    await page.goto("/" + role.toLowerCase() + "/dashboard");
+    await expect(button(page, "Profile")).toBeVisible();
+    await page.evaluate((destination) => {
+      history.pushState({}, "", destination);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    }, upiPage);
+    await expect(
+      page.getByRole("heading", { name: "Access forbidden" }),
+    ).toBeVisible();
+    expect(
+      backend.calls.filter(({ path }) => path.startsWith(upisApiPath)),
+    ).toHaveLength(0);
+  });
+}
+
+test("reflects external cooling, reactivation and final closure from bank data", async ({
+  page,
+  backend,
+}) => {
+  const target = custom(1);
+  const state = ledger(backend, {
+    items: [phone(), target],
+    status: { 1: "CLOSURE_COOLING" },
+  });
+  await page.goto(upiPage);
+  await expect(
+    page.getByText("Mapped but unavailable for phone payments"),
+  ).toBeVisible();
+  await expect(
+    page.getByText(target.upiAddress, { exact: true }),
+  ).toBeVisible();
+  state.status[1] = "ACTIVE";
+  await button(page, "Check again").click();
+  await expect(
+    page.getByText("Available for phone payments", { exact: true }),
+  ).toBeVisible();
+  state.status[1] = "CLOSED";
+  state.items = [phone(null)];
+  await button(page, "Check again").click();
+  await expect(page.getByText("Reserved without a destination")).toBeVisible();
+  await expect(page.getByText(target.upiAddress, { exact: true })).toHaveCount(
+    0,
+  );
+  expect(
+    backend.calls.filter(
+      ({ path, method }) => path.startsWith(upisApiPath) && method !== "GET",
+    ),
+  ).toHaveLength(0);
+});
+
+test("reconciles a lost removal without attributing it to this browser", async ({
+  page,
+  backend,
+}) => {
+  const target = custom(1);
+  const state = ledger(backend, { items: [phone(), target] });
+  const path = upisApiPath + "/" + target.upiId;
+  backend.upis.set("DELETE " + path, (route) => {
+    state.items[1] = custom(2, { upiAddress: target.upiAddress });
+    return route.abort("failed");
+  });
+  await page.goto(upiPage);
+  await button(page, "Remove UPI").click();
+  await button(page, "Remove custom UPI").click();
+  await expect(page.getByText(/bank outcome is unconfirmed/)).toBeVisible();
+  await expect(
+    page.getByText("The reviewed UPI is no longer in the bank’s list."),
+  ).toBeVisible();
+  await expect(
+    page.getByText(target.upiAddress, { exact: true }),
+  ).toBeVisible();
+  await button(page, "Check again").click();
+  await expect(
+    page.getByText("The reviewed UPI is no longer in the bank’s list."),
+  ).toBeVisible();
+  expect(
+    backend.calls
+      .filter(({ method }) => method === "DELETE")
+      .map(({ path, search }) => [path, search]),
+  ).toEqual([[path, ""]]);
+});

@@ -43,6 +43,17 @@ export function SessionNotice({ session }) {
         another change.
       </p>
     );
+  if (
+    auth.reauthenticate === "check-upis" ||
+    auth.reauthenticate === "restart-upi-pin"
+  )
+    return (
+      <p role="alert" className="session-notice">
+        {auth.reauthenticate === "check-upis"
+          ? "Sign in again and check the current UPI list before another change."
+          : "Sign in again and start the UPI PIN action from the beginning."}
+      </p>
+    );
   if (auth.passwordChanged)
     return (
       <p role="status" className="session-notice">

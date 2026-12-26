@@ -29,6 +29,8 @@ export function CustomerWorkspace({
   lifecycle,
   closure,
   transfer,
+  upi,
+  upiPin,
   session,
   ...props
 }) {
@@ -40,7 +42,19 @@ export function CustomerWorkspace({
     lifecycle.connect(store, identity, signal);
     closure.connect(store, identity, signal);
     transfer.connect(store, identity, signal);
-  }, [closure, identity, lifecycle, opening, session, store, transfer]);
+    upi.connect(store, identity, signal);
+    upiPin.connect(store, identity, signal);
+  }, [
+    closure,
+    identity,
+    lifecycle,
+    opening,
+    session,
+    store,
+    transfer,
+    upi,
+    upiPin,
+  ]);
   const [revealed, setRevealed] = useState(false);
   const [selection, setSelection] = useState({
     filters: emptyFilters,
@@ -59,6 +73,8 @@ export function CustomerWorkspace({
         lifecycle,
         closure,
         transfer,
+        upi,
+        upiPin,
         avatar: props.avatar,
         securityPath: props.securityPath,
         onSignOut: props.onSignOut,

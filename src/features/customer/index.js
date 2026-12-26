@@ -7,3 +7,6 @@ export { createCustomerOpening } from "./opening-operation";
 export { createCustomerLifecycle } from "./lifecycle-operation";
 export { createCustomerTransfer } from "./branch-transfer-operation";
 export { createCustomerClosure } from "./closure-operation";
+export { createCustomerUpi } from "./upi-operation";
+export { createCustomerUpiPin } from "./upi-pin-operation";
+export { UpiPage } from "./upi-page";

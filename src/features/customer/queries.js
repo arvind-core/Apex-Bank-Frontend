@@ -22,7 +22,14 @@ const cachedError = (getState, endpoint, arg) =>
   customerApi.endpoints[endpoint].select(arg)(getState()).error;
 const coolingDown = (error) => error?.retryAt > Date.now();
 
-async function read(api, baseQuery, cacheArg, path, parse, params) {
+export async function readCustomer(
+  api,
+  baseQuery,
+  cacheArg,
+  path,
+  parse,
+  params,
+) {
   const auth = api.getState().auth;
   if (
     auth.status !== "verified" ||
@@ -31,7 +38,7 @@ async function read(api, baseQuery, cacheArg, path, parse, params) {
   )
     return { error: apiError(401) };
 
-  if (openingMetadata.has(api.endpoint)) {
+  if (openingMetadata.has(api.endpoint) || api.endpoint === "customerUpis") {
     const error = cachedError(api.getState, api.endpoint, cacheArg);
     if (coolingDown(error)) return { error };
   }
@@ -96,7 +103,13 @@ const customerApi = bankApi.injectEndpoints({
     customerDashboard: build.query({
       providesTags: byCustomer("CustomerDashboard"),
       queryFn: (arg, api, _options, baseQuery) =>
-        read(api, baseQuery, arg, "/customers/me/dashboard", parseDashboard),
+        readCustomer(
+          api,
+          baseQuery,
+          arg,
+          "/customers/me/dashboard",
+          parseDashboard,
+        ),
     }),
     customerAccounts: build.infiniteQuery({
       providesTags: byCustomer("CustomerAccounts"),
@@ -113,7 +126,7 @@ const customerApi = bankApi.injectEndpoints({
       },
       queryFn: ({ queryArg, pageParam }, api, _options, baseQuery) => {
         const { status, accountType } = queryArg;
-        return read(
+        return readCustomer(
           api,
           baseQuery,
           queryArg,
@@ -132,8 +145,12 @@ const customerApi = bankApi.injectEndpoints({
       providesTags: (_result, _error, arg) => [detailTag(arg)],
       queryFn: (arg, api, _options, baseQuery) =>
         isAccountId(arg.accountId)
-          ? read(api, baseQuery, arg, "/accounts/" + arg.accountId, (payload) =>
-              parseAccountDetails(payload, arg.accountId),
+          ? readCustomer(
+              api,
+              baseQuery,
+              arg,
+              "/accounts/" + arg.accountId,
+              (payload) => parseAccountDetails(payload, arg.accountId),
             )
           : { error: apiError("INVALID_RESPONSE") },
     }),
@@ -141,13 +158,13 @@ const customerApi = bankApi.injectEndpoints({
       providesTags: byCustomer("AccountTypes"),
       keepUnusedDataFor: Infinity,
       queryFn: (arg, api, _options, baseQuery) =>
-        read(api, baseQuery, arg, "/account-types", parseOpeningTypes),
+        readCustomer(api, baseQuery, arg, "/account-types", parseOpeningTypes),
     }),
     customerOpeningBranches: build.query({
       providesTags: byCustomer("OpeningBranches"),
       keepUnusedDataFor: Infinity,
       queryFn: (arg, api, _options, baseQuery) =>
-        read(api, baseQuery, arg, "/branches", parseOpeningBranches, {
+        readCustomer(api, baseQuery, arg, "/branches", parseOpeningBranches, {
           status: "ACTIVE",
         }),
     }),
@@ -184,29 +201,47 @@ export function currentLifecycleDetail(store, arg) {
     : null;
 }
 
-export async function readLifecycleDetails(
+export async function freshCustomerSnapshot(
   store,
+  name,
   arg,
   signal,
-  afterRefresh = false,
+  join = false,
 ) {
-  const name = "customerAccountDetails";
   const pending = store.dispatch(
     customerApi.util.getRunningQueryThunk(name, arg),
   );
   // A review requires a read started after the customer chose to proceed.
   // After invalidation, a newly started detail read can already be underway.
-  if (pending && !afterRefresh) await pending;
+  if (pending && !join) await pending;
   if (signal.aborted) return {};
   const result = await freshCustomerRead(store, name, arg);
-  const current = lifecycleDetailRead(store, arg);
+  const current = customerApi.endpoints[name].select(arg)(store.getState());
   if (
     signal.aborted ||
     result.requestId !== current.requestId ||
     current.isLoading
   )
     return {};
-  return result.isSuccess && result.data?.accountId === arg.accountId
+  return result.isSuccess && !result.data?.discarded
+    ? { data: result.data, requestId: result.requestId }
+    : { error: result.error };
+}
+
+export async function readLifecycleDetails(
+  store,
+  arg,
+  signal,
+  afterRefresh = false,
+) {
+  const result = await freshCustomerSnapshot(
+    store,
+    "customerAccountDetails",
+    arg,
+    signal,
+    afterRefresh,
+  );
+  return result.data?.accountId === arg.accountId
     ? { account: result.data, requestId: result.requestId }
     : { error: result.error };
 }
@@ -214,23 +249,39 @@ export async function readLifecycleDetails(
 export function refreshCustomerReads(
   store,
   userId,
-  { accountId, branches } = {},
+  {
+    accountId,
+    accountIds = accountId ? [accountId] : [],
+    branches,
+    upiWrite = false,
+  } = {},
 ) {
   const { dispatch, getState } = store;
   const targets = [
     ["customerDashboard", tag("CustomerDashboard", userId)],
     ["customerAccounts", tag("CustomerAccounts", userId)],
   ];
+  if (
+    customerApi.endpoints.customerUpis &&
+    !coolingDown(cachedError(getState, "customerUpis", { userId }))
+  )
+    targets.push(["customerUpis", tag("CustomerUpis", userId)]);
   // Preserve an outstanding server wait period across route changes.
-  if (!coolingDown(cachedError(getState, "customerAccountTypes", { userId })))
+  if (
+    !upiWrite &&
+    !coolingDown(cachedError(getState, "customerAccountTypes", { userId }))
+  )
     targets.push(["customerAccountTypes", tag("AccountTypes", userId)]);
   if (
     branches &&
     !coolingDown(cachedError(getState, "customerOpeningBranches", { userId }))
   )
     targets.push(["customerOpeningBranches", tag("OpeningBranches", userId)]);
-  if (accountId)
-    targets.push(["customerAccountDetails", detailTag({ userId, accountId })]);
+  for (const id of accountIds)
+    targets.push([
+      "customerAccountDetails",
+      detailTag({ userId, accountId: id }),
+    ]);
   const tags = targets.map(([, target]) => target);
   const tagged = new Set(
     customerApi.util
@@ -238,7 +289,7 @@ export function refreshCustomerReads(
       .map(({ queryCacheKey }) => queryCacheKey),
   );
   const aborted = [];
-  for (const [endpoint] of targets) {
+  for (const endpoint of new Set(targets.map(([name]) => name))) {
     const args = customerApi.util.selectCachedArgsForQuery(
       getState(),
       endpoint,
@@ -246,7 +297,9 @@ export function refreshCustomerReads(
     for (const arg of args) {
       if (
         arg.userId !== userId ||
-        (endpoint === "customerAccountDetails" && arg.accountId !== accountId)
+        (endpoint === "customerAccountDetails" &&
+          !upiWrite &&
+          !accountIds.includes(arg.accountId))
       )
         continue;
       // A pre-opening response can otherwise fulfill before its invalidation.
@@ -259,7 +312,10 @@ export function refreshCustomerReads(
       // An initial request has no provided tags until it settles.
       if (
         endpoint !== "customerOpeningBranches" &&
-        !tagged.has(pending.queryCacheKey)
+        (!tagged.has(pending.queryCacheKey) ||
+          (upiWrite &&
+            endpoint === "customerAccountDetails" &&
+            !accountIds.includes(arg.accountId)))
       )
         void pending.then(() => {
           const auth = getState().auth;
