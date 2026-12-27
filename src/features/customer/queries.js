@@ -107,10 +107,10 @@ export async function readCustomer(
       const server =
         typeof serverDate === "string" ? Date.parse(serverDate) : NaN;
       const wall = Date.now();
-      const serverTime =
-        Number.isFinite(server) && new Date(server).toUTCString() === serverDate
-          ? server
-          : wall;
+      const serverConfirmed =
+        Number.isFinite(server) &&
+        new Date(server).toUTCString() === serverDate;
+      const serverTime = serverConfirmed ? server : wall;
       if (
         api.endpoint !== "customerAccountDetails" &&
         (data.items ?? [data]).some(
@@ -123,6 +123,7 @@ export async function readCustomer(
       if (data)
         data.lifecycleClock = {
           server: serverTime,
+          ...(api.endpoint === "customerAccountDetails" && { serverConfirmed }),
           wall,
           mono: monotonic(),
         };

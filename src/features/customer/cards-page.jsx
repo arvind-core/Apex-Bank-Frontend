@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useSelector } from "react-redux";
+import { useSelector, useStore } from "react-redux";
 import { Link, useLocation } from "react-router";
 import { skipToken } from "@reduxjs/toolkit/query";
 import { Cpu } from "lucide-react";
@@ -21,7 +21,12 @@ import {
   CardOperation,
   ReceiptLink,
 } from "./card-operation";
-import { activeAccount, cardAllows } from "./card-actions";
+import {
+  activeAccount,
+  cardAllows,
+  readCardEvidence,
+  supportedCardAccount,
+} from "./card-actions";
 import { currentCard, limitLabels } from "./card-contract";
 import {
   useCardReceipt,
@@ -142,7 +147,7 @@ function CardCollection({ cards, accounts, previous }) {
     </section>
   );
 }
-function IssueChoice({ list, account, onIssue, onCheck, onSelect }) {
+function IssueChoice({ list, account, onIssue, onCheck, onSelect, checking }) {
   const record = useCardRecord(account.accountId);
   const card = list?.find(
     (item) => item.accountId === account.accountId && currentCard(item.status),
@@ -169,16 +174,19 @@ function IssueChoice({ list, account, onIssue, onCheck, onSelect }) {
         ) : card ? (
           <Link to={debitCardPath(card.cardId)}>View current card</Link>
         ) : (
-          activeAccount(account) && (
+          supportedCardAccount(account) &&
+          ["ACTIVE", "SUSPENDED"].includes(account.status) && (
             <Button
               variant="secondary"
-              disabled={record?.stage === "sending"}
+              disabled={checking || record?.stage === "sending"}
               onClick={(event) => {
                 onSelect(account.accountId);
                 onIssue(event, account);
               }}
             >
-              Review request
+              {account.status === "SUSPENDED"
+                ? "Check eligibility"
+                : "Review request"}
             </Button>
           )
         ))}
@@ -187,6 +195,7 @@ function IssueChoice({ list, account, onIssue, onCheck, onSelect }) {
 }
 function CardsOverview() {
   const { userId, historyMemory } = useCustomer();
+  const store = useStore();
   const cards = useCustomerCardsQuery({ userId }, queryOptions);
   const accounts = useCustomerAccountsInfiniteQuery({ userId }, queryOptions);
   const [choosing, setChoosing] = useState(false);
@@ -196,6 +205,9 @@ function CardsOverview() {
   const issueRecord = useCardRecord(selection);
   useForgetDeniedCard(selection, cards.error?.status);
   const [action, setAction] = useState(null);
+  const [check, setCheck] = useState(null);
+  const checking = useRef(null);
+  useEffect(() => () => checking.current?.abort(), []);
   const trigger = useRef(null);
   const close = useCallback(() => setAction(null), []);
   const list =
@@ -207,9 +219,33 @@ function CardsOverview() {
   const selected = action && indexed.get(action.account.accountId);
   const current = list?.filter((item) => currentCard(item.status)) ?? [];
   const previous = list?.filter((item) => !currentCard(item.status)) ?? [];
-  function open(event, account, recovery) {
+  async function open(event, account, recovery) {
+    if (checking.current) return;
     trigger.current = event.currentTarget;
-    setAction({ account, recovery });
+    setCheck(null);
+    if (recovery || account.status !== "SUSPENDED") {
+      setAction({ account, recovery });
+      return;
+    }
+    const controller = new AbortController();
+    checking.current = controller;
+    setCheck({ busy: true });
+    const evidence = await readCardEvidence(
+      store,
+      { operation: "issue", userId, accountId: account.accountId },
+      controller.signal,
+    );
+    if (controller.signal.aborted) return;
+    checking.current = null;
+    if (
+      evidence &&
+      cardAllows("issue", null, evidence.account, evidence.list)
+    ) {
+      setCheck(null);
+      setAction({ account: evidence.account });
+    } else {
+      setCheck({ busy: false });
+    }
   }
   return (
     <div className="customer-page">
@@ -263,6 +299,7 @@ function CardsOverview() {
                   key={account.accountId}
                   {...{ account }}
                   list={list}
+                  checking={check?.busy}
                   onSelect={(id) => {
                     historyMemory.selection.set("card-account", id);
                     setSelection(id);
@@ -272,6 +309,13 @@ function CardsOverview() {
                 />
               ))}
             </ul>
+          )}
+          {check && (
+            <p role={check.busy ? "status" : "alert"}>
+              {check.busy
+                ? "Checking account eligibility…"
+                : "The bank details do not confirm eligibility for this account. Check again or choose another account."}
+            </p>
           )}
           {selection &&
             !indexed.has(selection) &&
@@ -296,10 +340,17 @@ function CardsOverview() {
       {action && (
         <CardOperation
           mode="issue"
-          account={selected ?? action.account}
+          account={action.account}
           onClose={close}
           returnsFocus={trigger}
-          eligible={Boolean(selected && list)}
+          eligible={Boolean(
+            selected &&
+            list &&
+            (action.recovery ||
+              (issueRecord?.stage === "unknown" &&
+                issueRecord.intent.accountId === selected.accountId) ||
+              cardAllows("issue", null, action.account, list)),
+          )}
           recovery={action.recovery}
         />
       )}
@@ -605,12 +656,19 @@ function DetailPage({ cardId }) {
   const busy = record?.stage === "sending";
   const unresolved = record?.stage === "unknown";
   const canStart = !query.isFetching && !busy && !unresolved;
+  const accountBusy = accountQuery.isFetching;
+  const refreshEligibility = () => {
+    void query.refetch();
+    void accountQuery.refetch();
+  };
   function button(mode, label, permitted) {
     return (
       permitted && (
         <Button
           variant="secondary"
-          disabled={!canStart}
+          disabled={
+            !canStart || (accountBusy && !["block", "lost"].includes(mode))
+          }
           onClick={(event) => open(event, mode)}
         >
           {label}
@@ -680,11 +738,20 @@ function DetailPage({ cardId }) {
             <section className="customer-panel">
               <div className="customer-section-heading">
                 <h2>Linked account</h2>
-                {!accountQuery.isUninitialized && (
-                  <Refresh
-                    query={accountQuery}
-                    label="Refresh linked account"
-                  />
+                {account?.status === "SUSPENDED" ? (
+                  <ReadButton
+                    onClick={refreshEligibility}
+                    busy={accountBusy || query.isFetching}
+                  >
+                    Check card eligibility
+                  </ReadButton>
+                ) : (
+                  !accountQuery.isUninitialized && (
+                    <Refresh
+                      query={accountQuery}
+                      label="Refresh linked account"
+                    />
+                  )
                 )}
               </div>
               {accountQuery.error ? (
@@ -698,6 +765,13 @@ function DetailPage({ cardId }) {
                   <p>
                     <StatusBadge status={account.status} />
                   </p>
+                  {account.status === "SUSPENDED" && (
+                    <p role="status">
+                      {activeAccount(account)
+                        ? "The suspension deadline has passed. The bank will check eligibility when you submit."
+                        : "Check card eligibility to refresh the account and card after the suspension deadline."}
+                    </p>
+                  )}
                   <p>
                     Stored balance <Money value={account.balance} />
                   </p>
@@ -755,7 +829,7 @@ function DetailPage({ cardId }) {
           </section>
           <Spending
             card={card}
-            allow={canStart && allows("limit-requests")}
+            allow={canStart && !accountBusy && allows("limit-requests")}
             open={open}
           />
           <PendingLimits card={card} />

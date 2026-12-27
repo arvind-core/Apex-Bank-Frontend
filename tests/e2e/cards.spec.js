@@ -622,9 +622,9 @@ test("late disclosure after navigation never displays or replays", async ({
   expect(finalCalls).toBe(1);
 });
 
-async function reviewPurchase(page) {
+async function reviewPurchase(page, amount = "10.25") {
   await click(page, "Simulate purchase");
-  await page.getByLabel("Amount (INR)").fill("10.25");
+  await page.getByLabel("Amount (INR)").fill(amount);
   await page.getByLabel("Merchant name").fill("Sample Store");
   await page.getByLabel("Merchant category").fill("GENERAL");
   await page.getByLabel("Region").selectOption("domestic");
@@ -633,6 +633,410 @@ async function reviewPurchase(page) {
   await click(page, "Review");
   await click(page, "Confirm");
 }
+test("a definitive same-key limit refusal releases the card for another reviewed purchase", async ({
+  page,
+  backend,
+}) => {
+  const model = setup(backend);
+  const keys = [];
+  backend.handlers.set(api + "/transactions", (route) =>
+    reply(route, accountPage([])),
+  );
+  backend.handlers.set(api + "/purchases", async (route) => {
+    const amount = keys.length === 2 ? 5 : 10.25;
+    keys.push(
+      await collect(
+        route,
+        "POST",
+        {
+          amount,
+          merchantName: "Sample Store",
+          merchantCategory: "GENERAL",
+          isInternational: false,
+          onlinePurchase: false,
+          pin: purchasePin,
+        },
+        true,
+      ),
+    );
+    if (keys.length === 1) {
+      model.cards = [
+        debitCard(101, 1, "ACTIVE", { domesticTransactionLimit: 5 }),
+      ];
+      return route.abort("failed");
+    }
+    if (keys.length === 2)
+      return reply(
+        route,
+        {
+          code: "CARD_TRANSACTION_LIMIT_EXCEEDED",
+          message: "The purchase exceeds the card's per-transaction limit.",
+          traceId: "synthetic-refusal",
+          fieldErrors: [],
+        },
+        409,
+      );
+    return reply(
+      route,
+      purchaseReceipt(2, { amount: 5, totalDebit: 5, balanceAfter: 95 }),
+    );
+  });
+  await page.goto(detail);
+  await reviewPurchase(page);
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("alert")).toContainText("Result not confirmed");
+  await dialog
+    .getByRole("button", { name: "Close", exact: true })
+    .last()
+    .click();
+  await click(page, "Check bank status");
+  await dialog.getByRole("button", { name: "Check bank status" }).click();
+  await page.getByLabel("Debit-card PIN").fill(purchasePin);
+  await click(page, "Review");
+  expect(keys).toHaveLength(1);
+  await click(page, "Retry same request");
+  await expect(dialog.getByRole("alert")).toContainText(
+    "per-transaction limit",
+  );
+  await expect(dialog.getByRole("alert")).toContainText("no successful result");
+  await accessibility(page);
+  expect(keys).toEqual([keys[0], keys[0]]);
+  await expect(
+    page.getByRole("heading", { name: "Purchase receipt" }),
+  ).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(
+    page.getByRole("button", { name: "Report lost or stolen" }),
+  ).toBeEnabled();
+  await expect(
+    page.getByRole("button", { name: "Simulate purchase" }),
+  ).toBeEnabled();
+  await reviewPurchase(page, "5");
+  await expect(page.getByText("CARD-SAMPLE-2", { exact: true })).toBeVisible();
+  expect(keys[2]).not.toBe(keys[0]);
+});
+
+const bankTime = Date.parse("2030-01-01T00:00:00Z");
+const bankHeaders = { date: new Date(bankTime).toUTCString() };
+const elapsedAccount = (index = 1) =>
+  accountDetail(index, {
+    status: "SUSPENDED",
+    suspendedUntil: new Date(bankTime - 60000).toISOString(),
+  });
+
+test("elapsed suspension allows both independent protected disclosures", async ({
+  page,
+  backend,
+}) => {
+  await page.clock.install();
+  const model = setup(backend, {
+    account: elapsedAccount(),
+    capabilities: { numberRevealAvailable: true, cvvRevealAvailable: true },
+  });
+  backend.handlers.set(accountsApiPath + "/" + accountId(1), (route) =>
+    reply(route, model.account, 200, bankHeaders),
+  );
+  const attempts = new Set();
+  for (const [field, label, key, value] of [
+    ["number", "card number", "cardNumber", sampleNumber],
+    ["cvv", "CVV", "cvv", sampleCvv],
+  ]) {
+    const path = api + "/" + field + "-reveal";
+    let requestId;
+    backend.handlers.set(path, async (route) => {
+      const body = route.request().postDataJSON();
+      if (!body.verificationChallengeId) {
+        requestId = body.requestId;
+        expect(requestId).toMatch(uuid);
+        attempts.add(requestId);
+        await collect(route, "POST", { requestId });
+        return reply(route, challenge(), 202);
+      }
+      await collect(route, "POST", {
+        requestId,
+        verificationChallengeId: proofId,
+      });
+      return reply(route, { [key]: value, displayDurationSeconds: 30 });
+    });
+    backend.handlers.set(
+      path + "/challenges/" + proofId + "/verify",
+      async (route) => {
+        await collect(route, "POST", { code: otpCode });
+        return reply(route, verifiedProof());
+      },
+    );
+    if (field === "number") await page.goto(detail);
+    await expect(page.getByText("Suspended", { exact: true })).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Reveal " + label }),
+    ).toBeEnabled();
+    await openReview(page, "Reveal " + label);
+    await click(page, "Request email code");
+    await verifyCode(page);
+    await click(page, "Show " + label);
+    await expect(page.getByText(value, { exact: true })).toBeVisible();
+    await page.clock.fastForward(30000);
+    await expect(page.getByText(value, { exact: true })).toHaveCount(0);
+  }
+  expect(attempts.size).toBe(2);
+});
+
+test("suspended issuance checks only the selected account on a later page", async ({
+  page,
+  backend,
+}) => {
+  const model = setup(backend, { cards: [debitCard(101, 1)] });
+  const selected = accountId(21);
+  const accountPath = accountsApiPath + "/" + selected;
+  const suspended = { status: "SUSPENDED" };
+  backend.handlers.set(accountsApiPath, (route) => {
+    const next =
+      new URL(route.request().url()).searchParams.get("page") === "1";
+    return reply(
+      route,
+      next
+        ? accountPage([accountRow(21, suspended)], 1, 21)
+        : accountPage(
+            Array.from({ length: 20 }, (_, i) => accountRow(i + 1, suspended)),
+            0,
+            21,
+          ),
+    );
+  });
+  let owned = elapsedAccount(21);
+  backend.handlers.set(accountPath, (route) =>
+    reply(route, owned, 200, bankHeaders),
+  );
+  let writes = 0;
+  backend.handlers.set(cardRoot, async (route) => {
+    if (route.request().method() === "GET") return reply(route, model.cards);
+    await collect(route, "POST", { accountId: selected }, true);
+    writes++;
+    const issued = debitCard(102, 21, "ISSUED");
+    model.cards.unshift(issued);
+    return reply(route, issued, 201, { location: cardApi(issued.cardId) });
+  });
+  const accountReads = () =>
+    backend.calls.filter(({ path }) => path.startsWith(accountsApiPath + "/"));
+  await page.goto(overview);
+  await click(page, "Request debit card");
+  await click(page, "Load more accounts");
+  const row = page.getByRole("listitem").filter({ hasText: "Ending in 0021" });
+  const check = row.getByRole("button", { name: "Check eligibility" });
+  await expect(check).toBeEnabled();
+  await expect(
+    page
+      .getByRole("listitem")
+      .filter({ hasText: "Ending in 0001" })
+      .getByRole("link", { name: "View current card" }),
+  ).toBeVisible();
+  expect(accountReads()).toHaveLength(0);
+  for (const fields of [
+    { suspendedUntil: new Date(bankTime + 1000).toISOString() },
+    { suspendedUntil: undefined },
+    { suspendedUntil: "invalid" },
+    { accountId: accountId(2) },
+  ]) {
+    owned = { ...elapsedAccount(21), ...fields };
+    await check.click();
+    await expect(page.getByRole("alert")).toContainText(
+      "do not confirm eligibility",
+    );
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(writes).toBe(0);
+  }
+  owned = elapsedAccount(21);
+  await check.focus();
+  await check.press("Enter");
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await click(page, "Review");
+  await expect(
+    page.getByRole("button", { name: "Confirm", exact: true }),
+  ).toBeFocused();
+  await expect(page.getByRole("dialog")).toContainText("ending in 0021");
+  await accessibility(page);
+  expect(writes).toBe(0);
+  await click(page, "Confirm");
+  await expect(
+    page.getByRole("link", { name: "View issued card" }),
+  ).toBeVisible();
+  expect(writes).toBe(1);
+  expect(accountReads().map(({ path }) => path)).toEqual(
+    Array(6).fill(accountPath),
+  );
+});
+
+test("a suspension boundary requires fresh card and account reads despite browser clock skew", async ({
+  page,
+  backend,
+}) => {
+  await page.clock.install();
+  const model = setup(backend, {
+    account: {
+      ...elapsedAccount(),
+      suspendedUntil: "2030-01-01T00:00:00.000001Z",
+    },
+    capabilities: { numberRevealAvailable: true, cvvRevealAvailable: true },
+  });
+  let time = bankTime;
+  const accountPath = accountsApiPath + "/" + accountId(1);
+  backend.handlers.set(accountPath, (route) =>
+    reply(route, model.account, 200, { date: new Date(time).toUTCString() }),
+  );
+  const count = (path) =>
+    backend.calls.filter((call) => call.path === path).length;
+  const number = page.getByRole("button", { name: "Reveal card number" });
+  const cvv = page.getByRole("button", { name: "Reveal CVV" });
+  await page.goto(detail);
+  await expect(
+    page.getByRole("button", { name: "Check card eligibility" }),
+  ).toBeEnabled();
+  await expect(number).toHaveCount(0);
+  await expect(cvv).toHaveCount(0);
+  await page.clock.fastForward(2000);
+  await expect(number).toHaveCount(0);
+  expect(count(accountPath)).toBe(1);
+  expect(count(api)).toBe(1);
+  time += 1000;
+  model.capabilities.numberRevealAvailable = false;
+  await click(page, "Check card eligibility");
+  await expect(cvv).toBeEnabled();
+  await expect(number).toHaveCount(0);
+  model.capabilities = {
+    numberRevealAvailable: true,
+    cvvRevealAvailable: false,
+  };
+  await click(page, "Check card eligibility");
+  await expect(number).toBeEnabled();
+  await expect(cvv).toHaveCount(0);
+  expect(count(accountPath)).toBe(3);
+  expect(count(api)).toBe(3);
+  expect(
+    backend.calls.filter(
+      ({ path, method }) => path.startsWith(cardRoot) && method !== "GET",
+    ),
+  ).toHaveLength(0);
+  await expect(
+    page.getByRole("button", { name: "Report lost or stolen" }),
+  ).toBeEnabled();
+});
+
+test("elapsed suspension disclosure fails closed on lost capability, denied reads and foreign details", async ({
+  page,
+  backend,
+}) => {
+  const model = setup(backend, {
+    account: elapsedAccount(),
+    capabilities: { cvvRevealAvailable: true, numberRevealAvailable: true },
+  });
+  const accountPath = accountsApiPath + "/" + accountId(1);
+  backend.handlers.set(accountPath, (route) =>
+    reply(route, model.account, 200, bankHeaders),
+  );
+  const number = page.getByRole("button", { name: "Reveal card number" });
+  const cvv = page.getByRole("button", { name: "Reveal CVV" });
+  await page.goto(detail);
+  await openReview(page, "Reveal card number");
+  model.capabilities.numberRevealAvailable = false;
+  await click(page, "Request email code");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(number).toHaveCount(0);
+  await expect(cvv).toBeEnabled();
+  await openReview(page, "Reveal CVV");
+  backend.handlers.set(accountPath, (route) =>
+    reply(route, { code: "ACCESS_DENIED" }, 403),
+  );
+  await click(page, "Request email code");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(
+    page.getByText("Linked account information is unavailable."),
+  ).toBeVisible();
+  await expect(cvv).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Report lost or stolen" }),
+  ).toBeEnabled();
+  backend.handlers.set(accountPath, (route) =>
+    reply(route, model.account, 200, bankHeaders),
+  );
+  await click(page, "Refresh linked account");
+  await openReview(page, "Reveal CVV");
+  backend.handlers.set(api, (route) =>
+    reply(route, cardDetail(debitCard(102), model.capabilities)),
+  );
+  await click(page, "Request email code");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(
+    page.getByRole("heading", { name: "Card details unavailable" }),
+  ).toBeVisible();
+  await expect(cvv).toHaveCount(0);
+  expect(
+    backend.calls.filter(
+      ({ path, method }) => path.startsWith(cardRoot) && method !== "GET",
+    ),
+  ).toHaveLength(0);
+});
+
+for (const status of ["ACTIVE", "SUSPENDED", "CLOSED"]) {
+  test(
+    "elapsed suspension proof rechecks the linked account after a transition to " +
+      status,
+    async ({ page, backend }) => {
+      const model = setup(backend, {
+        account: elapsedAccount(),
+        cards: [debitCard(101, 1, "ISSUED")],
+      });
+      backend.handlers.set(accountsApiPath + "/" + accountId(1), (route) =>
+        reply(route, model.account, 200, bankHeaders),
+      );
+      let writes = 0;
+      backend.handlers.set(api + "/activate", async (route) => {
+        writes++;
+        if (writes === 1) {
+          await collect(route, "POST", {});
+          return reply(route, challenge(), 202);
+        }
+        await collect(route, "POST", { verificationChallengeId: proofId });
+        model.cards = [debitCard()];
+        return reply(route, model.cards[0]);
+      });
+      backend.handlers.set(
+        api + "/activation-challenges/" + proofId + "/verify",
+        async (route) => {
+          await collect(route, "POST", { code: otpCode });
+          return reply(route, verifiedProof());
+        },
+      );
+      await page.goto(detail);
+      await openReview(page, "Activate card");
+      await click(page, "Confirm");
+      await verifyCode(page);
+      await expect(
+        page.getByText("Email verified. Confirm to finish."),
+      ).toBeVisible();
+      model.account = accountDetail(1, {
+        status,
+        ...(status === "SUSPENDED" && {
+          suspendedUntil: "2030-01-03T00:00:00Z",
+        }),
+        ...(status === "CLOSED" && { closedAt: "2030-01-01T00:00:00Z" }),
+      });
+      await click(page, "Confirm");
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      if (status === "ACTIVE") {
+        await expect(
+          page.getByRole("button", { name: "Manage PIN" }),
+        ).toBeEnabled();
+        expect(writes).toBe(2);
+      } else {
+        await expect(
+          page.getByRole("button", { name: "Activate card" }),
+        ).toHaveCount(0);
+        expect(writes).toBe(1);
+      }
+    },
+  );
+}
+
 test("lost purchase is retried with the same key after fresh bank reads, then a distinct purchase gets a new key", async ({
   page,
   backend,

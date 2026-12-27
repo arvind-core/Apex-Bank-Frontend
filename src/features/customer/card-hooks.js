@@ -36,12 +36,12 @@ export function useForgetDeniedCard(scope, status) {
   useEffect(() => {
     if (!scope || ![401, 403, 404].includes(status)) return;
     const service = cardSession(session, identity);
-    if (
-      service &&
-      (service.receipts.delete(scope) || service.operations.has(scope))
-    ) {
-      setCardRecord(service, scope, null);
-    }
+    if (!service) return;
+    const record = service.operations.get(scope);
+    // A denied read hides receipts but cannot resolve an interrupted write.
+    const removed = service.receipts.delete(scope);
+    if (record?.stage === "confirmed") setCardRecord(service, scope, null);
+    else if (removed) setCardRecord(service, scope, record);
   }, [identity, scope, session, status]);
 }
 

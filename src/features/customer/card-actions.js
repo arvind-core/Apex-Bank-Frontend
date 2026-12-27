@@ -4,7 +4,8 @@ import {
   debitCardsApi,
   limitFields,
 } from "@/shared/http/card-paths";
-import { instantMs } from "@/shared/http/history-paths";
+import { instantMs, utc } from "@/shared/http/history-paths";
+import { isAccountId } from "@/shared/navigation/customer-paths";
 import { paise } from "@/shared/http/payment-receipt";
 import { bankNow } from "./history-queries";
 import {
@@ -61,9 +62,25 @@ export const withinRetention = (record, now = clockSample()) =>
   now.mono - record.started.mono < day;
 export const isExpiredCard = (card) =>
   instantMs(card.expiresAt) <= bankNow(card.clock);
-export const activeAccount = (account) =>
-  account?.status === "ACTIVE" &&
+export const supportedCardAccount = (account) =>
+  isAccountId(account?.accountId) &&
+  !account.discarded &&
   ["SAVINGS", "CURRENT"].includes(account.accountType);
+
+export function activeAccount(account) {
+  if (!supportedCardAccount(account)) return false;
+  if (account.status === "ACTIVE") return true;
+  const clock = account.lifecycleClock;
+  // HTTP Date is a lower bound at whole-second precision. A later deadline
+  // needs another bank read, even if the browser clock has advanced.
+  return (
+    account.status === "SUSPENDED" &&
+    clock?.serverConfirmed === true &&
+    Number.isSafeInteger(clock.server) &&
+    utc.safeParse(account.suspendedUntil).success &&
+    instantMs(account.suspendedUntil) <= clock.server
+  );
+}
 
 export function cardAllows(operation, card, account, list, body = {}) {
   if (operation === "issue")
@@ -75,10 +92,12 @@ export function cardAllows(operation, card, account, list, body = {}) {
           item.accountId === account.accountId && currentCard(item.status),
       )
     );
-  if (!card) return false;
+  if (!card?.clock || card.discarded) return false;
+  const linked =
+    account?.accountId === card.accountId && activeAccount(account);
   if (operation === "replacement")
     return (
-      activeAccount(account) &&
+      linked &&
       ["ACTIVE", "BLOCKED", "EXPIRED", "PERMANENTLY_UNUSABLE"].includes(
         card.status,
       ) &&
@@ -94,7 +113,7 @@ export function cardAllows(operation, card, account, list, body = {}) {
       card.status === "ACTIVE" ||
       (card.status === "BLOCKED" && ["LOST", "STOLEN"].includes(body.reason))
     );
-  if (!activeAccount(account)) return false;
+  if (!linked) return false;
   if (operation === "activate") return card.status === "ISSUED";
   if (operation === "unblock") return card.status === "BLOCKED";
   if (card.status !== "ACTIVE") return false;
@@ -111,21 +130,33 @@ export function cardAllows(operation, card, account, list, body = {}) {
 }
 
 export function cardReviewSnapshot(operation, card, account, body) {
-  if (operation === "issue") return account?.status;
+  const eligibility = [
+    account?.accountId,
+    account?.accountType,
+    activeAccount(account),
+  ];
+  if (operation === "issue") return JSON.stringify(eligibility);
   if (!card) return undefined;
-  const relevant =
-    operation === "controls" || operation === "purchases"
-      ? [card.onlineEnabled, card.internationalEnabled]
-      : operation === "limit-requests"
-        ? [String(paise(card[limitFields[body.limitType]]))]
-        : [];
+  const relevant = [];
+  if (operation === "controls" || operation === "purchases")
+    relevant.push(card.onlineEnabled, card.internationalEnabled);
+  if (operation === "purchases") {
+    const region = body.isInternational ? "international" : "domestic";
+    relevant.push(
+      String(paise(card[region + "TransactionLimit"])),
+      String(paise(card[region + "MonthlyLimit"])),
+    );
+  }
+  if (operation === "limit-requests")
+    relevant.push(String(paise(card[limitFields[body.limitType]])));
   return JSON.stringify([
     card.cardId,
     card.accountId,
+    card.lastFour,
     card.status,
     card.activated,
     card.expiresAt,
-    ...(operation === "block" ? [] : [account?.status]),
+    ...(operation === "block" ? [] : eligibility),
     ...relevant,
   ]);
 }
@@ -223,6 +254,32 @@ export const cardUnknown = (status) =>
   ["CANCELLED", "NETWORK", "INVALID_RESPONSE", 401].includes(status) ||
   status >= 500;
 
+// These business checks run under the owner's lock after the retained
+// snapshot lookup. Challenge verification and resend cannot settle a write.
+function refusedReplay(intent, stage, error) {
+  if (!error || !["start", "final"].includes(stage)) return false;
+  const { status, code } = error;
+  if (intent.operation === "limit-requests")
+    return (
+      (status === 422 && code === "INVALID_CARD_LIMIT") ||
+      (stage === "final" &&
+        status === 409 &&
+        code === "ACTIVE_LIMIT_REQUEST_EXISTS")
+    );
+  if (status !== 409) return false;
+  if (intent.operation === "issue")
+    return stage === "start" && code === "CARD_ALREADY_ISSUED";
+  if (intent.operation === "replacement")
+    return stage === "final" && code === "CARD_REPLACEMENT_NOT_ELIGIBLE";
+  if (intent.operation !== "purchases") return false;
+  return (
+    code === "CARD_TRANSACTION_LIMIT_EXCEEDED" ||
+    code === "CARD_MONTHLY_LIMIT_EXCEEDED" ||
+    (intent.body.onlinePurchase && code === "CARD_ONLINE_DISABLED") ||
+    (intent.body.isInternational && code === "CARD_INTERNATIONAL_DISABLED")
+  );
+}
+
 const messages = {
   CARD_ALREADY_ISSUED:
     "The account already has a current debit card. Refresh Cards to view it.",
@@ -317,8 +374,12 @@ export async function executeCardStep({
   const previous = service.operations.get(intent.scope);
   if (
     !guard() ||
+    identity.userId !== intent.userId ||
+    service !== cardSession(session, identity) ||
     previous?.stage === "sending" ||
-    (previous?.stage === "unknown" && (!recovery || previous.intent !== intent))
+    (recovery
+      ? previous?.stage !== "unknown" || previous.intent !== intent
+      : previous?.stage === "unknown")
   )
     return {
       message: "An unresolved card action needs attention before continuing.",
@@ -356,12 +417,16 @@ export async function executeCardStep({
       list,
       intent.body,
     );
+    const review = cardReviewSnapshot(
+      intent.operation,
+      card,
+      account,
+      intent.body,
+    );
     if (
       !evidence ||
-      (!recovery &&
-        (!allowed ||
-          cardReviewSnapshot(intent.operation, card, account, intent.body) !==
-            intent.review)) ||
+      (!recovery && (!allowed || review !== intent.review)) ||
+      (recovery && proof && (!allowed || review !== binding.review)) ||
       (recovery && (!intent.key || !withinRetention(lock)))
     ) {
       return {
@@ -374,8 +439,8 @@ export async function executeCardStep({
     const body = verify
       ? { code: secrets.code }
       : {
-          ...intent.body,
           ...secrets,
+          ...intent.body,
           ...(intent.reveal && { requestId: intent.requestId }),
           ...(final && { verificationChallengeId: proof.id }),
         };
@@ -441,7 +506,7 @@ export async function executeCardStep({
           parseCardChallenge(response, stage, started, proof, intent.reveal);
         if (challenge) {
           if (proof) proofBindings.delete(proof);
-          proofBindings.set(challenge, { intent, revision, signal });
+          proofBindings.set(challenge, { intent, revision, signal, review });
           if (recovery && previous?.stage === "unknown")
             setCardRecord(service, intent.scope, previous);
           return { proof: challenge };
@@ -473,6 +538,21 @@ export async function executeCardStep({
     }
     const status = response.error?.status ?? "INVALID_RESPONSE";
     const code = response.error?.code;
+    if (
+      recovery &&
+      dispatched &&
+      guard() &&
+      withinRetention(lock) &&
+      refusedReplay(intent, stage, response.error)
+    ) {
+      setCardRecord(service, intent.scope, null);
+      refreshCardReads(store, intent);
+      return {
+        message:
+          messages[code] +
+          " The bank returned no successful result for this retry.",
+      };
+    }
     const pinServiceRefusal =
       status === 503 &&
       code === "DEBIT_CARD_PIN_UNAVAILABLE" &&
