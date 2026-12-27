@@ -192,6 +192,11 @@ test("Cards groups returned cards and rejects an invalid nested path without a c
     page.getByRole("heading", { name: "Card ending in 0101" }),
   ).toBeVisible();
   await cardsNavSelected(page);
+  // Replacement eligibility requires the detail, linked account and card list.
+  // Finish those valid reads before counting requests from malformed routes.
+  await expect(
+    page.getByRole("button", { name: "Replace card" }),
+  ).toBeEnabled();
   const count = backend.calls.filter(({ path }) =>
     path.startsWith(cardRoot),
   ).length;
