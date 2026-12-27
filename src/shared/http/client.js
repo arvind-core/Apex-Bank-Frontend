@@ -1,4 +1,8 @@
-import { creditNumericFields, isCreditApi } from "./credit-paths";
+import {
+  creditIntegerFields,
+  creditNumericFields,
+  isCreditApi,
+} from "./credit-paths";
 import {
   cardNumericFields,
   cardWriteSpec,
@@ -48,6 +52,55 @@ function validatePath(path) {
   }
 }
 
+// Bound the token and shift before expanding any zeroes. Only the decimal
+// position uses arithmetic. The significant digits come from the wire.
+function creditNumber(field, source) {
+  const invalid = () => {
+    throw new TypeError("Invalid credit number");
+  };
+  if (source.length > 128) return invalid();
+  const match = /^(-?)(0|[1-9]\d*)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(
+    source,
+  );
+  if (!match) return invalid();
+  const [, sign, whole, fraction = "", exponent = "0"] = match;
+  const magnitude = exponent.replace(/^[+-]?0*/, "");
+  if (magnitude.length > 3) return invalid();
+  const shift = parseInt(exponent, 10);
+  if (Math.abs(shift) > 128) return invalid();
+
+  const digits = whole + fraction;
+  const first = digits.search(/[1-9]/);
+  if (first === -1) return 0;
+  if (sign) return invalid();
+  const significant = digits.slice(first).replace(/0+$/, "");
+  const position = whole.length + shift - first;
+  const integer = creditIntegerFields.has(field);
+  const rate = field === "appliedFeeRate" || field === "earningRate";
+  const scale = integer ? 0 : rate ? 4 : 2;
+  if (position > (rate ? 15 : 17) || significant.length - position > scale)
+    return invalid();
+
+  if (position <= 0) return "0." + "0".repeat(-position) + significant;
+  const units = significant.slice(0, position).padEnd(position, "0");
+  const remainder = significant.slice(position);
+  if (
+    field === "appliedFeeRate" &&
+    (position > 3 || (position === 3 && (units !== "100" || remainder)))
+  )
+    return invalid();
+  if (integer) {
+    const max = String(Number.MAX_SAFE_INTEGER);
+    if (
+      units.length > max.length ||
+      (units.length === max.length && units > max)
+    )
+      return invalid();
+    return parseInt(units, 10);
+  }
+  return remainder ? units + "." + remainder : units;
+}
+
 function readJson(response, payment, card, credit) {
   const numeric = credit ? creditNumericFields : cardNumericFields;
   if (
@@ -73,6 +126,15 @@ function readJson(response, payment, card, credit) {
       const source = context?.source;
       if (typeof source !== "string") {
         throw new TypeError("JSON numeric token source is unavailable");
+      }
+      if (credit && numeric.has(field)) {
+        if (
+          /^\d+$/.test(source) &&
+          Number.isSafeInteger(value) &&
+          (field !== "appliedFeeRate" || value <= 100)
+        )
+          return value;
+        return creditNumber(field, source);
       }
       if (/^-?\d+$/.test(source) && Number.isSafeInteger(value)) return value;
       if (card && !numeric.has(field))

@@ -216,6 +216,159 @@ describe("credit gateway", () => {
         expect(safeReturnPath(path + suffix, "CUSTOMER")).toBeNull();
     }
   });
+  it("decodes a raw exponent rate before validating the receipt", async () => {
+    const data = JSON.stringify({
+      ...purchaseResult,
+      amount: 10.25,
+      isInternational: true,
+      feeAmount: 1.03,
+      appliedFeeRate: JSON.rawJSON("1E+1"),
+      outstandingAmount: 111.28,
+      availableCredit: 888.72,
+    });
+    const transport = createTransport({
+      request: async () => ({ status: 200, headers, data }),
+    });
+    const response = await transport(
+      {
+        path: api + "/purchases",
+        method: "POST",
+        body: { ...purchase, isInternational: true, pin: purchasePin },
+        headers: key,
+      },
+      "synthetic",
+      "CUSTOMER",
+    );
+    expect(
+      parseCreditReceipt(response, {
+        operation: "purchases",
+        cardId: card,
+        body: { ...purchase, isInternational: true },
+      }),
+    ).toMatchObject({ feeAmount: "1.03" });
+  });
+  async function decode(data, path = api) {
+    const transport = createTransport({
+      request: async () => ({ status: 200, headers, data }),
+    });
+    return transport({ path }, "synthetic", "CUSTOMER");
+  }
+  it.each([
+    ["appliedFeeRate", "10", "10"],
+    ["appliedFeeRate", "10.00", "10"],
+    ["appliedFeeRate", "1E+1", "10"],
+    ["appliedFeeRate", "1e1", "10"],
+    ["appliedFeeRate", "1.0e+1", "10"],
+    ["appliedFeeRate", "1E+2", "100"],
+    ["appliedFeeRate", "1.25e0", "1.25"],
+    ["appliedFeeRate", "5e-4", "0.0005"],
+    ["appliedFeeRate", "0E+0", "0"],
+    ["amount", "-0.00e+2", "0"],
+    ["feeAmount", "1.03e0", "1.03"],
+    ["remainingAmount", "103000e-5", "1.03"],
+    ["amount", "99999999999999999.99", "99999999999999999.99"],
+    ["availableCredit", "9.999999999999999999e16", "99999999999999999.99"],
+    ["outstandingAmount", "9.007199254740993e15", "9007199254740993"],
+    ["earningRate", "1.23450e+0", "1.2345"],
+    ["earningRate", "5e-4", "0.0005"],
+    ["inrPerPoint", "2.50e-1", "0.25"],
+    ["availableValue", "5.000e+0", "5"],
+    ["previousLimit", "1e+3", "1000"],
+    ["requestedLimit", "15e2", "1500"],
+    ["creditBalanceAppliedAmount", "0.0010e+1", "0.01"],
+    ["assessedInterest", "5e-2", "0.05"],
+    ["points", "2e1", "20"],
+    ["availablePoints", "2.00e1", "20"],
+    ["totalElements", "9.007199254740991e15", "9007199254740991"],
+  ])("decodes %s token %s exactly", async (field, token, expected) => {
+    const response = await decode(`{"${field}":${token}}`);
+    expect(String(response.data[field])).toBe(expected);
+    if (["points", "availablePoints", "totalElements"].includes(field))
+      expect(Number.isSafeInteger(response.data[field])).toBe(true);
+  });
+  it.each([
+    ["amount", '"10"'],
+    ["appliedFeeRate", '"1E+1"'],
+    ["earningRate", '"10"'],
+    ["points", '"2"'],
+    ["amount", "1e+"],
+    ["amount", "1e-"],
+    ["amount", "01e1"],
+    ["amount", "1.0.0"],
+    ["amount", "NaN"],
+    ["amount", "Infinity"],
+    ["amount", '"text"'],
+    ["amount", "-1"],
+    ["appliedFeeRate", "-1e-4"],
+    ["earningRate", "-0.01"],
+    ["amount", "1e-3"],
+    ["amount", "1.00000000000000000001"],
+    ["appliedFeeRate", "1e-5"],
+    ["appliedFeeRate", "100.0001"],
+    ["appliedFeeRate", "101"],
+    ["appliedFeeRate", "1.0000000000000000001e2"],
+    ["earningRate", "1e-5"],
+    ["earningRate", "1e15"],
+    ["creditLimit", "1e17"],
+    ["amount", "1e309"],
+    ["amount", "1e-9999"],
+    ["amount", "1e99999999999999999999"],
+    ["amount", "0." + "0".repeat(129)],
+    ["amount", "1" + "0".repeat(128) + "e-128"],
+    ["points", "1e-1"],
+    ["points", "1.001e2"],
+    ["availablePoints", "9.007199254740992e15"],
+    ["page", "-1"],
+    ["totalPages", "0.001"],
+    ["cardId", "1e1"],
+    ["merchantName", "1e1"],
+    ["status", "1.0"],
+    ["cvv", "1e2"],
+    ["cardNumber", "1e15"],
+    ["displayDurationSeconds", "3e1"],
+  ])("rejects %s token %s", async (field, token) => {
+    const response = await decode(`{"${field}":${token}}`);
+    expect(response.error?.code).toBe("INVALID_RESPONSE");
+  });
+  it("keeps unrelated strings and debit, payment and statement number handling unchanged", async () => {
+    const payload = '{"merchantName":"1E+1","cardId":"123","status":"10"}';
+    expect((await decode(payload)).data).toEqual(JSON.parse(payload));
+    for (const path of [
+      "/debit-cards/" + card,
+      "/transactions/" + purchaseResult.transactionReference,
+      "/statements/" + card,
+      "/beneficiaries/" + card,
+    ]) {
+      expect((await decode('{"amount":1E+1}', path)).data.amount).toBe("1E+1");
+    }
+  });
+  it("validates exact exponent numbers in billing and rewards", async () => {
+    const cycleData = JSON.stringify({
+      ...statement(),
+      remainingAmount: JSON.rawJSON("1e2"),
+      statementAmount: JSON.rawJSON("10000e-2"),
+      minimumDue: JSON.rawJSON("5e0"),
+    });
+    const billing = await decode(cycleData, api + "/billing-cycles/" + cycle);
+    expect(
+      parseCreditRead(billing.data, {
+        kind: "billing-cycles",
+        cardId: card,
+        id: cycle,
+      }),
+    ).toMatchObject({
+      remainingAmount: "100",
+      statementAmount: "100",
+      minimumDue: "5",
+    });
+    const balance = await decode(
+      '{"availablePoints":2e1,"availableValue":5e0}',
+      api + "/rewards",
+    );
+    expect(
+      parseCreditRead(balance.data, { kind: "rewards", cardId: card }),
+    ).toEqual({ availablePoints: 20, availableValue: "5" });
+  });
   it("preserves exact numeric tokens and rejects quoted money", async () => {
     const request = vi.fn(async () => ({
       status: 200,
@@ -431,6 +584,41 @@ describe("confirmed credit receipts", () => {
       receipt("limit-requests", { ...body, reason: "Travel" }, data, 201),
     ).toBeNull();
   });
+  it.each([
+    ["100", "10.25", "20.50"],
+    ["0.0005", "0", "10.25"],
+    ["12.3456", "1.27", "11.52"],
+    ["10", "1.03", "11.28"],
+  ])(
+    "checks the exact fee and gross credit bound at %s percent",
+    (appliedFeeRate, feeAmount, gross) => {
+      const body = { ...purchase, isInternational: true };
+      const data = {
+        ...purchaseResult,
+        ...body,
+        appliedFeeRate,
+        feeAmount,
+        creditBalanceAppliedAmount: gross,
+      };
+      expect(receipt("purchases", body, data)).toEqual(data);
+      expect(
+        receipt("purchases", body, { ...data, feeAmount: "0.01" }),
+      ).toBeNull();
+      expect(
+        receipt("purchases", body, {
+          ...data,
+          creditBalanceAppliedAmount: "20.51",
+        }),
+      ).toBeNull();
+      expect(receipt("purchases", body, { ...data, cardId: cycle })).toBeNull();
+      expect(
+        receipt("purchases", body, { ...data, amount: "10.24" }),
+      ).toBeNull();
+      expect(
+        receipt("purchases", purchase, { ...data, isInternational: false }),
+      ).toBeNull();
+    },
+  );
   it("rejects mismatched fees, charges, allocations, points and accounts", () => {
     for (const change of [
       { amount: 10 },

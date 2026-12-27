@@ -182,11 +182,13 @@ async function open(page, name) {
   await click(page, name);
   await click(dialog(page), "Review");
 }
-async function purchaseReview(page) {
+async function purchaseReview(page, international = false) {
   await click(page, "Simulate purchase");
   await fill(page, "Amount (INR)", "10.25");
   await fill(page, "Merchant name", purchase.merchantName);
   await fill(page, "Merchant category", purchase.merchantCategory);
+  if (international)
+    await page.getByLabel("International purchase", { exact: true }).check();
   await click(page, "Review");
 }
 const wirePurchase = { ...purchase, amount: 10.25, pin: purchasePin };
@@ -882,5 +884,236 @@ test("credit list failure leaves debit cards available and can be retried", asyn
   await expect(
     page.getByText("Credit card ending in 0101", { exact: true }),
   ).toBeVisible();
+  await accessibility(page);
+});
+const internationalResult = {
+  ...wireResult,
+  isInternational: true,
+  feeAmount: 1.03,
+  outstandingAmount: 111.28,
+  availableCredit: 888.72,
+};
+function rawReply(r, data) {
+  return r.fulfill({
+    status: 200,
+    body: JSON.stringify(data),
+    headers: {
+      "content-type": "application/json",
+      "cache-control": "no-store",
+      date: new Date().toUTCString(),
+    },
+  });
+}
+async function retryPurchase(page) {
+  await click(page, "Check bank status");
+  await click(dialog(page), "Check bank status");
+  await pinConfirm(page, "Retry same request");
+}
+for (const lost of [false, true]) {
+  test(
+    "raw exponent receipt " +
+      (lost ? "after explicit recovery" : "on first response"),
+    async ({ page, backend }) => {
+      const bank = setup(backend);
+      const keys = [];
+      let postings = 0;
+
+      const snapshot = {
+        ...internationalResult,
+        appliedFeeRate: JSON.rawJSON("1E+1"),
+      };
+      backend.handlers.set(root + "/purchases", async (r) => {
+        keys.push(
+          await write(
+            r,
+            { ...wirePurchase, isInternational: true },
+            "POST",
+            true,
+          ),
+        );
+        if (keys.at(-1) !== keys[0]) {
+          postings++;
+          bank.card = creditView({
+            outstandingAmount: 122.56,
+            availableCredit: 877.44,
+          });
+          return rawReply(r, {
+            ...snapshot,
+            transactionReference: "FT-" + cardId(406),
+            outstandingAmount: 122.56,
+            availableCredit: 877.44,
+          });
+        }
+        if (keys.length === 1) {
+          postings++;
+          bank.card = creditView({
+            outstandingAmount: 111.28,
+            availableCredit: 888.72,
+          });
+          if (lost) return r.abort();
+        }
+        return rawReply(r, snapshot);
+      });
+      await page.goto(route);
+      await purchaseReview(page, true);
+      await expect(
+        dialog(page).getByLabel("Credit card PIN", { exact: true }),
+      ).toBeVisible();
+      await accessibility(page);
+      await fill(page, "Credit card PIN", purchasePin);
+      await button(dialog(page), "Confirm").press("Enter");
+      if (lost) {
+        await expect(page.getByText(/Result not confirmed/)).toBeVisible();
+        await expect(button(page, "Block card")).toBeDisabled();
+        expect(keys).toHaveLength(1);
+        await retryPurchase(page);
+      }
+      await expect(page.getByText("Purchase confirmed")).toBeVisible();
+      await expect(button(page, "Block card")).toBeEnabled();
+      await expect(
+        page.getByText("Sample Store · GENERAL · 10% fee"),
+      ).toBeVisible();
+      await expect(
+        page.getByText(internationalResult.transactionReference, {
+          exact: false,
+        }),
+      ).toBeVisible();
+      await click(page, "Show balances");
+      for (const amount of ["1.03", "10.25", "111.28", "888.72"])
+        await expect(
+          page.getByRole("region", { name: "Last confirmed action" }),
+        ).toContainText(amount);
+      expect(keys).toEqual(lost ? [keys[0], keys[0]] : [keys[0]]);
+      expect(postings).toBe(1);
+      if (lost) {
+        await purchaseReview(page, true);
+        await pinConfirm(page);
+        await expect(
+          page.getByText("FT-" + cardId(406), { exact: false }),
+        ).toBeVisible();
+        expect(keys).toHaveLength(3);
+        expect(keys[2]).not.toBe(keys[0]);
+        expect(postings).toBe(2);
+      }
+    },
+  );
+}
+test("invalid exponent stays unresolved without automatic replay or replacing the prior receipt", async ({
+  page,
+  backend,
+}) => {
+  setup(backend);
+  const keys = [];
+  backend.handlers.set(root + "/purchases", async (r) => {
+    const international = keys.length > 0;
+    keys.push(
+      await write(
+        r,
+        { ...wirePurchase, isInternational: international },
+        "POST",
+        true,
+      ),
+    );
+    if (!international) return reply(r, wireResult);
+    return rawReply(r, {
+      ...internationalResult,
+      transactionReference: "FT-" + cardId(406),
+      appliedFeeRate: JSON.rawJSON("1.00000000000000000001e1"),
+    });
+  });
+  await page.goto(route);
+  await purchaseReview(page);
+  await pinConfirm(page);
+  await expect(page.getByText("Purchase confirmed")).toBeVisible();
+  await purchaseReview(page, true);
+  await pinConfirm(page);
+  await expect(page.getByText(/Result not confirmed/)).toBeVisible();
+  await expect(button(page, "Block card")).toBeDisabled();
+  await expect(
+    page.getByText(wireResult.transactionReference, { exact: false }),
+  ).toBeVisible();
+  await expect(
+    page.getByText("FT-" + cardId(406), { exact: false }),
+  ).toHaveCount(0);
+  expect(keys).toHaveLength(2);
+  await retryPurchase(page);
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(page.getByText(/Result not confirmed/)).toBeVisible();
+  expect(keys).toEqual([keys[0], keys[1], keys[1]]);
+  expect(keys[0]).not.toBe(keys[1]);
+});
+test("raw exponent purchase history and reward values stay exact on refresh", async ({
+  page,
+  backend,
+}) => {
+  setup(backend);
+  const entry = {
+    ...internationalResult,
+    appliedFeeRate: JSON.rawJSON("1E+1"),
+    feeAmount: JSON.rawJSON("103e-2"),
+    failureCode: null,
+  };
+  for (const key of [
+    "cardId",
+    "availableCredit",
+    "outstandingAmount",
+    "paymentMethod",
+  ])
+    delete entry[key];
+  const declined = {
+    ...entry,
+    status: "FAILED",
+    transactionReference: "FT-" + cardId(404),
+    feeAmount: 0,
+    failureCode: "INSUFFICIENT_AVAILABLE_CREDIT",
+  };
+  backend.handlers.set(root + "/transactions", (r) =>
+    rawReply(r, pageOf([entry, declined])),
+  );
+  backend.handlers.set(root + "/rewards", (r) =>
+    rawReply(r, {
+      availablePoints: JSON.rawJSON("2e1"),
+      availableValue: JSON.rawJSON("5E+0"),
+    }),
+  );
+  backend.handlers.set(root + "/rewards/history", (r) =>
+    rawReply(
+      r,
+      pageOf([
+        {
+          rewardId: cardId(121),
+          eventType: "EARN",
+          points: 20,
+          value: JSON.rawJSON("500e-2"),
+          inrPerPoint: JSON.rawJSON("25e-2"),
+          earningRate: JSON.rawJSON("1E+1"),
+          purchaseTransactionId: cardId(122),
+          expiresAt: "2038-01-01T00:00:00Z",
+          createdAt: time,
+        },
+      ]),
+    ),
+  );
+  await page.goto(route + "/transactions");
+  await click(page, "Show balances");
+  await page.locator("summary").first().click();
+  await expect(page.getByRole("article").first()).toContainText("10%");
+  await expect(page.getByRole("article").first()).toContainText("1.03");
+  await page.locator("summary").last().click();
+  await expect(page.getByRole("article").last()).toContainText(
+    "Insufficient available credit",
+  );
+  await expect(page.getByRole("article").last()).toContainText("10%");
+  await click(page, "Refresh records");
+  await expect(page.getByRole("article").first()).toContainText("1.03");
+  await page.goto(route + "/rewards");
+  await click(page, "Show balances");
+  const balance = page.locator("dl").filter({ hasText: "Available points" });
+  await expect(balance).toContainText("20");
+  await expect(balance).toContainText("₹5.00");
+  await page.locator("summary").click();
+  await expect(page.getByRole("article")).toContainText("0.25");
+  await expect(page.getByRole("article")).toContainText("Earning rate");
+  await expect(page.getByText("10", { exact: true })).toBeVisible();
   await accessibility(page);
 });

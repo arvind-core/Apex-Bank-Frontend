@@ -301,7 +301,16 @@ export function creditWriteSpec({ path, method, body, headers }) {
   }
   return null;
 }
+export const creditIntegerFields = new Set([
+  "points",
+  "availablePoints",
+  "page",
+  "pageSize",
+  "totalElements",
+  "totalPages",
+]);
 export const creditNumericFields = new Set([
+  ...creditIntegerFields,
   "creditLimit",
   "availableCredit",
   "outstandingAmount",
