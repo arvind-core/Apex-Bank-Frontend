@@ -13,6 +13,7 @@ import {
   privateUpiWrite,
   waitingUntil,
 } from "./upi-operation";
+import { pinWait, blockPin, observePinWait } from "./payment-session";
 import { pinSchema } from "./upi-contract";
 
 const instant = z.iso
@@ -207,6 +208,9 @@ export function createCustomerUpiPin() {
     if (!signal || signal.aborted || scope?.signal === signal) return;
     const active = { store, identity, signal };
     scope = active;
+    observePinWait(signal, (changeRetryAt) => {
+      if (scope === active) publish({ changeRetryAt, blockNotice: true });
+    });
     window.addEventListener("focus", expire);
     window.addEventListener("pageshow", expire);
     document.addEventListener("visibilitychange", expire);
@@ -227,7 +231,8 @@ export function createCustomerUpiPin() {
 
   const blocked = (action) =>
     view.retryAt > Date.now() ||
-    (action === "change" && view.changeRetryAt > Date.now());
+    (action === "change" &&
+      Math.max(view.changeRetryAt, pinWait(scope?.signal)) > Date.now());
 
   function choose(action, route) {
     if (!scope || work || !pinActions.includes(action) || blocked(action))
@@ -375,12 +380,13 @@ export function createCustomerUpiPin() {
       const status = response.error?.status;
       const code = response.error?.code;
       const retryAt = waitingUntil(response);
-      if (code === "UPI_PIN_TEMPORARILY_BLOCKED" && status === 429)
+      if (code === "UPI_PIN_TEMPORARILY_BLOCKED" && status === 429) {
+        blockPin(signal, retryAt);
         publish({
           blockNotice: true,
           changeRetryAt: Math.max(view.changeRetryAt, retryAt),
         });
-      else if (retryAt) publish({ retryAt: Math.max(view.retryAt, retryAt) });
+      } else if (retryAt) publish({ retryAt: Math.max(view.retryAt, retryAt) });
 
       if (stage === "complete" && job.finalDispatched) {
         const knownUnavailable =

@@ -10,6 +10,7 @@ export { createCustomerClosure } from "./closure-operation";
 export { createCustomerUpi } from "./upi-operation";
 export { createCustomerUpiPin } from "./upi-pin-operation";
 export { UpiPage } from "./upi-page";
+export { MoneyRequests, ScheduledPayments } from "./instruction-page";
 export { PayPage } from "./pay-page";
 export { BeneficiariesPage } from "./beneficiaries-page";
 export { createCustomerPayments } from "./payment-operation";

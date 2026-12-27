@@ -1,6 +1,10 @@
 import { lazy, Suspense } from "react";
 import { createBrowserRouter } from "react-router";
 import { Landing } from "@/features/public";
+import {
+  moneyRequestsPath,
+  scheduledPaymentsPath,
+} from "@/shared/navigation/customer-paths";
 import { authRoutes, securityPath } from "./paths";
 import { RoleGate } from "./session-view";
 import {
@@ -27,6 +31,8 @@ const Accounts = defer(customer, "Accounts");
 const AccountDetails = defer(customer, "AccountDetails");
 const OpenAccount = defer(customer, "OpenAccount");
 const UpiPage = defer(customer, "UpiPage");
+const MoneyRequests = defer(customer, "MoneyRequests");
+const ScheduledPayments = defer(customer, "ScheduledPayments");
 const PayPage = defer(customer, "PayPage");
 const BeneficiariesPage = defer(customer, "BeneficiariesPage");
 const ManagerDashboard = defer(manager, "Dashboard");
@@ -151,6 +157,18 @@ export function buildRoutes({ theme, session, assignmentSource, avatar }) {
           page("accounts", Accounts, "Accounts", "Accounts"),
           page("upi", UpiPage, "UPI management", "UPI management"),
           page("pay", PayPage, "Pay & transfer", "Pay & transfer"),
+          page(
+            moneyRequestsPath.slice("/customer/".length),
+            MoneyRequests,
+            "Money requests",
+            "Money requests",
+          ),
+          page(
+            scheduledPaymentsPath.slice("/customer/".length),
+            ScheduledPayments,
+            "Scheduled payments",
+            "Scheduled payments",
+          ),
           page(
             "beneficiaries",
             BeneficiariesPage,

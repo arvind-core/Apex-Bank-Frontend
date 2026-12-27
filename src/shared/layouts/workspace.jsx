@@ -21,7 +21,7 @@ function NavigationItems({ items, close }) {
         <span>{label}</span>
       </>
     );
-    if (to && also === pathname) {
+    if (to && [also].flat().includes(pathname)) {
       return (
         <Link
           key={label}

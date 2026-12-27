@@ -1,6 +1,19 @@
 import { apiError } from "@/shared/http/errors";
 import { clockSample, waitingUntil } from "./upi-operation";
 
+const pinWaits = new WeakMap();
+const pinListeners = new WeakMap();
+export function observePinWait(signal, notify) {
+  pinListeners.set(signal, notify);
+  if (pinWait(signal) > Date.now()) notify(pinWait(signal));
+}
+export const pinWait = (signal) => pinWaits.get(signal) ?? 0;
+export function blockPin(signal, retryAt) {
+  if (signal && !signal.aborted && retryAt > pinWait(signal)) {
+    pinWaits.set(signal, retryAt);
+    pinListeners.get(signal)?.(retryAt);
+  }
+}
 const errors = {
   PAYMENT_QUOTE_REVIEW_REQUIRED:
     "The bank requires a new quote. Verify the recipient and review the updated payment.",
@@ -78,13 +91,22 @@ export function createPaymentSession() {
       { once: true },
     );
   }
-  const wait = (path) => waits.get(path) ?? 0;
-  async function send(active, request, signal, returnPath, guard, onDispatch) {
+  const wait = (path) =>
+    path === "pin" ? pinWait(scope?.signal) : (waits.get(path) ?? 0);
+  async function send(
+    active,
+    request,
+    signal,
+    returnPath,
+    guard,
+    onDispatch,
+    prepareDispatch,
+  ) {
     const { path } = request;
+    const needsPin = Boolean(request.body?.upiPin);
     let started;
     const blocked = () =>
-      wait(path) > Date.now() ||
-      (request.body?.upiPin && wait("pin") > Date.now());
+      wait(path) > Date.now() || (needsPin && wait("pin") > Date.now());
     const allowed = () =>
       scope === active && !signal.aborted && !blocked() && guard();
     if (!allowed()) return { notDispatched: true };
@@ -98,6 +120,7 @@ export function createPaymentSession() {
               audience: "customer",
               returnPath,
               reauthenticate: "check-payments",
+              prepareDispatch,
               beforeDispatch: () => {
                 if (!allowed()) return false;
                 started = clockSample();
@@ -119,8 +142,13 @@ export function createPaymentSession() {
     const retryAt = waitingUntil(result);
     if (retryAt) {
       const key =
-        result.error.code === "UPI_PIN_TEMPORARILY_BLOCKED" ? "pin" : path;
-      waits.set(key, Math.max(wait(key), retryAt));
+        needsPin &&
+        result.error.status === 429 &&
+        result.error.code === "UPI_PIN_TEMPORARILY_BLOCKED"
+          ? "pin"
+          : path;
+      if (key === "pin") blockPin(active.signal, retryAt);
+      else waits.set(key, Math.max(wait(key), retryAt));
     }
     return { ...result, started, notDispatched: !started };
   }

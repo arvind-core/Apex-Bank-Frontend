@@ -45,6 +45,8 @@ export async function readCustomer(
   }
 
   const scoped = [
+    "customerInstructions",
+    "customerInstruction",
     "customerUpis",
     "customerBeneficiaries",
     "customerBeneficiary",
@@ -64,6 +66,7 @@ export async function readCustomer(
     waits.delete(path);
   }
 
+  const started = { wall: Date.now(), mono: monotonic() };
   const result = await baseQuery({
     path,
     method: "GET",
@@ -75,7 +78,7 @@ export async function readCustomer(
     return { error: apiError("CANCELLED") };
   let data =
     result.meta?.status === 200 && !api.signal.aborted
-      ? parse(result.data)
+      ? parse(result.data, { ...started, serverDate: result.meta.serverDate })
       : null;
   if (data) {
     if (
@@ -129,7 +132,12 @@ export async function readCustomer(
     Number.isSafeInteger(retryAt) &&
     retryAt > Date.now();
   const error = {
-    ...apiError(status),
+    ...apiError(
+      status,
+      ["customerInstructions", "customerInstruction"].includes(api.endpoint)
+        ? { code: result.error?.code }
+        : undefined,
+    ),
     ...((scoped ? scopedWait : retryAt) && { retryAt }),
   };
   if (scopedWait) {
@@ -264,7 +272,16 @@ export async function freshCustomerSnapshot(
   // After invalidation, a newly started detail read can already be underway.
   if (pending && !join) await pending;
   if (signal.aborted) return {};
-  const result = await freshCustomerRead(store, name, arg);
+  let result = await freshCustomerRead(store, name, arg);
+  if (signal.aborted) return {};
+  // Delayed tag invalidation can replace the joined read as it settles.
+  // Follow that refetch only for post-refresh checks, never for a preflight.
+  if (join) {
+    const newer = store.dispatch(
+      customerApi.util.getRunningQueryThunk(name, arg),
+    );
+    if (newer && newer.requestId !== result.requestId) result = await newer;
+  }
   const current = customerApi.endpoints[name].select(arg)(store.getState());
   if (
     signal.aborted ||
@@ -312,6 +329,11 @@ export function refreshCustomerReads(
     ["customerDashboard", tag("CustomerDashboard", userId)],
     ["customerAccounts", tag("CustomerAccounts", userId)],
   ];
+  if (!paymentSignal && customerApi.endpoints.customerInstructions)
+    targets.push(
+      ["customerInstructions", tag("CustomerInstructions", userId)],
+      ["customerInstruction", tag("CustomerInstructions", userId)],
+    );
   if (
     !paymentSignal &&
     customerApi.endpoints.customerUpis &&

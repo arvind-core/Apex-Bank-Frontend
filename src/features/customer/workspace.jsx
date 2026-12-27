@@ -14,6 +14,8 @@ import {
   accountsPath,
   payPath,
   beneficiariesPath,
+  moneyRequestsPath,
+  scheduledPaymentsPath,
 } from "@/shared/navigation/customer-paths";
 import { CustomerContext, emptyFilters } from "./workspace-context";
 import "./customer.css";
@@ -21,7 +23,12 @@ import "./customer.css";
 const customerNav = [
   { label: "Home", icon: House, to: "/customer/dashboard" },
   { label: "Accounts", icon: Wallet, to: accountsPath, end: false },
-  { label: "Pay", icon: ArrowLeftRight, to: payPath, also: beneficiariesPath },
+  {
+    label: "Pay",
+    icon: ArrowLeftRight,
+    to: payPath,
+    also: [beneficiariesPath, moneyRequestsPath, scheduledPaymentsPath],
+  },
   { label: "History", icon: History },
   { label: "Cards", icon: CreditCard },
   { label: "Loans", icon: Landmark },

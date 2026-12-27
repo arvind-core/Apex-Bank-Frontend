@@ -1,6 +1,8 @@
 export const accountsPath = "/customer/accounts";
 export const accountOpeningPath = accountsPath + "/open";
 export const upiPagePath = "/customer/upi";
+export const moneyRequestsPath = "/customer/money-requests";
+export const scheduledPaymentsPath = "/customer/scheduled-payments";
 export const payPath = "/customer/pay";
 export const beneficiariesPath = "/customer/beneficiaries";
 

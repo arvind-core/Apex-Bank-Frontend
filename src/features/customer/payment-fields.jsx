@@ -57,6 +57,7 @@ export function RecipientFields({
   disabled,
   cancel,
   adding,
+  payer,
 }) {
   const form = useForm({ resolver: zodResolver(recipientSchemas[method]) });
   const errors = form.formState.errors;
@@ -91,7 +92,11 @@ export function RecipientFields({
       ))}
       <div className="customer-actions">
         <Button type="submit" disabled={busy || disabled}>
-          {adding ? "Verify recipient and send code" : "Verify recipient"}
+          {payer
+            ? "Verify payer"
+            : adding
+              ? "Verify recipient and send code"
+              : "Verify recipient"}
         </Button>
         <Button variant="secondary" onClick={cancel}>
           {busy ? "Cancel verification" : "Back"}

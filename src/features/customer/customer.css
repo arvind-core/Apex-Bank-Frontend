@@ -632,6 +632,29 @@
   white-space: normal;
 }
 
+.instruction-page,
+.instruction-row,
+.instruction-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  min-width: 0;
+}
+.instruction-row {
+  border-top: 1px solid var(--border);
+  padding-top: 16px;
+}
+.instruction-row .button {
+  justify-self: start;
+}
+.instruction-page .button {
+  white-space: normal;
+}
+@media (min-width: 600px) {
+  .instruction-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 .payment-flow,
 .payment-form,
 .payment-methods {

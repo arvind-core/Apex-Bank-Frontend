@@ -6,6 +6,8 @@ import {
   upiPagePath,
   beneficiariesPath,
   payPath,
+  moneyRequestsPath,
+  scheduledPaymentsPath,
 } from "@/shared/navigation/customer-paths";
 
 export const dashboards = {
@@ -48,6 +50,8 @@ export function safeReturnPath(path, role) {
       path === accountOpeningPath ||
       path === upiPagePath ||
       path === payPath ||
+      path === moneyRequestsPath ||
+      path === scheduledPaymentsPath ||
       path === beneficiariesPath ||
       accountIdFromPath(path)
       ? path

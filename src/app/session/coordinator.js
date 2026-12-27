@@ -3,6 +3,7 @@ import {
   isPaymentApi,
   isPaymentRead,
   isPaymentWrite,
+  isInstructionPath,
 } from "@/shared/http/payment-paths";
 import {
   closurePath,
@@ -684,7 +685,18 @@ export function createSessionCoordinator({
       (args.method ?? "GET") === "GET" &&
       args.replay === "safe-read" &&
       !args.path.startsWith("/auth/");
-    if (!safeRead || !response.invalidBearer) return response;
+    const finishRead = (result, credential) => {
+      if (
+        result.error?.status === 401 &&
+        isInstructionPath(args.path) &&
+        current(stamp) &&
+        state().revision === credential.revision
+      )
+        deny(credential.audience);
+      return result;
+    };
+    if (!safeRead || !response.invalidBearer)
+      return finishRead(response, initial);
     if (combined.aborted || !current(stamp)) return cancelled();
     if (state().revision === initial.revision) {
       await waitFor(renew(initial.audience, initial.identity), combined);
@@ -697,13 +709,14 @@ export function createSessionCoordinator({
       !sameIdentity(initial.identity, renewed.identity)
     )
       return response;
-    return checkProtectedResponse(
+    const result = checkProtectedResponse(
       args,
       await request(requestArgs, renewed.accessToken),
       renewed,
       stamp,
       combined,
     );
+    return finishRead(result, renewed);
   }
 
   return {

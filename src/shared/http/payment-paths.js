@@ -4,6 +4,21 @@ import { validUpiPin } from "./upi-paths";
 import { codeSchema } from "@/shared/verification/email-code";
 
 export const beneficiaries = "/beneficiaries";
+export const moneyRequests = "/money-requests";
+export const schedules = "/scheduled-payments";
+export const isInstructionPath = (path) =>
+  typeof path === "string" &&
+  [moneyRequests, schedules].some(
+    (base) => path === base || path.startsWith(base + "/"),
+  );
+export const instructionPath = (base, id) =>
+  [moneyRequests, schedules].includes(base) && isCanonicalUuid(id)
+    ? base + "/" + id
+    : null;
+export const isAcceptance = (path) =>
+  typeof path === "string" &&
+  path.startsWith(moneyRequests + "/") &&
+  path === instructionPath(moneyRequests, path.split("/")[2]) + "/accept";
 export const transfers = "/transfers";
 export const paymentPaths = Object.freeze({
   ACCOUNT_IFSC: transfers + "/account-ifsc",
@@ -16,12 +31,15 @@ export const paymentPath = (method) =>
 export const beneficiaryPath = (id) =>
   isCanonicalUuid(id) ? beneficiaries + "/" + id : null;
 export const challengePath = (base, id) =>
-  [beneficiaries, transfers].includes(base) && isCanonicalUuid(id)
+  [beneficiaries, transfers, moneyRequests, schedules].includes(base) &&
+  isCanonicalUuid(id)
     ? base + "/challenges/" + id + "/verify"
     : null;
 export const isPaymentApi = (path) =>
   typeof path === "string" &&
-  /^\/(?:api\/v1\/)?(?:transfers|beneficiaries)(?:[^\w-]|$)/i.test(path);
+  /^\/(?:api\/v1\/)?(?:transfers|beneficiaries|money-requests|scheduled-payments)(?:[^\w-]|$)/i.test(
+    path,
+  );
 export const isTransferWrite = (path) =>
   Object.values(paymentPaths).includes(path);
 export const isBeneficiaryDetail = (path) =>
@@ -61,10 +79,12 @@ export const strip = (value) => value.replace(padding, "");
 export const label = (max) =>
   z
     .string()
-    .max(max)
+    .refine((value) => value.length <= max)
     .refine(
       (value) =>
-        !/\p{Cc}/u.test(value) && strip(value) === value && value.length > 0,
+        !/[\p{Cc}\p{Cs}]/u.test(value) &&
+        strip(value) === value &&
+        value.length > 0,
     );
 export const nickname = label(80);
 export const remark = label(500);
@@ -85,6 +105,102 @@ const destinations = {
   OWN_ACCOUNT: [{ destinationAccountId: uuid }],
 };
 export const needsPin = (method) => method === "UPI" || method === "PHONE";
+export const calendarDay = z.iso
+  .date()
+  .refine((value) => !value.startsWith("0000"));
+export const scheduledTime = z
+  .string()
+  .refine(
+    (value) =>
+      calendarDay.safeParse(value.slice(0, 10)).success &&
+      /^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:00\+05:30$/.test(value),
+  );
+export const scheduleStates = ["SCHEDULED", "PROCESSING", "SUCCESS", "FAILED"];
+const paging = {
+  page: z.int().min(0).max(2147483647),
+  pageSize: z.literal(20),
+};
+const requestFilters = z.strictObject({
+  ...paging,
+  direction: z.enum(["INCOMING", "OUTGOING"]).optional(),
+  status: z.literal("PENDING").optional(),
+});
+export const scheduleFilters = z
+  .strictObject({
+    ...paging,
+    status: z.enum(scheduleStates).optional(),
+    sourceAccountId: uuid.optional(),
+    fromDate: calendarDay.optional(),
+    toDate: calendarDay.optional(),
+  })
+  .refine(({ fromDate, toDate }) => !fromDate || !toDate || fromDate <= toDate);
+const requestFields = {
+  requesterUpiId: uuid,
+  amount: positive,
+  remark: remark.optional(),
+};
+const requestBody = z.union([
+  z.strictObject({ ...requestFields, payerUpiId: upiAddress }),
+  z.strictObject({ ...requestFields, payerPhoneNumber: phoneNumber }),
+]);
+const scheduleBody = z.strictObject({
+  sourceAccountId: uuid,
+  sourceUpiId: upiAddress,
+  amount: positive,
+  scheduledAt: scheduledTime,
+  remark: remark.optional(),
+  recipient: z.discriminatedUnion("type", [
+    z.strictObject({ type: z.literal("UPI_ID"), value: upiAddress }),
+    z.strictObject({ type: z.literal("PHONE_NUMBER"), value: phoneNumber }),
+  ]),
+});
+const authorization = {
+  quoteId: uuid,
+  upiPin: z.string().refine(validUpiPin),
+  verificationChallengeId: uuid.optional(),
+};
+const keyed = z.strictObject({ "Idempotency-Key": uuid });
+function instructionWrite(path, method, body, headers) {
+  const id = path.split("/")[2];
+  if (
+    body !== undefined &&
+    (!body ||
+      Object.getPrototypeOf(body) !== Object.prototype ||
+      Object.values(body).includes(undefined))
+  )
+    return false;
+  if (method === "DELETE")
+    return (
+      path === instructionPath(schedules, id) &&
+      body === undefined &&
+      headers === undefined
+    );
+  if (method !== "POST") return false;
+  if (headers === undefined) {
+    if (path === schedules + "/quote")
+      return scheduleBody.safeParse(body).success;
+    if (
+      path.endsWith("/quote") &&
+      isAcceptance(path.slice(0, -"/quote".length))
+    )
+      return z.strictObject({ sourceAccountId: uuid }).safeParse(body).success;
+    return false;
+  }
+  if (!keyed.safeParse(headers).success) return false;
+  if (path === moneyRequests) return requestBody.safeParse(body).success;
+  if (path === schedules)
+    return scheduleBody.extend(authorization).safeParse(body).success;
+  if (isAcceptance(path))
+    return z
+      .strictObject({ sourceAccountId: uuid, ...authorization })
+      .safeParse(body).success;
+  return (
+    body === undefined &&
+    ["decline", "cancel"].some(
+      (action) => path === instructionPath(moneyRequests, id) + "/" + action,
+    )
+  );
+}
 export function isPaymentRead({
   path,
   method = "GET",
@@ -100,6 +216,15 @@ export function isPaymentRead({
     responseMedia !== undefined
   )
     return false;
+  if (typeof path !== "string") return false;
+  if (path === moneyRequests) return requestFilters.safeParse(params).success;
+  if (path === schedules) return scheduleFilters.safeParse(params).success;
+  if (
+    [moneyRequests, schedules].some(
+      (base) => path === instructionPath(base, path.split("/")[2]),
+    )
+  )
+    return params === undefined;
   if (isBeneficiaryDetail(path)) return params === undefined;
   return (
     path === beneficiaries &&
@@ -121,6 +246,9 @@ export function isPaymentWrite({
   responseMedia,
 }) {
   if (params !== undefined || responseMedia !== undefined) return false;
+  if (typeof path !== "string") return false;
+  if (isInstructionPath(path) && !path.includes("/challenges/"))
+    return instructionWrite(path, method, body, headers);
   if (isBeneficiaryDetail(path))
     return (
       headers === undefined &&
@@ -152,6 +280,7 @@ export function isPaymentWrite({
   if (path === challengePath("/" + base, id))
     return (
       Object.keys(body ?? {}).length === 1 &&
+      Object.hasOwn(body ?? {}, "code") &&
       codeSchema().safeParse(body).success
     );
   const rail = Object.keys(paymentPaths).find(
