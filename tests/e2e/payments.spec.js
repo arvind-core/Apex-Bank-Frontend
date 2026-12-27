@@ -283,20 +283,24 @@ async function review(page, method, fromSaved = false) {
   ).toBeVisible();
 }
 
+async function selectRecipient(page, method) {
+  await button(page, methods[method].label).click();
+  if (method === "ACCOUNT_IFSC") {
+    await page.getByLabel("Account number").fill(recipient.accountNumber);
+    await page.getByLabel("IFSC").fill(recipient.ifsc.toLowerCase());
+  } else if (method === "OWN_ACCOUNT")
+    await page.getByLabel("Destination account").selectOption(other);
+  else
+    await page
+      .getByLabel(methods[method].label)
+      .fill(Object.values(methods[method].verify)[0].toUpperCase());
+  await button(page, "Verify recipient").click();
+}
+
 async function fillPayment(page, method, fromSaved = false) {
   if (!fromSaved) {
     await page.goto(pay);
-    await button(page, methods[method].label).click();
-    if (method === "ACCOUNT_IFSC") {
-      await page.getByLabel("Account number").fill(recipient.accountNumber);
-      await page.getByLabel("IFSC").fill(recipient.ifsc.toLowerCase());
-    } else if (method === "OWN_ACCOUNT")
-      await page.getByLabel("Destination account").selectOption(other);
-    else
-      await page
-        .getByLabel(methods[method].label)
-        .fill(Object.values(methods[method].verify)[0].toUpperCase());
-    await button(page, "Verify recipient").click();
+    await selectRecipient(page, method);
   }
   await page.getByLabel("Source account").selectOption(id);
   await page.getByLabel("Amount (₹)").fill("15.25");
@@ -571,6 +575,56 @@ test("beneficiary details, nickname, removal and saved payment each use fresh ow
   await expect(page.getByText("No saved beneficiaries yet.")).toBeVisible();
 });
 
+test("Pay stays selected on direct beneficiary entry and through browser navigation", async ({
+  page,
+  backend,
+  isMobile,
+}) => {
+  ledger(backend);
+  backend.handlers.set(accountsApiPath, (route) => ok(route, accountPage([])));
+  const nav = page.getByRole("navigation", {
+    name: isMobile ? "Mobile workspace navigation" : "Workspace navigation",
+  });
+  const payLink = link(nav, "Pay");
+  const expectSelected = async (path) => {
+    await expect(page).toHaveURL(path);
+    await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+      path === saved ? "Beneficiaries" : "Pay & transfer",
+    );
+    await expect(payLink).toHaveAttribute("href", pay);
+    await expect(payLink).toHaveAttribute("aria-current", "page");
+    await expect(payLink).not.toHaveCSS(
+      "color",
+      await link(nav, "Home").evaluate((el) => getComputedStyle(el).color),
+    );
+    if (!isMobile) await expect(payLink).not.toHaveCSS("box-shadow", "none");
+  };
+  await page.goto(saved);
+  await expectSelected(saved);
+  await payLink.click();
+  await expectSelected(pay);
+  await link(page, "Manage beneficiaries").click();
+  await expectSelected(saved);
+  await page.goBack();
+  await expectSelected(pay);
+  await page.goForward();
+  await expectSelected(saved);
+  if (isMobile) {
+    await button(page, "More navigation").click();
+    const drawer = page.getByRole("dialog", { name: "More" });
+    await expect(link(drawer, "Pay")).toHaveAttribute("aria-current", "page");
+    await link(drawer, "Pay").press("Enter");
+    await expect(drawer).toBeHidden();
+    await expectSelected(pay);
+  }
+  await link(nav, "Home").click();
+  await expect(link(nav, "Home")).toHaveAttribute("aria-current", "page");
+  await expect(payLink).not.toHaveAttribute("aria-current");
+  await link(nav, "Accounts").click();
+  await expect(link(nav, "Accounts")).toHaveAttribute("aria-current", "page");
+  await expect(payLink).not.toHaveAttribute("aria-current");
+});
+
 test("navigation, back, pagination, cooling and hard denial", async ({
   page,
   backend,
@@ -830,6 +884,11 @@ test("phone photo grants are used only for an authorized JPEG and cleared on lea
   ledger(backend);
   const state = transfer(backend, "PHONE");
   await page.goto(pay);
+  await expect(button(page, "Mobile number")).toBeVisible();
+  const reviewPhone = async () => {
+    await selectRecipient(page, "PHONE");
+    await review(page, "PHONE", true);
+  };
   const path = "/api/v1/customer-profile-photos/view/" + "c".repeat(43);
   backend.privatePaths.add(path);
   const jpeg = await page.evaluate(
@@ -848,23 +907,52 @@ test("phone photo grants are used only for an authorized JPEG and cleared on lea
       body: Buffer.from(jpeg, "base64"),
     }),
   );
-  await review(page, "PHONE");
+  await reviewPhone();
   const avatar = page.locator("main img");
   await expect(avatar).toHaveAttribute("src", /^blob:/);
-  await button(page, "Start again").click();
+  const blob = await avatar.getAttribute("src");
+  await link(page, "Manage beneficiaries").click();
+  await expect(page).toHaveURL(saved);
   await expect(avatar).toHaveCount(0);
+  expect(
+    await page.evaluate(
+      (url) =>
+        fetch(url).then(
+          () => false,
+          () => true,
+        ),
+      blob,
+    ),
+  ).toBe(true);
+  await page.goBack();
+  await expect(button(page, "Mobile number")).toBeVisible();
   state.photo = { ...state.photo, url: "https://untrusted.invalid/grant" };
-  await review(page, "PHONE");
+  await reviewPhone();
   await expect(avatar).toHaveCount(0);
   await button(page, "Start again").click();
   state.photo = { ...state.photo, url: path };
   wire(backend, path, "GET", null, (route) =>
     route.fulfill({ contentType: "image/jpeg", body: "invalid" }),
   );
-  await review(page, "PHONE");
+  await reviewPhone();
   await expect(avatar).toHaveCount(0);
   await confirm(page, "PHONE");
   await expect(page.getByText(reference)).toBeVisible();
+  expect(backend.calls.filter((call) => call.path === refresh)).toHaveLength(1);
+  expect(
+    backend.calls.filter((call) => call.path.endsWith("/view/…")),
+  ).toHaveLength(2);
+  expect(
+    await page.evaluate(
+      (grant) =>
+        [
+          location.href,
+          ...Object.values(localStorage),
+          ...Object.values(sessionStorage),
+        ].some((value) => value.includes(grant)),
+      path.split("/").at(-1),
+    ),
+  ).toBe(false);
 });
 
 test("uncertain deletion asks for a current list before another change", async ({

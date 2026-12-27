@@ -21,15 +21,21 @@ function NavigationItems({ items, close }) {
         <span>{label}</span>
       </>
     );
+    if (to && also === pathname) {
+      return (
+        <Link
+          key={label}
+          to={to}
+          onClick={close}
+          title={label}
+          aria-current="page"
+        >
+          {content}
+        </Link>
+      );
+    }
     return to ? (
-      <NavLink
-        key={label}
-        end={end}
-        to={to}
-        onClick={close}
-        title={label}
-        aria-current={also === pathname ? "page" : undefined}
-      >
+      <NavLink key={label} end={end} to={to} onClick={close} title={label}>
         {content}
       </NavLink>
     ) : (
