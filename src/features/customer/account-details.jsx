@@ -7,6 +7,7 @@ import { formatBankDate } from "@/shared/format";
 import {
   accountIdFromPath,
   accountsPath,
+  cardsPath,
   payPath,
 } from "@/shared/navigation/customer-paths";
 import { Button } from "@/shared/ui/button";
@@ -186,6 +187,14 @@ function AccountDetailsPage({ accountId }) {
             {query.isFetching && account ? "Refreshing account details…" : ""}
           </span>
         </>
+      )}
+      {fresh && (
+        <section className="customer-panel">
+          <h2>Debit card</h2>
+          <Button asChild variant="secondary">
+            <Link to={cardsPath}>View Cards</Link>
+          </Button>
+        </section>
       )}
       {fresh && <AccountActivity account={account} />}
       {accountId && !accessDenied && (

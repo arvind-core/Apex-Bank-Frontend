@@ -1,3 +1,4 @@
+import { isCardApi, isCardRead, cardWriteSpec } from "@/shared/http/card-paths";
 import {
   isHistoryApi,
   isHistoryRead,
@@ -451,6 +452,7 @@ export function createSessionCoordinator({
     const upi = isUpiApiPath(args.path);
     const payment = isPaymentApi(args.path);
     const history = isHistoryApi(args.path);
+    if (isCardApi(args.path)) return skipped;
     const allowed = history
       ? audience === "customer" &&
         isStatementWrite(args) &&
@@ -500,6 +502,44 @@ export function createSessionCoordinator({
       deny(audience, false, reauthenticate);
       if (returnPath) returnTarget.remember(returnPath, identity.role);
       return cancelled();
+    }
+    return response;
+  }
+
+  async function customerCardWrite(
+    { identity, revision, guard, returnPath },
+    args,
+    signal,
+  ) {
+    const skipped = { ...cancelled(), notDispatched: true };
+    if (
+      identity?.role !== "CUSTOMER" ||
+      !signal ||
+      typeof guard !== "function" ||
+      !cardWriteSpec(args)
+    )
+      return skipped;
+    const scope = writeScope("customer", signal, identity);
+    if (!scope || renewal?.stamp === scope.stamp) return skipped;
+    const credential = scope.credential(() => {});
+    if (!credential || credential.revision !== revision || !guard())
+      return skipped;
+    const response = await request(
+      { ...args, signal: scope.combined },
+      credential.accessToken,
+      "CUSTOMER",
+    );
+    if (
+      !current(scope.stamp) ||
+      scope.combined.aborted ||
+      state().revision !== revision ||
+      expired(state()) ||
+      !guard()
+    )
+      return cancelled();
+    if (response.error?.status === 401) {
+      deny("customer", false, "check-cards");
+      if (returnPath) returnTarget.remember(returnPath, "CUSTOMER");
     }
     return response;
   }
@@ -669,6 +709,9 @@ export function createSessionCoordinator({
     if (signal?.aborted) return cancelled();
     if (initial.status !== "verified") return { error: apiError(401) };
     const history = isHistoryApi(args.path);
+    const card = isCardApi(args.path);
+    if (card && (initial.identity.role !== "CUSTOMER" || !isCardRead(args)))
+      return { error: apiError(403) };
     if (
       history &&
       (initial.identity.role !== "CUSTOMER" ||
@@ -701,7 +744,11 @@ export function createSessionCoordinator({
     const requestArgs = { ...args, signal: combined };
     const response = checkProtectedResponse(
       args,
-      await request(requestArgs, initial.accessToken),
+      await request(
+        requestArgs,
+        initial.accessToken,
+        ...(card ? [initial.identity.role] : []),
+      ),
       initial,
       stamp,
       combined,
@@ -713,7 +760,7 @@ export function createSessionCoordinator({
     const finishRead = (result, credential) => {
       if (
         result.error?.status === 401 &&
-        (history || isInstructionPath(args.path)) &&
+        (history || card || isInstructionPath(args.path)) &&
         current(stamp) &&
         state().revision === credential.revision
       )
@@ -744,7 +791,11 @@ export function createSessionCoordinator({
       return cancelled();
     const result = checkProtectedResponse(
       args,
-      await request(requestArgs, renewed.accessToken),
+      await request(
+        requestArgs,
+        renewed.accessToken,
+        ...(card ? [renewed.identity.role] : []),
+      ),
       renewed,
       stamp,
       combined,
@@ -759,6 +810,7 @@ export function createSessionCoordinator({
     acceptSignIn,
     passwordChangeRequest,
     protectedWriteRequest,
+    customerCardWrite,
     verifiedWorkSignal(identity) {
       synchronize();
       const active = state();

@@ -1,5 +1,5 @@
 import { accountDescription, useHistoryRoute, useList } from "./history-view";
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 import { Link, useLocation } from "react-router";
 import {
   ArrowLeftRight,
@@ -13,6 +13,8 @@ import { formatBankDate } from "@/shared/format";
 import { businessDay } from "@/shared/http/history-paths";
 import {
   accountPath,
+  cardIdFromPath,
+  debitCardHistoryPath,
   historyAccountPath,
   historyPath,
   statementsPath,
@@ -410,15 +412,23 @@ function Details({ item }) {
 }
 export function Transaction() {
   const path = useHistoryRoute();
-  const reference = useLocation().pathname.split("/").at(-1);
+  const { pathname, key } = useLocation();
+  const reference = pathname.split("/").at(-1);
   return path && path === transactionPath(reference) ? (
-    <TransactionPage key={reference} reference={reference} />
+    <TransactionPage key={key} reference={reference} />
   ) : (
     <InvalidPage />
   );
 }
 function TransactionPage({ reference }) {
-  const { userId } = useCustomer();
+  const { userId, historyMemory } = useCustomer();
+  const [from] = useState(() => historyMemory.back.get(reference));
+  useLayoutEffect(() => {
+    if (from && historyMemory.back.get(reference) === from)
+      historyMemory.back.delete(reference);
+  }, [from, historyMemory, reference]);
+  const cardId = cardIdFromPath(from);
+  const fromCard = cardId && from === debitCardHistoryPath(cardId);
   const query = useCustomerTransactionQuery(
     { userId, reference },
     { refetchOnMountOrArgChange: true },
@@ -426,7 +436,13 @@ function TransactionPage({ reference }) {
   return (
     <div className="customer-page">
       <header>
-        <BackLink />
+        {fromCard ? (
+          <Link className="customer-link" to={from}>
+            ← Back to card transactions
+          </Link>
+        ) : (
+          <BackLink />
+        )}
         <div className="customer-page-header">
           <h1>Transaction details</h1>
           <div className="customer-actions">

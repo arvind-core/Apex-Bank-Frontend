@@ -1,3 +1,4 @@
+import { isCardApi } from "@/shared/http/card-paths";
 import { isHistoryApi } from "@/shared/http/history-paths";
 import { bankApi } from "@/shared/http/api";
 import { apiError } from "@/shared/http/errors";
@@ -47,6 +48,7 @@ export async function readCustomer(
 
   const scoped =
     isHistoryApi(path) ||
+    isCardApi(path) ||
     [
       "customerInstructions",
       "customerInstruction",
@@ -158,7 +160,7 @@ export async function readCustomer(
     if (previous?.retryAt > error.retryAt) return { error: previous };
     waits.set(
       path,
-      isHistoryApi(path)
+      isHistoryApi(path) || isCardApi(path)
         ? { ...error, retryMono: monotonic() + retryAt - Date.now() }
         : error,
     );
@@ -352,6 +354,11 @@ export function refreshCustomerReads(
     targets.push(
       ["customerHistory", tag("CustomerHistory", userId)],
       ["customerTransaction", tag("CustomerHistory", userId)],
+    );
+  if (customerApi.endpoints.customerCards)
+    targets.push(
+      ["customerCards", tag("CustomerCards", userId)],
+      ["customerCardLimits", tag("CustomerCardLimits", userId)],
     );
   if (!paymentSignal && customerApi.endpoints.customerInstructions)
     targets.push(

@@ -6,6 +6,8 @@ import { Link } from "react-router";
 import { formatBankDate } from "@/shared/format";
 import {
   accountsPath,
+  cardsPath,
+  debitCardPath,
   historyPath,
   statementsPath,
   transactionPath,
@@ -133,6 +135,9 @@ export function Shortcuts({ upi }) {
             <Link to={statementsPath}>Statements</Link>
           </Button>
           <Button asChild variant="secondary">
+            <Link to={cardsPath}>Cards</Link>
+          </Button>
+          <Button asChild variant="secondary">
             <Link to={securityPath}>
               <ShieldCheck size={17} aria-hidden="true" />
               Security
@@ -216,6 +221,11 @@ export function RequestsAndDues({ snapshot }) {
                         : scheduledPaymentsPath
                     }
                   >
+                    {item.summary}
+                  </Link>
+                ) : item.requestType === "DEBIT_CARD_LIMIT" &&
+                  debitCardPath(item.cardId) ? (
+                  <Link className="text-link" to={debitCardPath(item.cardId)}>
                     {item.summary}
                   </Link>
                 ) : (

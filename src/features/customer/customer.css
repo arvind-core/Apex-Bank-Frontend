@@ -799,3 +799,88 @@
     flex: 1 1 100%;
   }
 }
+
+.debit-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  gap: 1rem;
+  padding: 0;
+  list-style: none;
+}
+
+.debit-grid-item {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.apex-debit {
+  display: grid;
+  gap: 0.75rem;
+  width: min(100%, 23rem);
+  min-height: 10.5rem;
+  padding: clamp(0.85rem, 4vw, 1.4rem);
+  background: #153b38;
+  color: #fff;
+  border: 1px solid #416d66;
+  border-radius: 1rem;
+}
+
+.apex-debit-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.apex-debit-number,
+.card-credential {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.07em;
+  overflow-wrap: anywhere;
+}
+
+.apex-debit-number {
+  font-size: clamp(0.95rem, 4vw, 1.35rem);
+  margin: 0;
+}
+
+.apex-debit-expiry {
+  font-size: 0.875rem;
+}
+
+.card-reference {
+  overflow-wrap: anywhere;
+}
+
+.card-fact-pair {
+  display: contents;
+}
+
+.card-check {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 2.75rem;
+}
+
+.card-filter-fields {
+  align-items: end;
+}
+
+.card-filter-fields .field {
+  min-width: min(100%, 9rem);
+}
+
+.card-revelation {
+  display: grid;
+  gap: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+@media print {
+  .card-revelation {
+    display: none;
+  }
+}

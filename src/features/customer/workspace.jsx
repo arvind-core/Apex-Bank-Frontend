@@ -12,6 +12,7 @@ import { useStore } from "react-redux";
 import { Workspace } from "@/shared/layouts/workspace";
 import {
   accountsPath,
+  cardsPath,
   historyPath,
   payPath,
   beneficiariesPath,
@@ -31,7 +32,7 @@ const customerNav = [
     also: [beneficiariesPath, moneyRequestsPath, scheduledPaymentsPath],
   },
   { label: "History", icon: History, to: historyPath, end: false },
-  { label: "Cards", icon: CreditCard },
+  { label: "Cards", icon: CreditCard, to: cardsPath, end: false },
   { label: "Loans", icon: Landmark },
   { label: "Pending requests", icon: ListChecks },
 ];
@@ -100,6 +101,8 @@ export function CustomerWorkspace({
         upiPin,
         payments,
         statementService,
+        session,
+        identity,
         historyMemory,
         avatar: props.avatar,
         securityPath: props.securityPath,

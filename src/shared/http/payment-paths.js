@@ -306,8 +306,12 @@ export function isPaymentWrite({
 }
 
 // Amounts remain canonical decimal text until this JSON boundary.
+export function exactNumericJson(body, field, schema) {
+  if (!Object.hasOwn(body, field)) return JSON.stringify(body);
+  const value = schema.parse(body[field]);
+  return JSON.stringify({ ...body, [field]: JSON.rawJSON(value) });
+}
+
 export function paymentJson(body) {
-  if (!Object.hasOwn(body, "amount")) return JSON.stringify(body);
-  const amount = positive.parse(body.amount);
-  return JSON.stringify({ ...body, amount: JSON.rawJSON(amount) });
+  return exactNumericJson(body, "amount", positive);
 }

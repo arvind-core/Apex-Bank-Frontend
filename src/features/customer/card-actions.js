@@ -1,0 +1,464 @@
+import {
+  cardWrites,
+  cardWritePath,
+  debitCardsApi,
+  limitFields,
+} from "@/shared/http/card-paths";
+import { instantMs } from "@/shared/http/history-paths";
+import { paise } from "@/shared/http/payment-receipt";
+import { bankNow } from "./history-queries";
+import {
+  currentCard,
+  parseCardAcknowledgment,
+  parseCardChallenge,
+  parseRevelation,
+} from "./card-contract";
+import { refreshCardReads } from "./card-queries";
+import { customerApi, freshCustomerRead } from "./queries";
+import { beforeEnd, clockSample } from "./upi-operation";
+
+const day = 86400000;
+const sessions = new WeakMap();
+export function cardSession(session, identity) {
+  const signal = session.verifiedWorkSignal(identity);
+  if (!signal || signal.aborted) return null;
+  if (!sessions.has(signal))
+    sessions.set(signal, {
+      operations: new Map(),
+      receipts: new Map(),
+      waits: new Map(),
+      starts: new WeakMap(),
+      listeners: new Set(),
+    });
+  return sessions.get(signal);
+}
+
+export function cardWait(service, intent) {
+  if (!service) return null;
+  if (intent.reveal) return service.waits.get("revelation");
+  const own = service.waits.get(intent.scope + "/" + intent.operation);
+  if (!["pin", "purchases"].includes(intent.operation)) return own;
+  const pin = service.waits.get(intent.cardId + "/pin");
+  if (!pin || !own) return pin ?? own;
+  return {
+    wall: Math.max(pin.wall, own.wall),
+    mono: Math.max(pin.mono, own.mono),
+  };
+}
+
+export function setCardRecord(service, scope, record) {
+  if (record) service.operations.set(scope, record);
+  else service.operations.delete(scope);
+  for (const notify of service.listeners) notify();
+}
+
+export const withinRetention = (record, now = clockSample()) =>
+  now.wall >= record.started.wall &&
+  now.wall - record.started.wall < day &&
+  now.mono - record.started.mono < day;
+export const isExpiredCard = (card) =>
+  instantMs(card.expiresAt) <= bankNow(card.clock);
+export const activeAccount = (account) =>
+  account?.status === "ACTIVE" &&
+  ["SAVINGS", "CURRENT"].includes(account.accountType);
+
+export function cardAllows(operation, card, account, list, body = {}) {
+  if (operation === "issue")
+    return (
+      activeAccount(account) &&
+      Array.isArray(list) &&
+      !list.some(
+        (item) =>
+          item.accountId === account.accountId && currentCard(item.status),
+      )
+    );
+  if (!card) return false;
+  if (operation === "replacement")
+    return (
+      activeAccount(account) &&
+      ["ACTIVE", "BLOCKED", "EXPIRED", "PERMANENTLY_UNUSABLE"].includes(
+        card.status,
+      ) &&
+      (!isExpiredCard(card) ||
+        ["EXPIRED", "PERMANENTLY_UNUSABLE"].includes(card.status)) &&
+      Array.isArray(list) &&
+      list.find((item) => item.accountId === card.accountId)?.cardId ===
+        card.cardId
+    );
+  if (isExpiredCard(card)) return false;
+  if (operation === "block")
+    return (
+      card.status === "ACTIVE" ||
+      (card.status === "BLOCKED" && ["LOST", "STOLEN"].includes(body.reason))
+    );
+  if (!activeAccount(account)) return false;
+  if (operation === "activate") return card.status === "ISSUED";
+  if (operation === "unblock") return card.status === "BLOCKED";
+  if (card.status !== "ACTIVE") return false;
+  if (operation === "number-reveal")
+    return card.activated && card.numberRevealAvailable === true;
+  if (operation === "cvv-reveal")
+    return card.activated && card.cvvRevealAvailable === true;
+  if (operation === "purchases")
+    return (
+      (!body.onlinePurchase || card.onlineEnabled) &&
+      (!body.isInternational || card.internationalEnabled)
+    );
+  return true;
+}
+
+export function cardReviewSnapshot(operation, card, account, body) {
+  if (operation === "issue") return account?.status;
+  if (!card) return undefined;
+  const relevant =
+    operation === "controls" || operation === "purchases"
+      ? [card.onlineEnabled, card.internationalEnabled]
+      : operation === "limit-requests"
+        ? [String(paise(card[limitFields[body.limitType]]))]
+        : [];
+  return JSON.stringify([
+    card.cardId,
+    card.accountId,
+    card.status,
+    card.activated,
+    card.expiresAt,
+    ...(operation === "block" ? [] : [account?.status]),
+    ...relevant,
+  ]);
+}
+
+async function snapshot(store, name, arg, signal) {
+  const running = store.dispatch(
+    customerApi.util.getRunningQueryThunk(name, arg),
+  );
+  if (running) await running;
+  if (signal.aborted) return null;
+  const result = await freshCustomerRead(store, name, arg);
+  return !signal.aborted && result.isSuccess && !result.data?.discarded
+    ? result.data
+    : null;
+}
+
+export async function readCardEvidence(
+  store,
+  intent,
+  signal,
+  recovery = false,
+) {
+  const { userId, cardId, accountId, operation } = intent;
+  const account =
+    operation === "block" && !recovery
+      ? null
+      : await snapshot(
+          store,
+          "customerAccountDetails",
+          { userId, accountId },
+          signal,
+        );
+  const card = cardId
+    ? await snapshot(store, "customerCard", { userId, cardId }, signal)
+    : null;
+  const list =
+    recovery || ["issue", "replacement"].includes(operation)
+      ? await snapshot(store, "customerCards", { userId }, signal)
+      : null;
+  if (signal.aborted || (cardId && card?.accountId !== accountId)) return null;
+  if (recovery && (!account || !list)) return null;
+  if (recovery && operation === "purchases") {
+    const read = store.dispatch(
+      customerApi.endpoints.customerCardTransactions.initiate(
+        { userId, cardId, filters: {} },
+        { forceRefetch: true, subscribe: false, refetchCachedPages: false },
+      ),
+    );
+    if (!(await read).isSuccess || signal.aborted) return null;
+  }
+  if (recovery && operation === "limit-requests") {
+    const read = store.dispatch(
+      customerApi.endpoints.customerCardLimits.initiate(
+        { userId },
+        { forceRefetch: true, subscribe: false, refetchCachedPages: false },
+      ),
+    );
+    if (!(await read).isSuccess || signal.aborted) return null;
+  }
+  return { account, card, list };
+}
+
+export function createCardIntent({ operation, card, account, body, userId }) {
+  const accountId = card?.accountId ?? account.accountId;
+  const safe = { ...body };
+  delete safe.pin;
+  delete safe.currentPin;
+  delete safe.newPin;
+  return Object.freeze({
+    operation,
+    userId,
+    scope: card?.cardId ?? accountId,
+    cardId: card?.cardId,
+    accountId,
+    body: Object.freeze(safe),
+    key:
+      operation === "issue" || cardWrites[operation].keyed
+        ? crypto.randomUUID()
+        : null,
+    requestId: cardWrites[operation]?.reveal ? crypto.randomUUID() : null,
+    reveal: Boolean(cardWrites[operation]?.reveal),
+    review: cardReviewSnapshot(operation, card, account, safe),
+    lastFour: card?.lastFour,
+    accountTail: account?.maskedAccountNumber?.slice(-4),
+  });
+}
+export const cardUnknown = (status) =>
+  ["CANCELLED", "NETWORK", "INVALID_RESPONSE", 401].includes(status) ||
+  status >= 500;
+
+const messages = {
+  CARD_ALREADY_ISSUED:
+    "The account already has a current debit card. Refresh Cards to view it.",
+  CARD_NOT_ELIGIBLE:
+    "The bank does not currently allow this action for the linked account.",
+  CARD_NOT_ACTIVE: "The card must be active.",
+  CARD_NOT_BLOCKED: "The bank no longer reports this card as blocked.",
+  CARD_EXPIRED: "The card expired. Refresh Card details.",
+  CARD_REPLACEMENT_NOT_ELIGIBLE:
+    "The bank does not currently allow replacement for this card.",
+  CARD_ONLINE_DISABLED: "Online purchases are off. Review Usage controls.",
+  CARD_INTERNATIONAL_DISABLED:
+    "International purchases are off. Review Usage controls.",
+  CARD_TRANSACTION_LIMIT_EXCEEDED:
+    "The purchase exceeds the bank’s per-transaction limit.",
+  CARD_MONTHLY_LIMIT_EXCEEDED: "The purchase exceeds the bank’s monthly limit.",
+  INSUFFICIENT_FUNDS:
+    "The linked account has insufficient funds for the debit.",
+  DEBIT_CARD_PIN_NOT_SET:
+    "The bank requires you to set a debit-card PIN first.",
+  INVALID_DEBIT_CARD_PIN: "The debit-card PIN was incorrect.",
+  PIN_OPERATION_BLOCKED:
+    "The bank temporarily blocked debit-card PIN operations.",
+  DEBIT_CARD_PIN_UNAVAILABLE:
+    "Debit-card PIN verification is temporarily unavailable.",
+  INVALID_CARD_LIMIT:
+    "The requested amount is outside the bank’s current limit policy.",
+  ACTIVE_LIMIT_REQUEST_EXISTS:
+    "The bank already has a pending request for this limit.",
+  DEBIT_CARD_PIN_ALREADY_SET:
+    "A debit-card PIN already exists. Choose Change PIN if you know it.",
+  STRONG_AUTHENTICATION_REQUIRED:
+    "Start again with fresh verification. For an existing PIN, choose Change PIN.",
+  CHALLENGE_EXPIRED: "The email verification expired. Start again.",
+  INVALID_CHALLENGE: "The bank could not verify this attempt. Start again.",
+  OTP_ATTEMPTS_EXCEEDED:
+    "The bank refused further attempts with this code. Start again.",
+  CARD_REVEAL_AUTHENTICATION_REQUIRED:
+    "Start with a current verified session and a new email code.",
+  CARD_REVEAL_NOT_ALLOWED:
+    "The bank no longer allows this disclosure. Refresh card details.",
+  CARD_REVEAL_UNAVAILABLE: "Protected disclosure is temporarily unavailable.",
+  VALIDATION_FAILED:
+    "The bank declined the submitted details. Check the values, including any configured PIN length.",
+  IDEMPOTENCY_CONFLICT:
+    "The bank could not match this operation to the retained request. Check your bank records.",
+};
+
+export async function executeCardStep({
+  store,
+  session,
+  service,
+  identity,
+  revision,
+  guard,
+  signal,
+  returnPath,
+  intent,
+  stage,
+  proof,
+  secrets = {},
+  recovery = false,
+}) {
+  const verify = stage === "verify";
+  const final = stage === "final";
+  const newMutation = !intent.reveal && (final || stage === "start");
+  const previous = service.operations.get(intent.scope);
+  if (
+    !guard() ||
+    previous?.stage === "sending" ||
+    (previous?.stage === "unknown" && (!recovery || previous.intent !== intent))
+  )
+    return {
+      message: "An unresolved card action needs attention before continuing.",
+    };
+  const wait = cardWait(service, intent);
+  const now = clockSample();
+  if (wait && (now.wall < wait.wall || now.mono < wait.mono))
+    return { message: "The bank asked you to wait before trying again." };
+  if (proof && !beforeEnd(proof.end))
+    return { message: "The email verification expired. Start again." };
+
+  const lock = {
+    stage: "sending",
+    intent: intent.reveal ? null : intent,
+    started: previous?.started ?? service.starts.get(intent) ?? now,
+  };
+  if (!intent.reveal) service.starts.set(intent, lock.started);
+  setCardRecord(service, intent.scope, lock);
+  try {
+    const evidence = await readCardEvidence(store, intent, signal, recovery);
+    if (!guard()) return {};
+    const { card, account, list } = evidence ?? {};
+    const allowed = cardAllows(
+      intent.operation,
+      card,
+      account,
+      list,
+      intent.body,
+    );
+    if (
+      !evidence ||
+      (!recovery &&
+        (!allowed ||
+          cardReviewSnapshot(intent.operation, card, account, intent.body) !==
+            intent.review)) ||
+      (recovery && (!intent.key || !withinRetention(lock)))
+    ) {
+      return {
+        message:
+          "The latest bank details differ from this review or are unavailable. Refresh and review again.",
+      };
+    }
+    if (proof && !beforeEnd(proof.end))
+      return { message: "The email verification expired. Start again." };
+    const body = verify
+      ? { code: secrets.code }
+      : {
+          ...intent.body,
+          ...secrets,
+          ...(intent.reveal && { requestId: intent.requestId }),
+          ...(final && { verificationChallengeId: proof.id }),
+        };
+    const args = {
+      path:
+        intent.operation === "issue"
+          ? debitCardsApi
+          : cardWritePath(
+              intent.cardId,
+              intent.operation,
+              verify ? proof.id : undefined,
+            ),
+      method:
+        intent.operation === "issue"
+          ? "POST"
+          : verify
+            ? "POST"
+            : cardWrites[intent.operation].method,
+      body,
+      ...(!verify &&
+        intent.key && { headers: { "Idempotency-Key": intent.key } }),
+    };
+    const started = clockSample();
+    const response = await session.customerCardWrite(
+      {
+        identity,
+        revision,
+        returnPath,
+        guard: () => guard() && (!proof || beforeEnd(proof.end)),
+      },
+      args,
+      signal,
+    );
+    if (service.operations.get(intent.scope) !== lock) return {};
+    const dispatched = !response.notDispatched;
+    if (response.retryAt && [429, 503].includes(response.error?.status)) {
+      const waitScope = intent.reveal
+        ? "revelation"
+        : ["PIN_OPERATION_BLOCKED", "DEBIT_CARD_PIN_UNAVAILABLE"].includes(
+              response.error.code,
+            )
+          ? intent.cardId + "/pin"
+          : intent.scope + "/" + intent.operation;
+      const observed = clockSample();
+      const known = service.waits.get(waitScope);
+      service.waits.set(waitScope, {
+        wall: Math.max(known?.wall ?? 0, response.retryAt),
+        mono: Math.max(
+          known?.mono ?? 0,
+          observed.mono + Math.max(0, response.retryAt - observed.wall),
+        ),
+      });
+    }
+    if (!response.error && guard()) {
+      if (
+        verify ||
+        response.status === 202 ||
+        (stage === "resend" && intent.reveal)
+      ) {
+        const challenge =
+          !final &&
+          parseCardChallenge(response, stage, started, proof, intent.reveal);
+        if (challenge) {
+          if (recovery && previous?.stage === "unknown")
+            setCardRecord(service, intent.scope, previous);
+          return { proof: challenge };
+        }
+      } else if (intent.reveal && final) {
+        const value = parseRevelation(
+          response,
+          intent.operation,
+          intent.lastFour,
+        );
+        const end = { wall: started.wall + 30000, mono: started.mono + 30000 };
+        if (value && beforeEnd(end)) return { value, end };
+      } else if (!intent.reveal) {
+        const result = parseCardAcknowledgment(response, intent);
+        if (result) {
+          const accepted = { stage: "confirmed", intent, result };
+          if (intent.operation === "purchases")
+            service.receipts.set(intent.scope, accepted);
+          setCardRecord(service, intent.scope, accepted);
+          refreshCardReads(store, intent, result);
+          return { result };
+        }
+      }
+    }
+    const status = response.error?.status ?? "INVALID_RESPONSE";
+    const code = response.error?.code;
+    if (newMutation && dispatched && cardUnknown(status)) {
+      setCardRecord(service, intent.scope, {
+        stage: "unknown",
+        intent,
+        started: lock.started,
+      });
+      refreshCardReads(store, intent);
+      return { unknown: true };
+    }
+    if (
+      dispatched &&
+      [403, 404, 409].includes(status) &&
+      (newMutation ||
+        ["ACCESS_DENIED", "CARD_NOT_FOUND", "CARD_REVEAL_NOT_ALLOWED"].includes(
+          code,
+        ))
+    )
+      refreshCardReads(store, intent);
+    if (intent.reveal && final)
+      return {
+        message:
+          "The credential was not displayed. Start a new attempt with a fresh email code.",
+      };
+    return {
+      keepChallenge:
+        ["verify", "resend"].includes(stage) &&
+        !!proof &&
+        (code === "INVALID_OTP" || status === 429),
+      message:
+        messages[code] ??
+        (verify && code === "INVALID_OTP"
+          ? "That email code was incorrect."
+          : response.error?.message) ??
+        "The bank returned an unexpected card response.",
+    };
+  } finally {
+    if (service.operations.get(intent.scope) === lock)
+      setCardRecord(service, intent.scope, previous ?? null);
+  }
+}

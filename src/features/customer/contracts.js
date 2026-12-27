@@ -1,3 +1,5 @@
+import { apiPrefix, isCanonicalUuid } from "@/shared/http/paths";
+import { debitCardApi } from "@/shared/http/card-paths";
 import * as z from "zod/mini";
 import { formatBankDate, formatInr } from "@/shared/format";
 import { isAccountId } from "@/shared/navigation/customer-paths";
@@ -256,6 +258,7 @@ const request = z.object({
   validTill: z.nullish(instant),
   direction: z.nullish(z.enum(["INCOMING", "OUTGOING"])),
   maskedHint: z.nullish(z.union([maskedAccount, maskedCard])),
+  navigation: z.optional(z.unknown()),
 });
 const activity = z.object({
   transactionReference: z
@@ -336,5 +339,18 @@ const dashboard = z
 
 export function parseDashboard(payload) {
   const result = z.safeParse(dashboard, payload);
-  return result.success ? result.data : null;
+  if (!result.success) return null;
+  const data = result.data;
+  data.pendingRequests.items = data.pendingRequests.items.map(
+    ({ navigation, ...item }) => {
+      const cardId = navigation?.cardId;
+      return item.requestType === "DEBIT_CARD_LIMIT" &&
+        item.status === "PENDING" &&
+        isCanonicalUuid(cardId) &&
+        navigation.detailPath === apiPrefix + debitCardApi(cardId)
+        ? { ...item, cardId }
+        : item;
+    },
+  );
+  return data;
 }
