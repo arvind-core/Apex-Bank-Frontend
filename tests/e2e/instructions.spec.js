@@ -436,6 +436,10 @@ test("acceptance requires a quote, purpose-bound email verification and a fresh 
   await submit(page, "Check/retry same instruction");
   await expect(heading(page, "Payment successful")).toBeVisible();
   await expect(page.getByText(paid().transactionId)).toBeVisible();
+  await expect(link(page, "View transaction details")).toHaveAttribute(
+    "href",
+    "/customer/history/transactions/" + paid().transactionId,
+  );
   expect(state.keys).toHaveLength(3);
   expect(new Set(state.keys).size).toBe(1);
   expect(
@@ -1229,6 +1233,13 @@ test("a dispatched acceptance and its unknown outcome keep schedule actions lock
   await expect(button(page, "Create schedule")).toBeDisabled();
   await expect(button(page, "View details")).toBeDisabled();
   await link(page, "Return to Money requests").click();
+  await expect(button(page, "Check/retry same instruction")).toBeEnabled();
+  backend.handlers.set("/api/v1/transactions", (route) =>
+    ok(route, accountPage([])),
+  );
+  await link(page, "Check transaction history").click();
+  await expect(page.getByText("No matching transactions")).toBeVisible();
+  await page.goBack();
   await expect(button(page, "Check/retry same instruction")).toBeEnabled();
   expect(state.keys).toHaveLength(1);
 });

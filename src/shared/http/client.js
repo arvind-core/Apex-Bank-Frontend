@@ -1,3 +1,14 @@
+import {
+  isHistoryApi,
+  isHistoryRead,
+  isStatementWrite,
+  isStatementFile,
+  fileMedia,
+  utc,
+  instantMs,
+  statements,
+} from "./history-paths";
+import { readFileError, readStatementFile } from "./statement-file";
 import axios, { AxiosHeaders } from "axios";
 import { apiError, retryTime } from "./errors";
 
@@ -56,6 +67,39 @@ function readJson(response, payment) {
   }
 }
 
+function historyRetry(response, json, path) {
+  const { status, headers } = response;
+  if (![429, 503].includes(status)) return 0;
+  const wall = Date.now();
+  const server = Date.parse(headers.date);
+  const now =
+    Number.isFinite(server) && new Date(server).toUTCString() === headers.date
+      ? server
+      : wall;
+  let delay = Math.max(0, retryTime(headers["retry-after"], now, true) - now);
+  const expected =
+    path === statements
+      ? "STATEMENT_REQUEST_LIMIT_REACHED"
+      : "STATEMENT_RESEND_LIMIT_REACHED";
+  const details = json?.details;
+  if (
+    status === 429 &&
+    json?.code === expected &&
+    (path === statements || path.endsWith("/resend")) &&
+    details &&
+    Object.keys(details).length === 2 &&
+    Number.isSafeInteger(details.retryAfterSeconds) &&
+    details.retryAfterSeconds >= 0 &&
+    details.retryAfterSeconds <= 86400 &&
+    utc.safeParse(details.nextAllowedAt).success
+  ) {
+    const until = instantMs(details.nextAllowedAt) - now;
+    if (until <= 86401000)
+      delay = Math.max(delay, details.retryAfterSeconds * 1000, until);
+  }
+  return delay ? wall + delay : 0;
+}
+
 export function createTransport(
   instance = axios.create({
     adapter: "fetch",
@@ -69,6 +113,12 @@ export function createTransport(
   ) {
     validatePath(path);
     const jpeg = responseMedia === "jpeg";
+    const history = isHistoryApi(path);
+    const file =
+      history &&
+      isStatementFile({ path, method, body, params, headers, responseMedia });
+    if (responseMedia !== undefined && !jpeg && !file)
+      throw new TypeError("Unexpected response media");
     if (
       jpeg &&
       (!photoPath.test(path) ||
@@ -83,6 +133,11 @@ export function createTransport(
     const upi = isUpiApiPath(path);
     const payment = isPaymentApi(path);
     const args = { path, method, body, params, headers, responseMedia };
+    if (
+      history &&
+      (!credential || !(isHistoryRead(args) || isStatementWrite(args) || file))
+    )
+      throw new TypeError("Invalid customer history request");
     if (
       payment &&
       (!credential || !(isPaymentRead(args) || isPaymentWrite(args)))
@@ -101,11 +156,16 @@ export function createTransport(
     } else if (credential) {
       requestHeaders.set("Authorization", `Bearer ${credential}`, true);
     }
-    if ((upi || payment) && method !== "GET")
+    if ((upi || payment || history) && method !== "GET")
       requestHeaders.set(
         "Content-Type",
         body === undefined ? false : "application/json",
         true,
+      );
+    if (file)
+      requestHeaders.set(
+        "Accept",
+        fileMedia(responseMedia) + ", application/json",
       );
     if (jpeg) requestHeaders.set("Accept", "image/jpeg");
     try {
@@ -113,8 +173,8 @@ export function createTransport(
         url: apiPrefix + path,
         method,
         params,
-        responseType: jpeg ? "blob" : "text",
-        ...((jpeg || upi || payment) && {
+        responseType: jpeg || file ? "blob" : "text",
+        ...((jpeg || upi || payment || history) && {
           fetchOptions: { redirect: "error", cache: "no-store" },
         }),
         validateStatus: () => true,
@@ -127,6 +187,8 @@ export function createTransport(
           (path.startsWith("/auth/") && path !== identityPath && !credential),
       });
       const { status } = response;
+      if (file && status >= 200 && status < 300)
+        return readStatementFile(response, responseMedia);
       if (jpeg && status >= 200 && status < 300) {
         const type = response.headers["content-type"] ?? "";
         return status === 200 &&
@@ -138,7 +200,13 @@ export function createTransport(
       }
       // Photo errors contain no presentation data. Handle them by status.
       const json =
-        status === 204 ? null : jpeg ? undefined : readJson(response, payment);
+        status === 204
+          ? null
+          : jpeg
+            ? undefined
+            : file
+              ? await readFileError(response)
+              : readJson(response, payment || history);
       if (
         method === "POST" &&
         isAcceptance(path) &&
@@ -190,8 +258,8 @@ export function createTransport(
       return {
         error: apiError(
           status,
-          payment ? { code: json?.code } : json,
-          payment ? undefined : response.headers,
+          payment || history ? { code: json?.code } : json,
+          payment || history ? undefined : response.headers,
         ),
         invalidBearer:
           status === 401 &&
@@ -199,11 +267,13 @@ export function createTransport(
           /^Bearer\s+error="invalid_token"$/i.test(
             response.headers["www-authenticate"] ?? "",
           ),
-        retryAt: retryTime(
-          response.headers["retry-after"],
-          Date.now(),
-          payment || (path === upisPath && method === "GET"),
-        ),
+        retryAt: history
+          ? historyRetry(response, json, path)
+          : retryTime(
+              response.headers["retry-after"],
+              Date.now(),
+              payment || (path === upisPath && method === "GET"),
+            ),
       };
     } catch (error) {
       return {

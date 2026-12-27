@@ -220,6 +220,27 @@ const test = base.extend({
             ? writes
             : handlers
       ).get(pathname);
+      if (
+        requestOrigin === origin &&
+        !handler &&
+        /^\/api\/v1\/accounts\/[a-f0-9-]{36}\/transactions$/.test(pathname)
+      ) {
+        expect(request.headers().authorization).toMatch(/^Bearer test-bearer-/);
+        expect(request.method()).toBe("GET");
+        expect(Object.fromEntries(new URLSearchParams(search))).toEqual({
+          page: "0",
+          pageSize: "20",
+        });
+        return route.fulfill({
+          json: {
+            items: [],
+            page: 0,
+            pageSize: 20,
+            totalElements: 0,
+            totalPages: 0,
+          },
+        });
+      }
       if (requestOrigin === origin && handler) {
         if (workflowPath) {
           const headers = await request.headersArray();
@@ -350,7 +371,11 @@ const test = base.extend({
           );
           if (pathname === branchesApiPath)
             expect(search).toBe("?status=ACTIVE");
-          else if (pathname !== accountsApiPath) expect(search).toBe("");
+          else if (
+            pathname !== accountsApiPath &&
+            !pathname.endsWith("/transactions")
+          )
+            expect(search).toBe("");
         }
         const privatePayment =
           privatePaths.has(pathname) ||

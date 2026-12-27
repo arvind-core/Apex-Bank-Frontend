@@ -1,3 +1,6 @@
+export { createCustomerStatements } from "./statement-operation";
+export { History, Transaction } from "./history-page";
+export { Statements, Statement } from "./statements-page";
 export { CustomerWorkspace } from "./workspace";
 export { Dashboard } from "./dashboard";
 export { Accounts } from "./accounts";

@@ -1,3 +1,27 @@
+import { isCanonicalUuid } from "@/shared/http/paths";
+
+export const historyPath = "/customer/history";
+export const statementsPath = historyPath + "/statements";
+export const isReference = (value) =>
+  typeof value === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(value);
+export const historyAccountPath = (id) =>
+  isCanonicalUuid(id) ? historyPath + "/accounts/" + id : null;
+export const transactionPath = (reference) =>
+  isReference(reference) ? historyPath + "/transactions/" + reference : null;
+export const statementPath = (id) =>
+  isCanonicalUuid(id) ? statementsPath + "/" + id : null;
+export function isHistoryPath(path) {
+  if (typeof path !== "string") return false;
+  const id = path.split("/").at(-1);
+  return [
+    historyPath,
+    statementsPath,
+    historyAccountPath(id),
+    transactionPath(id),
+    statementPath(id),
+  ].includes(path);
+}
+
 export const accountsPath = "/customer/accounts";
 export const accountOpeningPath = accountsPath + "/open";
 export const upiPagePath = "/customer/upi";

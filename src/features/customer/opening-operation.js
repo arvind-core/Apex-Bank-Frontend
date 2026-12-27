@@ -200,6 +200,7 @@ export function createCustomerOpening() {
       publish(result);
       refreshCustomerReads(store, userId, {
         accountId: result.receipt.accountId,
+        financial: true,
       });
     } else if (result.kind === "conflict") {
       intent = undefined;

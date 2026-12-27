@@ -1,3 +1,9 @@
+import {
+  isHistoryApi,
+  isHistoryRead,
+  isStatementWrite,
+  isStatementFile,
+} from "@/shared/http/history-paths";
 import { apiError } from "@/shared/http/errors";
 import {
   isPaymentApi,
@@ -39,6 +45,8 @@ const cancelled = () => ({ error: apiError("CANCELLED") });
 function rejectsCurrentIdentity(args, response) {
   // These reads share the backend's currently eligible customer check.
   const customerRead =
+    isHistoryRead(args) ||
+    isStatementFile(args) ||
     isPaymentRead(args) ||
     [
       "/customers/me",
@@ -442,12 +450,18 @@ export function createSessionCoordinator({
       isCustomerRequestCancellation(args);
     const upi = isUpiApiPath(args.path);
     const payment = isPaymentApi(args.path);
-    const allowed = payment
-      ? audience === "customer" && isPaymentWrite(args)
-      : upi
-        ? audience === "customer" && isCustomerUpiWrite(args)
-        : cancellation ||
-          (args.method === "POST" && !/^\/auth(?:\/|$)/.test(args.path));
+    const history = isHistoryApi(args.path);
+    const allowed = history
+      ? audience === "customer" &&
+        isStatementWrite(args) &&
+        typeof beforeDispatch === "function" &&
+        typeof prepareDispatch === "function"
+      : payment
+        ? audience === "customer" && isPaymentWrite(args)
+        : upi
+          ? audience === "customer" && isCustomerUpiWrite(args)
+          : cancellation ||
+            (args.method === "POST" && !/^\/auth(?:\/|$)/.test(args.path));
     if (!identity || roleAudience[identity.role] !== audience || !allowed)
       return skipped;
     const scope = writeScope(audience, signal, identity);
@@ -458,7 +472,7 @@ export function createSessionCoordinator({
     // guard below checks their versions immediately before sending the write.
     if (prepareDispatch && !(await prepareDispatch())) return skipped;
     const credential = scope.credential(() => {
-      if (!upi && !payment) return deny(audience);
+      if (!upi && !payment && !history) return deny(audience);
       deny(audience, false, reauthenticate);
       if (returnPath) returnTarget.remember(returnPath, identity.role);
     });
@@ -476,6 +490,7 @@ export function createSessionCoordinator({
         (status === 401 &&
           (code === "AUTHENTICATION_FAILED" ||
             payment ||
+            history ||
             reauthenticate === "check-account-closure" ||
             reauthenticate === "check-upis" ||
             reauthenticate === "restart-upi-pin" ||
@@ -648,11 +663,21 @@ export function createSessionCoordinator({
     return response;
   }
 
-  async function authorizedRequest(args, signal) {
+  async function authorizedRequest(args, signal, fileGuard) {
     synchronize();
     const initial = state();
     if (signal?.aborted) return cancelled();
     if (initial.status !== "verified") return { error: apiError(401) };
+    const history = isHistoryApi(args.path);
+    if (
+      history &&
+      (initial.identity.role !== "CUSTOMER" ||
+        !(
+          isHistoryRead(args) ||
+          (fileGuard && isStatementFile(args) && fileGuard() === true)
+        ))
+    )
+      return { error: apiError(403) };
     if (
       isPaymentApi(args.path) &&
       (initial.identity.role !== "CUSTOMER" || !isPaymentRead(args))
@@ -688,7 +713,7 @@ export function createSessionCoordinator({
     const finishRead = (result, credential) => {
       if (
         result.error?.status === 401 &&
-        isInstructionPath(args.path) &&
+        (history || isInstructionPath(args.path)) &&
         current(stamp) &&
         state().revision === credential.revision
       )
@@ -709,6 +734,14 @@ export function createSessionCoordinator({
       !sameIdentity(initial.identity, renewed.identity)
     )
       return response;
+    if (
+      fileGuard &&
+      (!(await fileGuard(true)) ||
+        combined.aborted ||
+        !current(stamp) ||
+        state().revision !== renewed.revision)
+    )
+      return cancelled();
     const result = checkProtectedResponse(
       args,
       await request(requestArgs, renewed.accessToken),
@@ -742,7 +775,12 @@ export function createSessionCoordinator({
     },
     signOut,
     retrySignOut,
-    authorizedRequest,
+    authorizedRequest: (args, signal) => authorizedRequest(args, signal),
+    statementFile(args, signal, guard) {
+      if (!isStatementFile(args) || typeof guard !== "function" || !signal)
+        return { error: apiError(403) };
+      return authorizedRequest({ ...args, replay: "safe-read" }, signal, guard);
+    },
     dispose() {
       unsubscribe();
       tabs.dispose?.();

@@ -2,6 +2,9 @@ import { AlertCircle, CheckCircle2, Inbox, X } from "lucide-react";
 import { Button } from "./button";
 
 const statuses = {
+  REQUESTED: ["Requested", "muted"],
+  PROCESSING: ["Processing", "warning"],
+  READY: ["Ready", "positive"],
   COOLING: ["Cooling", "warning"],
   USABLE: ["Usable", "positive"],
   SUCCESS: ["Success", "positive"],

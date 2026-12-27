@@ -1,6 +1,7 @@
 import { matchPath } from "react-router";
 import {
   accountIdFromPath,
+  isHistoryPath,
   accountOpeningPath,
   accountsPath,
   upiPagePath,
@@ -53,6 +54,7 @@ export function safeReturnPath(path, role) {
       path === moneyRequestsPath ||
       path === scheduledPaymentsPath ||
       path === beneficiariesPath ||
+      isHistoryPath(path) ||
       accountIdFromPath(path)
       ? path
       : null;
