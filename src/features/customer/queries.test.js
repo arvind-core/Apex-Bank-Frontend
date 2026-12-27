@@ -17,7 +17,11 @@ import {
   openingBranches,
   openingTypes,
 } from "../../../tests/customer-data";
-import { customerApi, refreshCustomerReads } from "./queries";
+import {
+  customerApi,
+  refreshCustomerReads,
+  readLifecycleDetails,
+} from "./queries";
 
 const ok = (data, status = 200) => ({ status, data });
 const fail = (status, extras) => ({ error: apiError(status), ...extras });
@@ -43,6 +47,38 @@ async function setup(handler, verify = () => customer) {
   return { store, session, tabs, request };
 }
 
+it("joins the running post-invalidation detail by its real request ID", async () => {
+  const gate = deferred();
+  const arg = { userId: customer.userId, accountId: accountId(1) };
+  let first = true;
+  const { session, store } = await setup(() => {
+    if (first) {
+      first = false;
+      return gate.promise;
+    }
+    return ok(accountDetail(1));
+  });
+  const pending = store.dispatch(detail.initiate(arg));
+  const snapshot = readLifecycleDetails(
+    store,
+    arg,
+    session.verifiedWorkSignal(customer),
+    true,
+  );
+  store.dispatch(
+    customerApi.util.invalidateTags([
+      { type: "CustomerAccount", id: arg.userId + "/" + arg.accountId },
+    ]),
+  );
+  gate.resolve(ok(accountDetail(1)));
+  expect((await snapshot).requestId).toBe(
+    detail.select(arg)(store.getState()).requestId,
+  );
+  expect(detail.select(arg)(store.getState()).requestId).not.toBe(
+    pending.requestId,
+  );
+  session.dispose();
+});
 it("issues exact protected GETs, shares renewal and replays each read at most once", async () => {
   const detailsArg = { ...args, accountId: accountId(1) };
   const { store, request, session } = await setup(({ path }, token) => {

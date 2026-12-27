@@ -49,6 +49,21 @@ export function readRecord(active, base, id, signal) {
     signal,
   );
 }
+export async function openRecord(active, base, id, signal) {
+  const result = await readRecord(active, base, id, signal);
+  if (!result.data || signal.aborted) return result;
+  // Keep the exact detail subscribed while the review is open. The guard
+  // compares request IDs after parallel reads and credential renewal.
+  const subscription = active.store.dispatch(
+    instructionApi.endpoints.customerInstruction.initiate({
+      userId: active.userId,
+      base,
+      id,
+    }),
+  );
+  signal.addEventListener("abort", subscription.unsubscribe, { once: true });
+  return result;
+}
 export function refreshRecords(active, base, params, version) {
   const { store, userId, signal } = active;
   for (const name of ["customerInstructions", "customerInstruction"]) {

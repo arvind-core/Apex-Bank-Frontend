@@ -629,6 +629,29 @@ it("retains a read wait after cache eviction and clears it on session replacemen
   expect(signal.aborted).toBe(true);
   expect(service.get().stage).toBe("list");
 });
+it("keeps a verified request available through slower account reads for quote and acceptance", async () => {
+  const { review, handlers, calls, service, store } = await setup();
+  const detailPath = "/accounts/" + sourceAccountId;
+  const pending = deferred();
+  handlers.set(detailPath, () => pending.promise);
+  const preparing = review();
+  await vi.waitFor(() => expect(calls(detailPath)).toHaveLength(1));
+  pending.resolve(ok(accountDetail(1)));
+  await preparing;
+  const fresh = deferred();
+  handlers.set(detailPath, () => fresh.promise);
+  const submitting = service.submit(pin);
+  await vi.waitFor(() => expect(calls(detailPath)).toHaveLength(2));
+  fresh.resolve(ok(accountDetail(1)));
+  await submitting;
+  expect(service.get().stage).toBe("receipt");
+  expect(calls(accept)).toHaveLength(1);
+  await vi.waitFor(() =>
+    expect(JSON.stringify(store.getState().bankApi.queries)).not.toContain(
+      "customerInstruction(",
+    ),
+  );
+});
 it("stops on changed details before dispatch and never submits a stale instruction", async () => {
   const { review, handlers, calls, service } = await setup();
   await review();

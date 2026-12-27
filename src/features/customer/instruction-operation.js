@@ -33,7 +33,7 @@ import {
   recordId,
   sameRecord,
 } from "./instruction-contract";
-import { readRecord, refreshRecords } from "./instruction-queries";
+import { openRecord, readRecord, refreshRecords } from "./instruction-queries";
 
 const retention = 86400000;
 const verifyPath = transfers + "/verify-recipient";
@@ -480,7 +480,7 @@ export function createInstructions(session, immediateLocked) {
     if (!start(kind)) return;
     const work = begin("checking");
     if (!work) return;
-    const result = await readRecord(
+    const result = await openRecord(
       work.active,
       intent.base,
       recordId(item),

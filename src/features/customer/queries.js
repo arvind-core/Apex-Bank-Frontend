@@ -272,7 +272,16 @@ export async function freshCustomerSnapshot(
   // After invalidation, a newly started detail read can already be underway.
   if (pending && !join) await pending;
   if (signal.aborted) return {};
-  const result = await freshCustomerRead(store, name, arg);
+  let result = await freshCustomerRead(store, name, arg);
+  if (signal.aborted) return {};
+  // Delayed tag invalidation can replace the joined read as it settles.
+  // Follow that refetch only for post-refresh checks, never for a preflight.
+  if (join) {
+    const newer = store.dispatch(
+      customerApi.util.getRunningQueryThunk(name, arg),
+    );
+    if (newer && newer.requestId !== result.requestId) result = await newer;
+  }
   const current = customerApi.endpoints[name].select(arg)(store.getState());
   if (
     signal.aborted ||
