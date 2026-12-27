@@ -1,10 +1,16 @@
 import { createApi } from "@reduxjs/toolkit/query/react";
 import { apiError } from "./errors";
+import { isPaymentApi, isPaymentRead } from "./payment-paths";
 
 export async function bankBaseQuery({ writeFor, ...args }, api) {
   try {
     if (/^\/auth(?:\/|$)/.test(args.path) || args.responseMedia)
       return { error: apiError("INVALID_RESPONSE") };
+    if (
+      isPaymentApi(args.path) &&
+      (writeFor || !args.protected || !isPaymentRead(args))
+    )
+      return { error: apiError(403) };
     const result = writeFor
       ? await api.extra.session.protectedWriteRequest(
           writeFor,
@@ -49,6 +55,8 @@ export const bankApi = createApi({
     "CustomerTransfers",
     "CustomerClosures",
     "CustomerClosure",
+    "CustomerBeneficiaries",
+    "CustomerBeneficiary",
   ],
   endpoints: () => ({}),
 });

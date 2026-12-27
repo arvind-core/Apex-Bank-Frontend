@@ -18,7 +18,7 @@ const openingMetadata = new Set([
   "customerAccountTypes",
   "customerOpeningBranches",
 ]);
-const upiReadWaits = new WeakMap();
+const readWaits = new WeakMap();
 const cachedError = (getState, endpoint, arg) =>
   customerApi.endpoints[endpoint].select(arg)(getState()).error;
 const coolingDown = (error) => error?.retryAt > Date.now();
@@ -44,14 +44,24 @@ export async function readCustomer(
     if (coolingDown(error)) return { error };
   }
 
-  let upiSession;
-  if (api.endpoint === "customerUpis") {
-    upiSession = api.extra.session.verifiedWorkSignal(auth.identity);
-    if (!upiSession || upiSession.aborted || api.signal.aborted)
+  const scoped = [
+    "customerUpis",
+    "customerBeneficiaries",
+    "customerBeneficiary",
+    "customerAccounts",
+    "customerAccountDetails",
+    "customerDashboard",
+  ].includes(api.endpoint);
+  let waits, signal;
+  if (scoped) {
+    signal = api.extra.session.verifiedWorkSignal(auth.identity);
+    if (!signal || signal.aborted || api.signal.aborted)
       return { error: apiError("CANCELLED") };
-    const wait = upiReadWaits.get(upiSession);
+    if (!readWaits.has(signal)) readWaits.set(signal, new Map());
+    waits = readWaits.get(signal);
+    const wait = waits.get(path);
     if (coolingDown(wait)) return { error: wait };
-    upiReadWaits.delete(upiSession);
+    waits.delete(path);
   }
 
   const result = await baseQuery({
@@ -61,29 +71,45 @@ export async function readCustomer(
     replay: "safe-read",
     ...(params && { params }),
   });
-  if (upiSession && (upiSession.aborted || api.signal.aborted))
+  if (signal && (signal.aborted || api.signal.aborted))
     return { error: apiError("CANCELLED") };
-  const data =
+  let data =
     result.meta?.status === 200 && !api.signal.aborted
       ? parse(result.data)
       : null;
   if (data) {
-    if (api.endpoint === "customerAccountDetails") {
+    if (
+      [
+        "customerAccountDetails",
+        "customerBeneficiaries",
+        "customerBeneficiary",
+      ].includes(api.endpoint)
+    ) {
       const serverDate = result.meta.serverDate;
       const server =
         typeof serverDate === "string" ? Date.parse(serverDate) : NaN;
       const wall = Date.now();
-      data.lifecycleClock = {
-        server:
-          Number.isFinite(server) &&
-          new Date(server).toUTCString() === serverDate
-            ? server
-            : wall,
-        wall,
-        mono: monotonic(),
-      };
+      const serverTime =
+        Number.isFinite(server) && new Date(server).toUTCString() === serverDate
+          ? server
+          : wall;
+      if (
+        api.endpoint !== "customerAccountDetails" &&
+        (data.items ?? [data]).some(
+          (item) =>
+            item.status === "USABLE" &&
+            Date.parse(item.usableAt) > serverTime + 999,
+        )
+      )
+        data = null;
+      if (data)
+        data.lifecycleClock = {
+          server: serverTime,
+          wall,
+          mono: monotonic(),
+        };
     }
-    return { data };
+    if (data) return { data };
   }
   const status = result.error?.status ?? "INVALID_RESPONSE";
 
@@ -97,19 +123,19 @@ export async function readCustomer(
     );
 
   const retryAt = result.meta?.retryAt;
-  const upiWait =
-    upiSession &&
+  const scopedWait =
+    scoped &&
     [429, 503].includes(status) &&
     Number.isSafeInteger(retryAt) &&
     retryAt > Date.now();
   const error = {
     ...apiError(status),
-    ...((upiSession ? upiWait : retryAt) && { retryAt }),
+    ...((scoped ? scopedWait : retryAt) && { retryAt }),
   };
-  if (upiWait) {
-    const previous = upiReadWaits.get(upiSession);
+  if (scopedWait) {
+    const previous = waits.get(path);
     if (previous?.retryAt > error.retryAt) return { error: previous };
-    upiReadWaits.set(upiSession, error);
+    waits.set(path, error);
   }
   return { error };
 }
@@ -278,6 +304,7 @@ export function refreshCustomerReads(
     branches,
     upiWrite = false,
     lifecycleExpirySignal,
+    payment = false,
   } = {},
 ) {
   const { dispatch, getState } = store;
@@ -286,12 +313,14 @@ export function refreshCustomerReads(
     ["customerAccounts", tag("CustomerAccounts", userId)],
   ];
   if (
+    !payment &&
     customerApi.endpoints.customerUpis &&
     !coolingDown(cachedError(getState, "customerUpis", { userId }))
   )
     targets.push(["customerUpis", tag("CustomerUpis", userId)]);
   // Preserve an outstanding server wait period across route changes.
   if (
+    !payment &&
     !upiWrite &&
     !coolingDown(cachedError(getState, "customerAccountTypes", { userId }))
   )

@@ -1,5 +1,10 @@
 import { apiError } from "@/shared/http/errors";
 import {
+  isPaymentApi,
+  isPaymentRead,
+  isPaymentWrite,
+} from "@/shared/http/payment-paths";
+import {
   closurePath,
   isClosureDetailPath,
   isCustomerRequestCancellation,
@@ -33,6 +38,7 @@ const cancelled = () => ({ error: apiError("CANCELLED") });
 function rejectsCurrentIdentity(args, response) {
   // These reads share the backend's currently eligible customer check.
   const customerRead =
+    isPaymentRead(args) ||
     [
       "/customers/me",
       "/customers/me/dashboard",
@@ -434,10 +440,13 @@ export function createSessionCoordinator({
       audience === "customer" &&
       isCustomerRequestCancellation(args);
     const upi = isUpiApiPath(args.path);
-    const allowed = upi
-      ? audience === "customer" && isCustomerUpiWrite(args)
-      : cancellation ||
-        (args.method === "POST" && !/^\/auth(?:\/|$)/.test(args.path));
+    const payment = isPaymentApi(args.path);
+    const allowed = payment
+      ? audience === "customer" && isPaymentWrite(args)
+      : upi
+        ? audience === "customer" && isCustomerUpiWrite(args)
+        : cancellation ||
+          (args.method === "POST" && !/^\/auth(?:\/|$)/.test(args.path));
     if (!identity || roleAudience[identity.role] !== audience || !allowed)
       return skipped;
     const scope = writeScope(audience, signal, identity);
@@ -448,7 +457,7 @@ export function createSessionCoordinator({
     // guard below checks their versions immediately before sending the write.
     if (prepareDispatch && !(await prepareDispatch())) return skipped;
     const credential = scope.credential(() => {
-      if (!upi) return deny(audience);
+      if (!upi && !payment) return deny(audience);
       deny(audience, false, reauthenticate);
       if (returnPath) returnTarget.remember(returnPath, identity.role);
     });
@@ -465,6 +474,7 @@ export function createSessionCoordinator({
       (response.invalidBearer ||
         (status === 401 &&
           (code === "AUTHENTICATION_FAILED" ||
+            payment ||
             reauthenticate === "check-account-closure" ||
             reauthenticate === "check-upis" ||
             reauthenticate === "restart-upi-pin" ||
@@ -642,6 +652,11 @@ export function createSessionCoordinator({
     const initial = state();
     if (signal?.aborted) return cancelled();
     if (initial.status !== "verified") return { error: apiError(401) };
+    if (
+      isPaymentApi(args.path) &&
+      (initial.identity.role !== "CUSTOMER" || !isPaymentRead(args))
+    )
+      return { error: apiError(403) };
     if (
       isUpiApiPath(args.path) &&
       (initial.identity.role !== "CUSTOMER" ||

@@ -1,5 +1,5 @@
 import "./workspace.css";
-import { Link, NavLink, Outlet, useMatches } from "react-router";
+import { Link, NavLink, Outlet, useMatches, useLocation } from "react-router";
 import {
   Ellipsis,
   Menu as MenuIcon,
@@ -13,7 +13,8 @@ import { Overlay } from "@/shared/ui/overlay";
 import { ProfileMenu } from "./profile-menu";
 
 function NavigationItems({ items, close }) {
-  return items.map(({ label, to, icon: Icon, end = true }) => {
+  const { pathname } = useLocation();
+  return items.map(({ label, to, icon: Icon, end = true, also }) => {
     const content = (
       <>
         <Icon size={19} aria-hidden="true" />
@@ -21,7 +22,14 @@ function NavigationItems({ items, close }) {
       </>
     );
     return to ? (
-      <NavLink key={label} end={end} to={to} onClick={close} title={label}>
+      <NavLink
+        key={label}
+        end={end}
+        to={to}
+        onClick={close}
+        title={label}
+        aria-current={also === pathname ? "page" : undefined}
+      >
         {content}
       </NavLink>
     ) : (

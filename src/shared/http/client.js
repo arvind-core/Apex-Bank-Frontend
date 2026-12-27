@@ -3,6 +3,14 @@ import { apiError, retryTime } from "./errors";
 
 import { apiPrefix, photoPath } from "./paths";
 import { isUpiApiPath, upisPath } from "./upi-paths";
+import {
+  isPaymentApi,
+  isTransferWrite,
+  isPaymentRead,
+  isPaymentWrite,
+  paymentJson,
+} from "./payment-paths";
+import { parseReceipt } from "./payment-receipt";
 const identityPath = "/auth/me";
 const cookiePath = /^\/auth\/(?:employee\/)?(?:logout|refresh)$/;
 const jsonMediaType = /^application\/(?:json|[\w.+-]+\+json)(?:\s*;|$)/i;
@@ -18,7 +26,7 @@ function validatePath(path) {
   }
 }
 
-function readJson(response) {
+function readJson(response, payment) {
   if (
     typeof response.data !== "string" ||
     !jsonMediaType.test(response.headers["content-type"] ?? "")
@@ -26,7 +34,13 @@ function readJson(response) {
     return undefined;
   }
   try {
-    return JSON.parse(response.data, (_, value, context) => {
+    return JSON.parse(response.data, (field, value, context) => {
+      if (
+        payment &&
+        ["principal", "fee", "totalDebit", "amount", "fees"].includes(field) &&
+        typeof value === "string"
+      )
+        throw new TypeError("Expected numeric JSON");
       if (typeof value !== "number") return value;
       const source = context?.source;
       if (typeof source !== "string") {
@@ -66,6 +80,13 @@ export function createTransport(
     }
     const session = cookiePath.test(path);
     const upi = isUpiApiPath(path);
+    const payment = isPaymentApi(path);
+    const args = { path, method, body, params, headers, responseMedia };
+    if (
+      payment &&
+      (!credential || !(isPaymentRead(args) || isPaymentWrite(args)))
+    )
+      throw new TypeError("Invalid customer payment request");
     const requestHeaders = new AxiosHeaders(session ? {} : headers);
     requestHeaders.delete(["Authorization", "X-ApexBank-Session", "Cookie"]);
     requestHeaders.set("Authorization", false);
@@ -79,7 +100,7 @@ export function createTransport(
     } else if (credential) {
       requestHeaders.set("Authorization", `Bearer ${credential}`, true);
     }
-    if (upi && method !== "GET")
+    if ((upi || payment) && method !== "GET")
       requestHeaders.set(
         "Content-Type",
         body === undefined ? false : "application/json",
@@ -92,12 +113,12 @@ export function createTransport(
         method,
         params,
         responseType: jpeg ? "blob" : "text",
-        ...((jpeg || upi) && {
+        ...((jpeg || upi || payment) && {
           fetchOptions: { redirect: "error", cache: "no-store" },
         }),
         validateStatus: () => true,
         transformResponse: [(data) => data],
-        data: body,
+        data: payment && body !== undefined ? paymentJson(body) : body,
         headers: requestHeaders,
         signal,
         withCredentials:
@@ -116,7 +137,22 @@ export function createTransport(
       }
       // Photo errors contain no presentation data. Handle them by status.
       const json =
-        status === 204 ? null : jpeg ? undefined : readJson(response);
+        status === 204 ? null : jpeg ? undefined : readJson(response, payment);
+      if (
+        method === "POST" &&
+        isTransferWrite(path) &&
+        [201, 409].includes(status)
+      ) {
+        const receipt = parseReceipt(json, status);
+        if (receipt) return { data: receipt, status };
+        if (
+          status === 201 ||
+          !/^[A-Z][A-Z0-9_]{0,79}$/.test(json?.code) ||
+          Object.hasOwn(json, "transactionReference") ||
+          Object.hasOwn(json, "status")
+        )
+          return { error: apiError("INVALID_RESPONSE") };
+      }
       if (status >= 200 && status < 300) {
         return json === undefined
           ? { error: apiError("INVALID_RESPONSE") }
@@ -130,7 +166,11 @@ export function createTransport(
             };
       }
       return {
-        error: apiError(status, json, response.headers),
+        error: apiError(
+          status,
+          payment ? { code: json?.code } : json,
+          payment ? undefined : response.headers,
+        ),
         invalidBearer:
           status === 401 &&
           json?.code === "AUTHENTICATION_REQUIRED" &&
@@ -140,7 +180,7 @@ export function createTransport(
         retryAt: retryTime(
           response.headers["retry-after"],
           Date.now(),
-          path === upisPath && method === "GET",
+          payment || (path === upisPath && method === "GET"),
         ),
       };
     } catch (error) {

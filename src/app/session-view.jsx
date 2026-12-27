@@ -10,6 +10,13 @@ export function SessionNotice({ session }) {
   const auth = useSelector((state) => state.auth);
   const retryReady = useRetryReady(auth.retryAt);
   const [dismissed, setDismissed] = useState(false);
+  if (auth.reauthenticate === "check-payments")
+    return (
+      <p role="alert" className="session-notice">
+        Sign in again and check your bank records before attempting another
+        payment or beneficiary change.
+      </p>
+    );
   if (auth.reauthenticate === "expired")
     return (
       <p role="alert" className="session-notice">

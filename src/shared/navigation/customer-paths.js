@@ -1,6 +1,8 @@
 export const accountsPath = "/customer/accounts";
 export const accountOpeningPath = accountsPath + "/open";
 export const upiPagePath = "/customer/upi";
+export const payPath = "/customer/pay";
+export const beneficiariesPath = "/customer/beneficiaries";
 
 export const isAccountId = (value) =>
   typeof value === "string" &&

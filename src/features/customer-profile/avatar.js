@@ -17,7 +17,7 @@ const labelFor = (data) => {
   }
 };
 
-async function decodeJpeg(blob) {
+export async function decodeJpeg(blob) {
   const signature = new Uint8Array(await blob.slice(0, 3).arrayBuffer());
   if (signature[0] !== 255 || signature[1] !== 216 || signature[2] !== 255)
     return false;

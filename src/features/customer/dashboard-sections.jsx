@@ -4,7 +4,11 @@ import { useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, ShieldCheck, Wallet } from "lucide-react";
 import { Link } from "react-router";
 import { formatBankDate } from "@/shared/format";
-import { accountsPath, upiPagePath } from "@/shared/navigation/customer-paths";
+import {
+  accountsPath,
+  upiPagePath,
+  payPath,
+} from "@/shared/navigation/customer-paths";
 import { Button } from "@/shared/ui/button";
 import { AccountCard, Mask, Money } from "./account-presentation";
 import { OpeningEntry } from "./opening-entry";
@@ -110,6 +114,9 @@ export function Shortcuts({ upi }) {
               <Wallet size={17} aria-hidden="true" />
               Accounts
             </Link>
+          </Button>
+          <Button asChild variant="secondary">
+            <Link to={payPath}>Pay &amp; transfer</Link>
           </Button>
           <Button asChild variant="secondary">
             <Link to={securityPath}>

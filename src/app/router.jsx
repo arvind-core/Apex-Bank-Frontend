@@ -27,6 +27,8 @@ const Accounts = defer(customer, "Accounts");
 const AccountDetails = defer(customer, "AccountDetails");
 const OpenAccount = defer(customer, "OpenAccount");
 const UpiPage = defer(customer, "UpiPage");
+const PayPage = defer(customer, "PayPage");
+const BeneficiariesPage = defer(customer, "BeneficiariesPage");
 const ManagerDashboard = defer(manager, "Dashboard");
 const WorkQueue = defer(manager, "WorkQueue");
 const AdminDashboard = defer(admin, "Dashboard");
@@ -41,6 +43,7 @@ export function buildRoutes({ theme, session, assignmentSource, avatar }) {
       createCustomerTransfer,
       createCustomerUpi,
       createCustomerUpiPin,
+      createCustomerPayments,
     } = await customer();
     const opening = createCustomerOpening();
     const writes = new Map();
@@ -56,6 +59,7 @@ export function buildRoutes({ theme, session, assignmentSource, avatar }) {
     const transfer = createCustomerTransfer({ acquireWrite });
     const upi = createCustomerUpi({ acquireWrite });
     const upiPin = createCustomerUpiPin();
+    const payments = createCustomerPayments();
     const closure = createCustomerClosure({
       acquireWrite,
       hasOpenTransfer: transfer.hasOpen,
@@ -71,6 +75,7 @@ export function buildRoutes({ theme, session, assignmentSource, avatar }) {
             transfer={transfer}
             upi={upi}
             upiPin={upiPin}
+            payments={payments}
             session={session}
           />
         );
@@ -145,6 +150,13 @@ export function buildRoutes({ theme, session, assignmentSource, avatar }) {
           ),
           page("accounts", Accounts, "Accounts", "Accounts"),
           page("upi", UpiPage, "UPI management", "UPI management"),
+          page("pay", PayPage, "Pay & transfer", "Pay & transfer"),
+          page(
+            "beneficiaries",
+            BeneficiariesPage,
+            "Beneficiaries",
+            "Beneficiaries",
+          ),
           page("accounts/open", OpenAccount, "Open account", "Open account"),
           page(
             "accounts/:accountId",

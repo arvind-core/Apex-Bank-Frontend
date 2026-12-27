@@ -10,14 +10,18 @@ import {
 import { useLayoutEffect, useState } from "react";
 import { useStore } from "react-redux";
 import { Workspace } from "@/shared/layouts/workspace";
-import { accountsPath } from "@/shared/navigation/customer-paths";
+import {
+  accountsPath,
+  payPath,
+  beneficiariesPath,
+} from "@/shared/navigation/customer-paths";
 import { CustomerContext, emptyFilters } from "./workspace-context";
 import "./customer.css";
 
 const customerNav = [
   { label: "Home", icon: House, to: "/customer/dashboard" },
   { label: "Accounts", icon: Wallet, to: accountsPath, end: false },
-  { label: "Pay", icon: ArrowLeftRight },
+  { label: "Pay", icon: ArrowLeftRight, to: payPath, also: beneficiariesPath },
   { label: "History", icon: History },
   { label: "Cards", icon: CreditCard },
   { label: "Loans", icon: Landmark },
@@ -31,6 +35,7 @@ export function CustomerWorkspace({
   transfer,
   upi,
   upiPin,
+  payments,
   session,
   ...props
 }) {
@@ -44,11 +49,13 @@ export function CustomerWorkspace({
     transfer.connect(store, identity, signal);
     upi.connect(store, identity, signal);
     upiPin.connect(store, identity, signal);
+    payments.connect(store, identity, signal);
   }, [
     closure,
     identity,
     lifecycle,
     opening,
+    payments,
     session,
     store,
     transfer,
@@ -75,6 +82,7 @@ export function CustomerWorkspace({
         transfer,
         upi,
         upiPin,
+        payments,
         avatar: props.avatar,
         securityPath: props.securityPath,
         onSignOut: props.onSignOut,
