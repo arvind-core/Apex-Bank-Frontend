@@ -26,6 +26,9 @@ const SignInEntry = defer(auth, "SignInEntry");
 const Security = defer(auth, "Security");
 const ManagerWorkspace = defer(manager, "ManagerWorkspace");
 const AdminWorkspace = defer(admin, "AdminWorkspace");
+const Cards = defer(customer, "Cards");
+const DebitCard = defer(customer, "DebitCard");
+const CardTransactions = defer(customer, "CardTransactions");
 const History = defer(customer, "History");
 const Transaction = defer(customer, "Transaction");
 const Statements = defer(customer, "Statements");
@@ -160,6 +163,14 @@ export function buildRoutes({ theme, session, assignmentSource, avatar }) {
             CustomerDashboard,
             "Dashboard",
             "Customer dashboard",
+          ),
+          page("cards", Cards, "Cards", "Cards"),
+          page("cards/debit/:cardId", DebitCard, "Debit card", "Debit card"),
+          page(
+            "cards/debit/:cardId/transactions",
+            CardTransactions,
+            "Card transactions",
+            "Card transactions",
           ),
           page("history", History, "History", "Transaction history"),
           page(

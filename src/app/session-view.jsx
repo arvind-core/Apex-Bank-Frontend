@@ -10,6 +10,13 @@ export function SessionNotice({ session }) {
   const auth = useSelector((state) => state.auth);
   const retryReady = useRetryReady(auth.retryAt);
   const [dismissed, setDismissed] = useState(false);
+  if (auth.reauthenticate === "check-cards")
+    return (
+      <p role="alert" className="session-notice">
+        Sign in again and check your cards and transactions before starting
+        another card action.
+      </p>
+    );
   if (auth.reauthenticate === "check-statements")
     return (
       <p role="alert" className="session-notice">

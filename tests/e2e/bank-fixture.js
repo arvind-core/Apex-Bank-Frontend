@@ -356,6 +356,8 @@ const test = base.extend({
           )
             expect(search).toBe("");
         }
+        const privateCardWrite =
+          method !== "GET" && pathname.startsWith("/api/v1/debit-cards");
         const privatePayment =
           privatePaths.has(pathname) ||
           /^\/api\/v1\/(?:transfers|beneficiaries)\b/.test(pathname);
@@ -367,8 +369,11 @@ const test = base.extend({
             : pathname,
           search,
           method: request.method(),
-          headers: privatePayment ? {} : await request.allHeaders(),
-          body: privatePayment ? null : request.postData(),
+          headers:
+            privatePayment || privateCardWrite
+              ? {}
+              : await request.allHeaders(),
+          body: privatePayment || privateCardWrite ? null : request.postData(),
         });
         return handler(route);
       }

@@ -1,4 +1,10 @@
 import {
+  cardNumericFields,
+  cardWriteSpec,
+  isCardApi,
+  isCardRead,
+} from "./card-paths";
+import {
   isHistoryApi,
   isHistoryRead,
   isStatementWrite,
@@ -21,6 +27,9 @@ import {
   isPaymentRead,
   isPaymentWrite,
   paymentJson,
+  exactNumericJson,
+  decimal,
+  positive,
 } from "./payment-paths";
 import { parseReceipt, parseAcceptance } from "./payment-receipt";
 const identityPath = "/auth/me";
@@ -38,7 +47,7 @@ function validatePath(path) {
   }
 }
 
-function readJson(response, payment) {
+function readJson(response, payment, card) {
   if (
     typeof response.data !== "string" ||
     !jsonMediaType.test(response.headers["content-type"] ?? "")
@@ -48,19 +57,25 @@ function readJson(response, payment) {
   try {
     return JSON.parse(response.data, (field, value, context) => {
       if (
-        payment &&
-        ["principal", "fee", "totalDebit", "amount", "fees"].includes(field) &&
-        typeof value === "string"
+        typeof value === "string" &&
+        ((payment &&
+          ["principal", "fee", "totalDebit", "amount", "fees"].includes(
+            field,
+          )) ||
+          (card && cardNumericFields.has(field)))
       )
         throw new TypeError("Expected numeric JSON");
       if (typeof value !== "number") return value;
+      // Only money fields can become decimal text. A numeric credential,
+      // identifier or merchant name must never pass a string validator.
       const source = context?.source;
       if (typeof source !== "string") {
         throw new TypeError("JSON numeric token source is unavailable");
       }
-      return /^-?\d+$/.test(source) && Number.isSafeInteger(value)
-        ? value
-        : source;
+      if (/^-?\d+$/.test(source) && Number.isSafeInteger(value)) return value;
+      if (card && !cardNumericFields.has(field))
+        throw new TypeError("Expected a JSON integer");
+      return source;
     });
   } catch {
     return undefined;
@@ -110,6 +125,7 @@ export function createTransport(
   return async function request(
     { path, method = "GET", params, body, headers, signal, responseMedia },
     credential,
+    role,
   ) {
     validatePath(path);
     const jpeg = responseMedia === "jpeg";
@@ -133,6 +149,13 @@ export function createTransport(
     const upi = isUpiApiPath(path);
     const payment = isPaymentApi(path);
     const args = { path, method, body, params, headers, responseMedia };
+    const card = isCardApi(path);
+    const cardWrite = card ? cardWriteSpec(args) : null;
+    if (
+      card &&
+      (!credential || role !== "CUSTOMER" || !(isCardRead(args) || cardWrite))
+    )
+      throw new TypeError("Invalid customer card request");
     if (
       history &&
       (!credential || !(isHistoryRead(args) || isStatementWrite(args) || file))
@@ -156,12 +179,13 @@ export function createTransport(
     } else if (credential) {
       requestHeaders.set("Authorization", `Bearer ${credential}`, true);
     }
-    if ((upi || payment || history) && method !== "GET")
+    if ((upi || payment || history || card) && method !== "GET")
       requestHeaders.set(
         "Content-Type",
         body === undefined ? false : "application/json",
         true,
       );
+    if (card) requestHeaders.set("Accept", "application/json");
     if (file)
       requestHeaders.set(
         "Accept",
@@ -174,12 +198,18 @@ export function createTransport(
         method,
         params,
         responseType: jpeg || file ? "blob" : "text",
-        ...((jpeg || upi || payment || history) && {
+        ...((jpeg || upi || payment || history || card) && {
           fetchOptions: { redirect: "error", cache: "no-store" },
         }),
         validateStatus: () => true,
         transformResponse: [(data) => data],
-        data: payment && body !== undefined ? paymentJson(body) : body,
+        data: cardWrite
+          ? cardWrite.operation === "purchases"
+            ? exactNumericJson(body, "amount", positive)
+            : exactNumericJson(body, "requestedLimit", decimal)
+          : payment && body !== undefined
+            ? paymentJson(body)
+            : body,
         headers: requestHeaders,
         signal,
         withCredentials:
@@ -187,6 +217,35 @@ export function createTransport(
           (path.startsWith("/auth/") && path !== identityPath && !credential),
       });
       const { status } = response;
+      if (
+        card &&
+        (cardWrite?.reveal || (status >= 200 && status < 300)) &&
+        !/(?:^|,)\s*no-store\s*(?:,|$)/i.test(
+          response.headers["cache-control"] ?? "",
+        )
+      )
+        return {
+          error: apiError(
+            status >= 200 && status < 300 ? "INVALID_RESPONSE" : status,
+          ),
+        };
+      if (
+        cardWrite?.operation === "pin" &&
+        !cardWrite.challengeId &&
+        status === 200
+      )
+        return response.data === ""
+          ? { data: null, status }
+          : { error: apiError("INVALID_RESPONSE") };
+      if (
+        card &&
+        status >= 200 &&
+        status < 300 &&
+        !/^application\/json(?:\s*;|$)/i.test(
+          response.headers["content-type"] ?? "",
+        )
+      )
+        return { error: apiError("INVALID_RESPONSE") };
       if (file && status >= 200 && status < 300)
         return readStatementFile(response, responseMedia);
       if (jpeg && status >= 200 && status < 300) {
@@ -206,7 +265,7 @@ export function createTransport(
             ? undefined
             : file
               ? await readFileError(response)
-              : readJson(response, payment || history);
+              : readJson(response, payment || history, card);
       if (
         method === "POST" &&
         isAcceptance(path) &&
@@ -258,8 +317,8 @@ export function createTransport(
       return {
         error: apiError(
           status,
-          payment || history ? { code: json?.code } : json,
-          payment || history ? undefined : response.headers,
+          payment || history || card ? { code: json?.code } : json,
+          payment || history || card ? undefined : response.headers,
         ),
         invalidBearer:
           status === 401 &&
@@ -267,13 +326,14 @@ export function createTransport(
           /^Bearer\s+error="invalid_token"$/i.test(
             response.headers["www-authenticate"] ?? "",
           ),
-        retryAt: history
-          ? historyRetry(response, json, path)
-          : retryTime(
-              response.headers["retry-after"],
-              Date.now(),
-              payment || (path === upisPath && method === "GET"),
-            ),
+        retryAt:
+          history || card
+            ? historyRetry(response, card ? undefined : json, path)
+            : retryTime(
+                response.headers["retry-after"],
+                Date.now(),
+                payment || (path === upisPath && method === "GET"),
+              ),
       };
     } catch (error) {
       return {

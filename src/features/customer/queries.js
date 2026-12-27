@@ -1,3 +1,4 @@
+import { isCardApi } from "@/shared/http/card-paths";
 import { isHistoryApi } from "@/shared/http/history-paths";
 import { bankApi } from "@/shared/http/api";
 import { apiError } from "@/shared/http/errors";
@@ -47,6 +48,7 @@ export async function readCustomer(
 
   const scoped =
     isHistoryApi(path) ||
+    isCardApi(path) ||
     [
       "customerInstructions",
       "customerInstruction",
@@ -105,10 +107,10 @@ export async function readCustomer(
       const server =
         typeof serverDate === "string" ? Date.parse(serverDate) : NaN;
       const wall = Date.now();
-      const serverTime =
-        Number.isFinite(server) && new Date(server).toUTCString() === serverDate
-          ? server
-          : wall;
+      const serverConfirmed =
+        Number.isFinite(server) &&
+        new Date(server).toUTCString() === serverDate;
+      const serverTime = serverConfirmed ? server : wall;
       if (
         api.endpoint !== "customerAccountDetails" &&
         (data.items ?? [data]).some(
@@ -121,6 +123,7 @@ export async function readCustomer(
       if (data)
         data.lifecycleClock = {
           server: serverTime,
+          ...(api.endpoint === "customerAccountDetails" && { serverConfirmed }),
           wall,
           mono: monotonic(),
         };
@@ -158,7 +161,7 @@ export async function readCustomer(
     if (previous?.retryAt > error.retryAt) return { error: previous };
     waits.set(
       path,
-      isHistoryApi(path)
+      isHistoryApi(path) || isCardApi(path)
         ? { ...error, retryMono: monotonic() + retryAt - Date.now() }
         : error,
     );
@@ -352,6 +355,11 @@ export function refreshCustomerReads(
     targets.push(
       ["customerHistory", tag("CustomerHistory", userId)],
       ["customerTransaction", tag("CustomerHistory", userId)],
+    );
+  if (customerApi.endpoints.customerCards)
+    targets.push(
+      ["customerCards", tag("CustomerCards", userId)],
+      ["customerCardLimits", tag("CustomerCardLimits", userId)],
     );
   if (!paymentSignal && customerApi.endpoints.customerInstructions)
     targets.push(
