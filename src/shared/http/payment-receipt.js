@@ -11,7 +11,9 @@ import {
 
 export const instant = z.iso
   .datetime()
-  .refine((value) => Number.isFinite(Date.parse(value)));
+  .refine(
+    (value) => !value.startsWith("0000") && Number.isFinite(Date.parse(value)),
+  );
 export const holder = label(150);
 export const money = z.union([z.int().nonnegative(), decimal]);
 export const paise = (value) => {
@@ -19,6 +21,24 @@ export const paise = (value) => {
   return BigInt(integer + fraction.padEnd(2, "0"));
 };
 
+const acceptance = z.strictObject({
+  status: z.enum(["PAID", "FAILED"]),
+  transactionId: z
+    .string()
+    .regex(/^FT-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/),
+  amount: money.refine((value) => positive.safeParse(String(value)).success),
+  processedAt: instant,
+  failureReason: z.literal("INSUFFICIENT_FUNDS").optional(),
+});
+export function parseAcceptance(data, status) {
+  const result = acceptance.safeParse(data);
+  if (!result.success) return null;
+  const item = result.data;
+  return (status === 200 && item.status === "PAID" && !item.failureReason) ||
+    (status === 409 && item.status === "FAILED" && item.failureReason)
+    ? item
+    : null;
+}
 const receipt = z.object({
   transactionReference: z
     .string()

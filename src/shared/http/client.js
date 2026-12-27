@@ -6,11 +6,12 @@ import { isUpiApiPath, upisPath } from "./upi-paths";
 import {
   isPaymentApi,
   isTransferWrite,
+  isAcceptance,
   isPaymentRead,
   isPaymentWrite,
   paymentJson,
 } from "./payment-paths";
-import { parseReceipt } from "./payment-receipt";
+import { parseReceipt, parseAcceptance } from "./payment-receipt";
 const identityPath = "/auth/me";
 const cookiePath = /^\/auth\/(?:employee\/)?(?:logout|refresh)$/;
 const jsonMediaType = /^application\/(?:json|[\w.+-]+\+json)(?:\s*;|$)/i;
@@ -138,6 +139,27 @@ export function createTransport(
       // Photo errors contain no presentation data. Handle them by status.
       const json =
         status === 204 ? null : jpeg ? undefined : readJson(response, payment);
+      if (
+        method === "POST" &&
+        isAcceptance(path) &&
+        [200, 409].includes(status)
+      ) {
+        const receipt = parseAcceptance(json, status);
+        if (receipt)
+          return { data: receipt, status, serverDate: response.headers.date };
+        if (
+          status === 200 ||
+          !/^[A-Z][A-Z0-9_]{0,79}$/.test(json?.code) ||
+          [
+            "transactionId",
+            "status",
+            "processedAt",
+            "failureReason",
+            "amount",
+          ].some((key) => Object.hasOwn(json, key))
+        )
+          return { error: apiError("INVALID_RESPONSE") };
+      }
       if (
         method === "POST" &&
         isTransferWrite(path) &&

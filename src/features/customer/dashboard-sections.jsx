@@ -8,6 +8,8 @@ import {
   accountsPath,
   upiPagePath,
   payPath,
+  moneyRequestsPath,
+  scheduledPaymentsPath,
 } from "@/shared/navigation/customer-paths";
 import { Button } from "@/shared/ui/button";
 import { AccountCard, Mask, Money } from "./account-presentation";
@@ -119,6 +121,12 @@ export function Shortcuts({ upi }) {
             <Link to={payPath}>Pay &amp; transfer</Link>
           </Button>
           <Button asChild variant="secondary">
+            <Link to={moneyRequestsPath}>Money requests</Link>
+          </Button>
+          <Button asChild variant="secondary">
+            <Link to={scheduledPaymentsPath}>Scheduled payments</Link>
+          </Button>
+          <Button asChild variant="secondary">
             <Link to={securityPath}>
               <ShieldCheck size={17} aria-hidden="true" />
               Security
@@ -192,7 +200,21 @@ export function RequestsAndDues({ snapshot }) {
           <ul className="customer-rows">
             {pendingRequests.items.map((item) => (
               <li key={item.requestType + item.requestId}>
-                <strong>{item.summary}</strong>
+                {item.requestType === "MONEY_REQUEST" ||
+                item.requestType === "SCHEDULED_PAYMENT" ? (
+                  <Link
+                    className="text-link"
+                    to={
+                      item.requestType === "MONEY_REQUEST"
+                        ? moneyRequestsPath
+                        : scheduledPaymentsPath
+                    }
+                  >
+                    {item.summary}
+                  </Link>
+                ) : (
+                  <strong>{item.summary}</strong>
+                )}
                 <p>
                   {item.requestType === "BRANCH_TRANSFER"
                     ? (transferLabels[item.status] ?? readable(item.status))

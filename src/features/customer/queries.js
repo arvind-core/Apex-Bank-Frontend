@@ -45,6 +45,8 @@ export async function readCustomer(
   }
 
   const scoped = [
+    "customerInstructions",
+    "customerInstruction",
     "customerUpis",
     "customerBeneficiaries",
     "customerBeneficiary",
@@ -64,6 +66,7 @@ export async function readCustomer(
     waits.delete(path);
   }
 
+  const started = { wall: Date.now(), mono: monotonic() };
   const result = await baseQuery({
     path,
     method: "GET",
@@ -75,7 +78,7 @@ export async function readCustomer(
     return { error: apiError("CANCELLED") };
   let data =
     result.meta?.status === 200 && !api.signal.aborted
-      ? parse(result.data)
+      ? parse(result.data, { ...started, serverDate: result.meta.serverDate })
       : null;
   if (data) {
     if (
@@ -129,7 +132,12 @@ export async function readCustomer(
     Number.isSafeInteger(retryAt) &&
     retryAt > Date.now();
   const error = {
-    ...apiError(status),
+    ...apiError(
+      status,
+      ["customerInstructions", "customerInstruction"].includes(api.endpoint)
+        ? { code: result.error?.code }
+        : undefined,
+    ),
     ...((scoped ? scopedWait : retryAt) && { retryAt }),
   };
   if (scopedWait) {
@@ -312,6 +320,11 @@ export function refreshCustomerReads(
     ["customerDashboard", tag("CustomerDashboard", userId)],
     ["customerAccounts", tag("CustomerAccounts", userId)],
   ];
+  if (!paymentSignal && customerApi.endpoints.customerInstructions)
+    targets.push(
+      ["customerInstructions", tag("CustomerInstructions", userId)],
+      ["customerInstruction", tag("CustomerInstructions", userId)],
+    );
   if (
     !paymentSignal &&
     customerApi.endpoints.customerUpis &&

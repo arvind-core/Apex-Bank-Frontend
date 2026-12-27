@@ -1,4 +1,9 @@
-import { decodeJpeg } from "@/features/customer-profile";
+import {
+  eligible,
+  accountRead,
+  refreshPayment,
+  loadPhoto,
+} from "./payment-reads";
 import {
   paymentPath,
   transfers,
@@ -11,11 +16,7 @@ import { codeSchema } from "@/shared/verification/email-code";
 import { beforeEnd, clockSample } from "./upi-operation";
 import { awaitingResend } from "./upi-pin-operation";
 import { readBeneficiary } from "./beneficiary-queries";
-import {
-  freshCustomerSnapshot,
-  refreshCustomerReads,
-  customerApi,
-} from "./queries";
+import { customerApi } from "./queries";
 import {
   createPaymentSession,
   createView,
@@ -23,7 +24,6 @@ import {
   refused,
 } from "./payment-session";
 import {
-  deadline,
   instruction,
   matchReceipt,
   parsePaymentChallenge,
@@ -32,6 +32,7 @@ import {
   recipientSchemas,
   sameBeneficiary,
 } from "./payment-contract";
+import { createInstructions } from "./instruction-operation";
 import { createBeneficiaryActions } from "./beneficiary-operation";
 
 const retention = 24 * 60 * 60 * 1000;
@@ -56,42 +57,13 @@ const expired =
 const uncertain = "We couldn’t confirm whether this payment completed.";
 const unavailable =
   "The bank could not confirm an active account. Refresh accounts and choose again.";
-const eligible = (account) =>
-  account?.status === "ACTIVE" &&
-  !account.suspendedUntil &&
-  !account.closureCoolingEndsAt &&
-  !account.closedAt;
-const accountRead = (active, accountId, signal, join = false) =>
-  freshCustomerSnapshot(
-    active.store,
-    "customerAccountDetails",
-    { userId: active.userId, accountId },
-    signal,
-    join,
-  );
-
-async function refreshPayment(active, body) {
-  const { store, userId, signal } = active;
-  const accountIds = [
-    body.sourceAccountId,
-    ...(body.destinationAccountId ? [body.destinationAccountId] : []),
-  ];
-  const lists = await refreshCustomerReads(store, userId, {
-    paymentSignal: signal,
-    accountIds,
-  });
-  if (signal.aborted) return false;
-  const results = await Promise.all([
-    freshCustomerSnapshot(store, "customerDashboard", { userId }, signal, true),
-    ...accountIds.map((id) => accountRead(active, id, signal, true)),
-    ...lists,
-  ]);
-  return results.every((result) => result?.data && !result.error);
-}
-
 export function createCustomerPayments() {
   const session = createPaymentSession();
   const beneficiaries = createBeneficiaryActions(session);
+  const instructions = createInstructions(
+    session,
+    () => job?.dispatched || get().stage === "unknown",
+  );
   const view = createView(empty);
   const { get, publish } = view;
   let intent, job, timer, route;
@@ -114,11 +86,13 @@ export function createCustomerPayments() {
     route = null;
     clear();
     beneficiaries.reset();
+    instructions.reset();
   }
   function connect(store, identity, signal) {
     if (!signal || signal.aborted || session.active()?.signal === signal)
       return;
     session.connect(store, identity, signal, reset);
+    instructions.connect(signal);
     window.addEventListener("focus", check);
     window.addEventListener("pageshow", check);
     document.addEventListener("visibilitychange", check);
@@ -227,6 +201,7 @@ export function createCustomerPayments() {
     if (
       !session.active() ||
       token !== route ||
+      instructions.locked() ||
       job?.dispatched ||
       get().stage === "unknown"
     )
@@ -244,7 +219,8 @@ export function createCustomerPayments() {
   const valid = (work) =>
     job === work && intent === work.intent && session.active() === work.active;
   function begin(stage) {
-    if (job || !intent || !route || !session.active()) return null;
+    if (job || !intent || !route || !session.active() || instructions.locked())
+      return null;
     job = {
       intent,
       active: session.active(),
@@ -278,33 +254,6 @@ export function createCustomerPayments() {
         };
       },
     );
-  }
-  async function loadPhoto(current, active, photo, started, serverDate) {
-    const end = deadline(photo.expiresAt, started, serverDate);
-    const signal = current.controller.signal;
-    if (!beforeEnd(end)) return;
-    try {
-      const result = await active.store.dispatch(
-        (_dispatch, _getState, { session }) =>
-          session.authorizedRequest(
-            { path: photo.path, responseMedia: "jpeg" },
-            signal,
-          ),
-      );
-      if (
-        !signal.aborted &&
-        result.status === 200 &&
-        (await decodeJpeg(result.data)) &&
-        !signal.aborted &&
-        beforeEnd(end)
-      ) {
-        current.photoEnd = end;
-        publish({ photo: URL.createObjectURL(result.data) });
-        check();
-      }
-    } catch {
-      // Optional presentation data can fail independently of the verified recipient.
-    }
   }
   async function verify(values, saved) {
     const method = get().method;
@@ -398,6 +347,8 @@ export function createCustomerPayments() {
         photo,
         response.started,
         response.serverDate,
+        publish,
+        check,
       );
   }
   async function quote(values) {
@@ -674,6 +625,7 @@ export function createCustomerPayments() {
     submit,
     verifyCode,
     beneficiaries,
+    instructions,
     check,
     select,
   };

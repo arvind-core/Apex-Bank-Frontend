@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Link } from "react-router";
@@ -13,9 +13,11 @@ import { z } from "zod";
 import {
   accountsPath,
   beneficiariesPath,
+  moneyRequestsPath,
+  scheduledPaymentsPath,
   upiPagePath,
 } from "@/shared/navigation/customer-paths";
-import { needsPin } from "@/shared/http/payment-paths";
+import { needsPin, moneyRequests } from "@/shared/http/payment-paths";
 import { validUpiPin } from "@/shared/http/upi-paths";
 import { useRetryReady } from "@/shared/http/use-retry-ready";
 import { useClock } from "@/shared/verification/clock";
@@ -506,6 +508,8 @@ function Receipt({ view, back }) {
 export function PayPage() {
   const { payments, userId } = useCustomer();
   const { view, token } = usePaymentView(payments);
+  const instructions = payments.instructions;
+  const other = useSyncExternalStore(instructions.subscribe, instructions.get);
   const { stage, method } = view;
   const ready = useRetryReady(view.retryAt);
   const choose = (next) => payments.choose(next, token);
@@ -545,11 +549,36 @@ export function PayPage() {
     <div className="customer-page opening-page">
       <header className="customer-page-header">
         <h1>Pay &amp; transfer</h1>
-        <Button asChild variant="secondary">
-          <Link to={beneficiariesPath}>Manage beneficiaries</Link>
-        </Button>
+        <div className="customer-actions">
+          <Button asChild variant="secondary">
+            <Link to={moneyRequestsPath}>Money requests</Link>
+          </Button>
+          <Button asChild variant="secondary">
+            <Link to={scheduledPaymentsPath}>Scheduled payments</Link>
+          </Button>
+          <Button asChild variant="secondary">
+            <Link to={beneficiariesPath}>Manage beneficiaries</Link>
+          </Button>
+        </div>
       </header>
-      {stage === "receipt" ? (
+      {instructions.locked() ? (
+        <Step title="Check your previous instruction">
+          <p>Open the original instruction before starting a new payment.</p>
+          <Link
+            className="text-link"
+            to={
+              other.base === moneyRequests
+                ? moneyRequestsPath
+                : scheduledPaymentsPath
+            }
+          >
+            Return to{" "}
+            {other.base === moneyRequests
+              ? "money requests"
+              : "scheduled payments"}
+          </Link>
+        </Step>
+      ) : stage === "receipt" ? (
         <Receipt {...props} />
       ) : ["draft", "verifying", "expired", "rejected"].includes(stage) ? (
         method ? (

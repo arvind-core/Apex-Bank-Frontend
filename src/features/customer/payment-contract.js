@@ -49,8 +49,14 @@ export const recipientSchemas = {
 const textInput = (size) =>
   z
     .string()
-    .max(size, "Use at most " + size + " characters.")
-    .refine((value) => !/\p{Cc}/u.test(value), "Remove control characters.")
+    .refine(
+      (value) => value.length <= size,
+      "Use at most " + size + " characters.",
+    )
+    .refine(
+      (value) => !/[\p{Cc}\p{Cs}]/u.test(value),
+      "Remove control characters.",
+    )
     .transform(strip);
 export const nicknameInput = z.object({
   nickname: textInput(80).pipe(nickname),
@@ -266,7 +272,7 @@ export function deadline(instant, started, serverDate) {
   const offset = expiry - base;
   return { expiry, wall: started.wall + offset, mono: started.mono + offset };
 }
-const quote = z.object({
+const quote = z.strictObject({
   quoteId: uuid,
   principal: money,
   fee: money,
