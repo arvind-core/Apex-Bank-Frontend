@@ -1,3 +1,7 @@
+import {
+  historyPath,
+  transactionPath,
+} from "@/shared/navigation/customer-paths";
 import { useState, useSyncExternalStore } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -416,6 +420,11 @@ function Review({ view, payments, back, ready }) {
     <Step title={title}>
       <Notice view={view} />
       {unknown && (
+        <Link className="customer-link" to={historyPath}>
+          Check transaction history
+        </Link>
+      )}
+      {unknown && (
         <p role="status">
           Check your bank transaction records and balance or contact support
           before attempting another payment. Signing out or reloading clears
@@ -494,6 +503,14 @@ function Receipt({ view, back }) {
         </Button>
       </div>
       <p role="status">{copied}</p>
+      <Link
+        className="customer-link"
+        to={transactionPath(receipt.transactionReference) ?? historyPath}
+      >
+        {transactionPath(receipt.transactionReference)
+          ? "View transaction details"
+          : "View transaction history"}
+      </Link>
       {view.warning && (
         <p role="alert">
           Some account information could not be refreshed. Check your accounts

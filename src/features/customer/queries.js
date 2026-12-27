@@ -1,3 +1,4 @@
+import { isHistoryApi } from "@/shared/http/history-paths";
 import { bankApi } from "@/shared/http/api";
 import { apiError } from "@/shared/http/errors";
 import { isAccountId } from "@/shared/navigation/customer-paths";
@@ -44,16 +45,18 @@ export async function readCustomer(
     if (coolingDown(error)) return { error };
   }
 
-  const scoped = [
-    "customerInstructions",
-    "customerInstruction",
-    "customerUpis",
-    "customerBeneficiaries",
-    "customerBeneficiary",
-    "customerAccounts",
-    "customerAccountDetails",
-    "customerDashboard",
-  ].includes(api.endpoint);
+  const scoped =
+    isHistoryApi(path) ||
+    [
+      "customerInstructions",
+      "customerInstruction",
+      "customerUpis",
+      "customerBeneficiaries",
+      "customerBeneficiary",
+      "customerAccounts",
+      "customerAccountDetails",
+      "customerDashboard",
+    ].includes(api.endpoint);
   let waits, signal;
   if (scoped) {
     signal = api.extra.session.verifiedWorkSignal(auth.identity);
@@ -62,6 +65,16 @@ export async function readCustomer(
     if (!readWaits.has(signal)) readWaits.set(signal, new Map());
     waits = readWaits.get(signal);
     const wait = waits.get(path);
+    if (wait?.retryMono > monotonic())
+      return {
+        error: {
+          ...wait,
+          retryAt: Math.max(
+            wait.retryAt,
+            Date.now() + Math.ceil(wait.retryMono - monotonic()),
+          ),
+        },
+      };
     if (coolingDown(wait)) return { error: wait };
     waits.delete(path);
   }
@@ -143,7 +156,12 @@ export async function readCustomer(
   if (scopedWait) {
     const previous = waits.get(path);
     if (previous?.retryAt > error.retryAt) return { error: previous };
-    waits.set(path, error);
+    waits.set(
+      path,
+      isHistoryApi(path)
+        ? { ...error, retryMono: monotonic() + retryAt - Date.now() }
+        : error,
+    );
   }
   return { error };
 }
@@ -317,6 +335,7 @@ export function refreshCustomerReads(
   userId,
   {
     accountId,
+    financial = false,
     accountIds = accountId ? [accountId] : [],
     branches,
     upiWrite = false,
@@ -329,6 +348,11 @@ export function refreshCustomerReads(
     ["customerDashboard", tag("CustomerDashboard", userId)],
     ["customerAccounts", tag("CustomerAccounts", userId)],
   ];
+  if ((financial || paymentSignal) && customerApi.endpoints.customerHistory)
+    targets.push(
+      ["customerHistory", tag("CustomerHistory", userId)],
+      ["customerTransaction", tag("CustomerHistory", userId)],
+    );
   if (!paymentSignal && customerApi.endpoints.customerInstructions)
     targets.push(
       ["customerInstructions", tag("CustomerInstructions", userId)],

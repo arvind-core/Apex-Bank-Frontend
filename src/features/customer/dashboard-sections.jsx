@@ -6,6 +6,9 @@ import { Link } from "react-router";
 import { formatBankDate } from "@/shared/format";
 import {
   accountsPath,
+  historyPath,
+  statementsPath,
+  transactionPath,
   upiPagePath,
   payPath,
   moneyRequestsPath,
@@ -125,6 +128,9 @@ export function Shortcuts({ upi }) {
           </Button>
           <Button asChild variant="secondary">
             <Link to={scheduledPaymentsPath}>Scheduled payments</Link>
+          </Button>
+          <Button asChild variant="secondary">
+            <Link to={statementsPath}>Statements</Link>
           </Button>
           <Button asChild variant="secondary">
             <Link to={securityPath}>
@@ -270,21 +276,31 @@ export function RequestsAndDues({ snapshot }) {
 export function RecentActivity({ items }) {
   return (
     <section className="customer-panel">
-      <h2>Recent activity</h2>
+      <div className="customer-section-heading">
+        <h2>Recent activity</h2>
+        <Link className="customer-link" to={historyPath}>
+          View all
+        </Link>
+      </div>
       {items.length ? (
         <ul className="customer-rows">
           {items.map((item) => (
-            <li key={item.transactionReference} className="customer-line">
-              <div>
-                <strong>{readable(item.transactionType)}</strong>
-                <p className="muted">
-                  {readable(item.status)} · {formatBankDate(item.transactionAt)}{" "}
-                  IST
-                </p>
-              </div>
-              <strong>
-                <Money value={item.amount} />
-              </strong>
+            <li key={item.transactionReference}>
+              <Link
+                to={transactionPath(item.transactionReference)}
+                className="customer-line history-link"
+              >
+                <div>
+                  <strong>{readable(item.transactionType)}</strong>
+                  <p className="muted">
+                    {readable(item.status)} ·{" "}
+                    {formatBankDate(item.transactionAt)} IST
+                  </p>
+                </div>
+                <strong>
+                  <Money value={item.amount} />
+                </strong>
+              </Link>
             </li>
           ))}
         </ul>

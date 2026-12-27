@@ -1,3 +1,88 @@
+.account-preview summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 700;
+  padding-block: 10px;
+  min-height: 44px;
+}
+.account-preview summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.history-fields,
+.history-results {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+.history-fields {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  align-items: start;
+}
+.history-fields > *,
+.history-row > *,
+.history-amount {
+  min-width: 0;
+}
+.history-fields .input {
+  width: 100%;
+}
+.history-link {
+  display: block;
+  scroll-margin-block: 5rem;
+  color: inherit;
+  text-decoration: none;
+  padding: 8px 4px;
+  border-radius: 8px;
+  min-height: 44px;
+}
+.history-link:hover,
+.history-link:focus-visible {
+  background: var(--inset);
+}
+.history-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 38%);
+  gap: 12px;
+  align-items: start;
+}
+.history-amount {
+  display: grid;
+  justify-items: end;
+  gap: 6px;
+}
+.history-amount .customer-line {
+  width: 100%;
+}
+.history-results > .customer-actions {
+  justify-content: center;
+}
+.history-filters .customer-actions {
+  align-items: center;
+}
+.history-review:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.history-review {
+  scroll-margin-top: 6rem;
+}
+@media (max-width: 680px) {
+  .history-row {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .history-amount {
+    grid-column: 2;
+    justify-items: start;
+  }
+  .history-results .customer-facts,
+  .history-review .customer-facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .history-review .customer-facts dd {
+    text-align: start;
+  }
+}
 .customer-page {
   display: grid;
   gap: 24px;

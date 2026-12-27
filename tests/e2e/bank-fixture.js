@@ -350,7 +350,11 @@ const test = base.extend({
           );
           if (pathname === branchesApiPath)
             expect(search).toBe("?status=ACTIVE");
-          else if (pathname !== accountsApiPath) expect(search).toBe("");
+          else if (
+            pathname !== accountsApiPath &&
+            !pathname.endsWith("/transactions")
+          )
+            expect(search).toBe("");
         }
         const privatePayment =
           privatePaths.has(pathname) ||

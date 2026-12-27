@@ -1,4 +1,8 @@
 import {
+  historyPath,
+  transactionPath,
+} from "@/shared/navigation/customer-paths";
+import {
   useState,
   useMemo,
   useLayoutEffect,
@@ -868,6 +872,11 @@ function Review({ view, service }) {
     <Step title={label}>
       <Notice view={view} />
       {unknown && (
+        <Link className="customer-link" to={historyPath}>
+          Check transaction history
+        </Link>
+      )}
+      {unknown && (
         <p>
           Reloading or signing out clears this session’s retry. Check the
           original outcome before making another attempt.
@@ -962,6 +971,14 @@ function Receipt({ view, service }) {
             Copy reference
           </Button>
           <p role="status">{copied}</p>
+          <Link
+            className="customer-link"
+            to={transactionPath(receipt.transactionId) ?? historyPath}
+          >
+            {transactionPath(receipt.transactionId)
+              ? "View transaction details"
+              : "View transaction history"}
+          </Link>
         </>
       ) : kind === "schedule" || kind === "request" ? (
         <>

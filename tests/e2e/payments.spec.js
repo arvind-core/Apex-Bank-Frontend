@@ -404,6 +404,22 @@ test("lost response locks editing and requires an explicit same-key replay with 
     page.getByText("We couldn’t confirm whether this payment completed."),
   ).toBeVisible();
   await expect(page.getByLabel("Current UPI PIN")).toHaveValue("");
+  backend.handlers.set("/api/v1/transactions", (route) =>
+    ok(route, accountPage([])),
+  );
+  const paymentAccounts = backend.handlers.get(accountsApiPath);
+  backend.handlers.set(accountsApiPath, (route) => {
+    const params = Object.fromEntries(
+      new URL(route.request().url()).searchParams,
+    );
+    if (params.status) return paymentAccounts(route);
+    expect(params).toEqual({ page: "0", pageSize: "20" });
+    return ok(route, accountPage([accountRow(1), accountRow(2)]));
+  });
+  await link(page, "Check transaction history").click();
+  await expect(page.getByText("No matching transactions")).toBeVisible();
+  await page.goBack();
+  await expect(button(page, "Check/retry same payment")).toBeVisible();
   await link(page, "Manage beneficiaries").click();
   await link(page, "Pay & transfer").click();
   await expect(button(page, "Check/retry same payment")).toBeVisible();
@@ -443,6 +459,26 @@ test("finalized insufficient funds records zero fee and survives refresh failure
   await expect(page.getByText(reference)).toBeVisible();
   await expect(page.getByText("₹0.00")).toBeVisible();
   await expect(page.getByText(/could not be refreshed/)).toBeVisible();
+  backend.handlers.set("/api/v1/transactions/" + reference, (route) =>
+    ok(route, {
+      transactionReference: reference,
+      transactionType: "ACCOUNT_TRANSFER",
+      status: "FAILED",
+      amount: 15.25,
+      fees: 0,
+      transactionAt: iso(),
+      transferMethod: "ACCOUNT_IFSC",
+      failureReason: "INSUFFICIENT_FUNDS",
+      sourceAccount: { accountId: id },
+      destination: recipient,
+      accountEffects: [],
+    }),
+  );
+  await link(page, "View transaction details").click();
+  await expect(page.getByText("Requested amount")).toBeVisible();
+  await expect(
+    page.getByText("Insufficient funds", { exact: true }),
+  ).toBeVisible();
   expect(state.keys).toHaveLength(1);
 });
 

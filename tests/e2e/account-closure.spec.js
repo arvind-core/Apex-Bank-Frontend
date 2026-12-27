@@ -451,6 +451,17 @@ test("retains an uncertain POST after navigation and uses GETs before an identic
   backend,
 }) => {
   const bank = setup(backend);
+  const checking = deferred();
+  let hold = false;
+  const checks = deferred();
+  const readAccount = backend.handlers.get(accountsApiPath + "/" + account);
+  backend.handlers.set(accountsApiPath + "/" + account, async (route) => {
+    if (hold) {
+      checking.resolve();
+      await checks.promise;
+    }
+    return readAccount(route);
+  });
   const sent = deferred();
   const release = deferred();
   let first = true;
@@ -478,7 +489,11 @@ test("retains an uncertain POST after navigation and uses GETs before an identic
   await expect(
     panel(page).getByText("We couldn’t confirm the request."),
   ).toBeVisible();
+  await expect(current(page)).toHaveText("Active");
+  hold = true;
   await action(page, "Check again").click();
+  await checking.promise;
+  checks.resolve();
   await expect(action(page, "Retry same request")).toBeVisible();
   expect(writes(backend)).toHaveLength(1);
   await action(page, "Retry same request").click();

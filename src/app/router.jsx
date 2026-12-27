@@ -26,6 +26,10 @@ const SignInEntry = defer(auth, "SignInEntry");
 const Security = defer(auth, "Security");
 const ManagerWorkspace = defer(manager, "ManagerWorkspace");
 const AdminWorkspace = defer(admin, "AdminWorkspace");
+const History = defer(customer, "History");
+const Transaction = defer(customer, "Transaction");
+const Statements = defer(customer, "Statements");
+const Statement = defer(customer, "Statement");
 const CustomerDashboard = defer(customer, "Dashboard");
 const Accounts = defer(customer, "Accounts");
 const AccountDetails = defer(customer, "AccountDetails");
@@ -50,6 +54,7 @@ export function buildRoutes({ theme, session, assignmentSource, avatar }) {
       createCustomerUpi,
       createCustomerUpiPin,
       createCustomerPayments,
+      createCustomerStatements,
     } = await customer();
     const opening = createCustomerOpening();
     const writes = new Map();
@@ -66,6 +71,7 @@ export function buildRoutes({ theme, session, assignmentSource, avatar }) {
     const upi = createCustomerUpi({ acquireWrite });
     const upiPin = createCustomerUpiPin();
     const payments = createCustomerPayments();
+    const statementService = createCustomerStatements();
     const closure = createCustomerClosure({
       acquireWrite,
       hasOpenTransfer: transfer.hasOpen,
@@ -82,6 +88,7 @@ export function buildRoutes({ theme, session, assignmentSource, avatar }) {
             upi={upi}
             upiPin={upiPin}
             payments={payments}
+            statementService={statementService}
             session={session}
           />
         );
@@ -153,6 +160,26 @@ export function buildRoutes({ theme, session, assignmentSource, avatar }) {
             CustomerDashboard,
             "Dashboard",
             "Customer dashboard",
+          ),
+          page("history", History, "History", "Transaction history"),
+          page(
+            "history/accounts/:accountId",
+            History,
+            "History",
+            "Account history",
+          ),
+          page(
+            "history/transactions/:transactionReference",
+            Transaction,
+            "Transaction details",
+            "Transaction details",
+          ),
+          page("history/statements", Statements, "Statements", "Statements"),
+          page(
+            "history/statements/:statementRequestId",
+            Statement,
+            "Statement details",
+            "Statement details",
           ),
           page("accounts", Accounts, "Accounts", "Accounts"),
           page("upi", UpiPage, "UPI management", "UPI management"),

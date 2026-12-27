@@ -1,3 +1,4 @@
+import { AccountActivity } from "./history-page";
 import { accountLabel } from "./labels";
 import { useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { Link, useLocation } from "react-router";
@@ -186,6 +187,7 @@ function AccountDetailsPage({ accountId }) {
           </span>
         </>
       )}
+      {fresh && <AccountActivity account={account} />}
       {accountId && !accessDenied && (
         <AccountControls
           accountId={accountId}

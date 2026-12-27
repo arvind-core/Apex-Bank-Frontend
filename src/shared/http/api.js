@@ -1,3 +1,4 @@
+import { isHistoryApi, isHistoryRead } from "./history-paths";
 import { createApi } from "@reduxjs/toolkit/query/react";
 import { apiError } from "./errors";
 import { isPaymentApi, isPaymentRead } from "./payment-paths";
@@ -6,6 +7,15 @@ export async function bankBaseQuery({ writeFor, ...args }, api) {
   try {
     if (/^\/auth(?:\/|$)/.test(args.path) || args.responseMedia)
       return { error: apiError("INVALID_RESPONSE") };
+    if (
+      isHistoryApi(args.path) &&
+      (writeFor ||
+        args.protected !== true ||
+        !isHistoryRead(args) ||
+        api.getState().auth?.identity?.role !== "CUSTOMER" ||
+        api.getState().auth?.status !== "verified")
+    )
+      return { error: apiError(403) };
     if (
       isPaymentApi(args.path) &&
       (writeFor || !args.protected || !isPaymentRead(args))
@@ -58,6 +68,8 @@ export const bankApi = createApi({
     "CustomerBeneficiaries",
     "CustomerBeneficiary",
     "CustomerInstructions",
+    "CustomerHistory",
+    "CustomerStatements",
   ],
   endpoints: () => ({}),
 });

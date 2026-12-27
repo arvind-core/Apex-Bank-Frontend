@@ -12,6 +12,7 @@ import { useStore } from "react-redux";
 import { Workspace } from "@/shared/layouts/workspace";
 import {
   accountsPath,
+  historyPath,
   payPath,
   beneficiariesPath,
   moneyRequestsPath,
@@ -29,7 +30,7 @@ const customerNav = [
     to: payPath,
     also: [beneficiariesPath, moneyRequestsPath, scheduledPaymentsPath],
   },
-  { label: "History", icon: History },
+  { label: "History", icon: History, to: historyPath, end: false },
   { label: "Cards", icon: CreditCard },
   { label: "Loans", icon: Landmark },
   { label: "Pending requests", icon: ListChecks },
@@ -43,6 +44,7 @@ export function CustomerWorkspace({
   upi,
   upiPin,
   payments,
+  statementService,
   session,
   ...props
 }) {
@@ -57,18 +59,25 @@ export function CustomerWorkspace({
     upi.connect(store, identity, signal);
     upiPin.connect(store, identity, signal);
     payments.connect(store, identity, signal);
+    statementService.connect(store, identity, signal);
   }, [
     closure,
     identity,
     lifecycle,
     opening,
     payments,
+    statementService,
     session,
     store,
     transfer,
     upi,
     upiPin,
   ]);
+  const [historyMemory] = useState(() => ({
+    lists: new Map(),
+    back: new Map(),
+    selection: new Map(),
+  }));
   const [revealed, setRevealed] = useState(false);
   const [selection, setSelection] = useState({
     filters: emptyFilters,
@@ -90,6 +99,8 @@ export function CustomerWorkspace({
         upi,
         upiPin,
         payments,
+        statementService,
+        historyMemory,
         avatar: props.avatar,
         securityPath: props.securityPath,
         onSignOut: props.onSignOut,
