@@ -512,11 +512,12 @@ export function createSessionCoordinator({
     signal,
   ) {
     const skipped = { ...cancelled(), notDispatched: true };
+    const write = cardWriteSpec(args);
     if (
       identity?.role !== "CUSTOMER" ||
       !signal ||
       typeof guard !== "function" ||
-      !cardWriteSpec(args)
+      !write
     )
       return skipped;
     const scope = writeScope("customer", signal, identity);
@@ -537,7 +538,13 @@ export function createSessionCoordinator({
       !guard()
     )
       return cancelled();
-    if (response.error?.status === 401) {
+    const { status, code } = response.error ?? {};
+    if (
+      status === 401 ||
+      (write.reveal &&
+        status === 403 &&
+        code === "CARD_REVEAL_AUTHENTICATION_REQUIRED")
+    ) {
       deny("customer", false, "check-cards");
       if (returnPath) returnTarget.remember(returnPath, "CUSTOMER");
     }

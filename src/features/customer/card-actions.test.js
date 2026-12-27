@@ -212,6 +212,68 @@ describe("customer card action isolation and recovery", () => {
     expect(serialized).not.toContain(intent.requestId);
   });
 
+  it("rejects a proof on a different attempt, a different field and a second final submission", async () => {
+    const handle = vi
+      .fn()
+      .mockResolvedValueOnce({ status: 202, data: challenge() })
+      .mockResolvedValueOnce({ status: 200, data: verifiedProof() })
+      .mockResolvedValueOnce({
+        status: 200,
+        data: { cvv: sampleCvv, displayDurationSeconds: 30 },
+      });
+    const { step } = await actions(handle);
+    const intent = intentFor("cvv-reveal", {});
+    const pending = await step(intent);
+    const verified = await step(intent, {
+      stage: "verify",
+      proof: pending.proof,
+      secrets: { code: otpCode },
+    });
+    const final = { stage: "final", proof: verified.proof };
+    for (const other of [
+      intentFor("cvv-reveal", {}),
+      intentFor("number-reveal", {}),
+    ]) {
+      expect(await step(other, final)).toMatchObject({
+        message: expect.any(String),
+      });
+    }
+    expect(handle).toHaveBeenCalledTimes(2);
+    expect((await step(intent, final)).value).toBe(sampleCvv);
+    expect(await step(intent, final)).toMatchObject({
+      message: expect.any(String),
+    });
+    expect(handle).toHaveBeenCalledTimes(3);
+  });
+
+  it("rejects a PIN acknowledgment before verified final confirmation", async () => {
+    const handle = vi.fn().mockResolvedValue({ status: 200, data: null });
+    const { service, step } = await actions(handle);
+    const intent = intentFor("pin", { newPin: purchasePin });
+    expect(await step(intent, { secrets: { newPin: purchasePin } })).toEqual({
+      unknown: true,
+    });
+    expect(service.operations.get(id)).toMatchObject({ stage: "unknown" });
+  });
+
+  it("refuses a replay outside bank retention without sending a new request", async () => {
+    const handle = vi
+      .fn()
+      .mockResolvedValueOnce({ error: apiError("NETWORK") });
+    const { service, step } = await actions(handle);
+    const intent = intentFor("purchases", purchaseBody);
+    expect(await step(intent, { secrets: { pin: purchasePin } })).toEqual({
+      unknown: true,
+    });
+    const record = service.operations.get(id);
+    record.started.wall -= 86400000;
+    expect(
+      await step(intent, { recovery: true, secrets: { pin: purchasePin } }),
+    ).toMatchObject({ message: expect.any(String) });
+    expect(handle).toHaveBeenCalledOnce();
+    expect(service.operations.get(id).intent).toBe(intent);
+  });
+
   it("permits a deliberate replay of a lost purchase and keeps the original key", async () => {
     const handle = vi
       .fn()

@@ -50,6 +50,8 @@ describe("debit card response contracts", () => {
     expect(parseCards([card, old])).toEqual([card, old]);
     expect(parseCards([old, card])).toEqual([old, card]);
     expect(parseCards([card, card])).toBeNull();
+    expect(parseCards([card, debitCard(102, 1, "BLOCKED")])).toBeNull();
+    expect(parseCards([card, debitCard(102, 2, "BLOCKED")])).not.toBeNull();
     for (const fields of [
       { lastFour: "0102" },
       { maskedCardNumber: sampleNumber },
@@ -333,6 +335,66 @@ describe("debit card response contracts", () => {
 });
 
 describe("verification and lifecycle", () => {
+  it("accepts a bank-reused servicing proof only in the initiation response", () => {
+    const response = { status: 202, data: verifiedProof(1000000) };
+    expect(
+      parseCardChallenge(response, "start", started, null, false, timing),
+    ).toMatchObject({ verified: true, id: proofId });
+    expect(
+      parseCardChallenge(response, "start", started, null, true, timing),
+    ).toBeNull();
+    expect(
+      parseCardChallenge(response, "verify", started, null, false, timing),
+    ).toBeNull();
+    expect(
+      parseCardChallenge(
+        { ...response, status: 200 },
+        "start",
+        started,
+        null,
+        false,
+        timing,
+      ),
+    ).toBeNull();
+  });
+
+  it("honors a rotated code length without extending the pending deadline", () => {
+    const data = challenge(1000000);
+    const pending = parseCardChallenge(
+      { status: 202, data },
+      "start",
+      started,
+      null,
+      true,
+      timing,
+    );
+    const rotated = {
+      ...data,
+      codeLength: 4,
+      serverTime: new Date(1001000).toISOString(),
+    };
+    const result = parseCardChallenge(
+      { status: 202, data: rotated },
+      "resend",
+      started,
+      pending,
+      true,
+      timing,
+    );
+    expect(result.codeLength).toBe(4);
+    expect(result.end.mono).toBeLessThanOrEqual(pending.end.mono);
+    expect(
+      parseCardChallenge(
+        { status: 200, data: verifiedProof(1001000) },
+        "verify",
+        started,
+        pending,
+        true,
+        pending.end,
+      ),
+    ).toBeNull();
+  });
+
   it("binds proof to its challenge, enforces HTTP phase and truncates a repeated pending deadline", () => {
     const issued = challenge(1000000, 1000);
     const pending = parseCardChallenge(

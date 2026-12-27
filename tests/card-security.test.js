@@ -247,6 +247,33 @@ describe("card API request contracts", () => {
     ).toBeNull();
   });
 
+  it("rejects numeric tokens masquerading as credential strings and unexpected card media", async () => {
+    const headers = {
+      "cache-control": "no-store",
+      "content-type": "application/json",
+    };
+    const request = vi.fn();
+    const transport = createTransport({ request });
+    for (const data of [
+      '{"cardNumber":9007199254740992,"displayDurationSeconds":30}',
+      '{"cvv":1.23,"displayDurationSeconds":30}',
+      '{"cvv":"017","displayDurationSeconds":30.0}',
+    ]) {
+      request.mockResolvedValue({ status: 200, headers, data });
+      const response = await transport(disclose, "synthetic", "CUSTOMER");
+      expect(response.error?.code).toBe("INVALID_RESPONSE");
+    }
+    request.mockResolvedValue({
+      status: 200,
+      headers: { ...headers, "content-type": "application/problem+json" },
+      data: "[]",
+    });
+    expect(
+      (await transport({ path: debitCardsApi }, "synthetic", "CUSTOMER")).error
+        ?.code,
+    ).toBe("INVALID_RESPONSE");
+  });
+
   it("serializes exact numeric tokens and requires no-store, media and empty PIN success", async () => {
     const headers = {
       "cache-control": "no-store",

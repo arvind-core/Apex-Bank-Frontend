@@ -26,11 +26,13 @@ import { Button } from "@/shared/ui/button";
 import { Field, Input } from "@/shared/ui/form";
 import { Overlay } from "@/shared/ui/overlay";
 import { useClock } from "@/shared/verification/clock";
+import { formatBankDate } from "@/shared/format";
 import { codeSchema } from "@/shared/verification/email-code";
 import { Money, Visibility } from "./account-presentation";
 import { accountLabel } from "./labels";
 import { beforeEnd } from "./upi-operation";
 import {
+  cardAllows,
   cardSession,
   cardWait,
   createCardIntent,
@@ -42,7 +44,6 @@ import {
 import { useCustomer } from "./workspace-context";
 import { limitLabels } from "./card-contract";
 import { customerApi } from "./queries";
-import { cardAllows } from "./card-actions";
 
 const titles = {
   issue: "Request debit card",
@@ -68,7 +69,7 @@ const help = {
   pin: "Use 4–12 digits. The bank checks its configured length for your new PIN. Your debit-card PIN is separate from your UPI PIN.",
   block:
     "A temporary block stops card purchases and keeps the existing PIN, limits and controls.",
-  lost: "The card will become permanently unusable. You can still view its history. An eligible card can be replaced.",
+  lost: "The card will become permanently unusable and cannot be unblocked. You can still view its history. An eligible card can be replaced.",
   unblock:
     "Unblocking restores card use under its existing controls and limits.",
   controls:
@@ -82,7 +83,7 @@ const help = {
   "number-reveal": "Verify your email to display the full card number briefly.",
   "cvv-reveal": "Verify your email to display the CVV briefly.",
 };
-const pinText = cardPin.regex(/^[0-9]+$(?![\s\S])/, "Enter 4–12 digits.");
+const pinText = cardPin;
 const support =
   "Check your latest card and account records. Contact support if the result remains unclear.";
 const isPast = (end, now) => end && !beforeEnd(end, now);
@@ -148,7 +149,6 @@ function PinInput({ name, label, register, errors }) {
         type="password"
         inputMode="numeric"
         autoComplete="off"
-        maxLength={12}
       />
     </Field>
   );
@@ -279,7 +279,7 @@ function ActionForm({ mode, card, limitType, onReview, onControls }) {
               "Enter a merchant name of 1–160 characters."
             }
           >
-            <Input {...register("merchantName")} maxLength={160} />
+            <Input {...register("merchantName")} />
           </Field>
           <Field
             label="Merchant category"
@@ -289,7 +289,7 @@ function ActionForm({ mode, card, limitType, onReview, onControls }) {
               "Use 1–40 uppercase letters, digits or underscores, starting with a letter."
             }
           >
-            <Input {...register("merchantCategory")} maxLength={40} />
+            <Input {...register("merchantCategory")} />
           </Field>
           {select("isInternational", "Region", [
             ["domestic", "Domestic"],
@@ -432,7 +432,6 @@ function VerificationForm({ length, onVerify, busy, focus }) {
           type="password"
           inputMode="numeric"
           autoComplete="off"
-          maxLength={length}
         />
       </Field>
       <Button type="submit" disabled={busy} ref={focus}>
@@ -530,8 +529,9 @@ export function CardOperation({
     guard.current = valid;
   }, [valid]);
   useLayoutEffect(() => {
-    if (!valid) close();
-  }, [close, valid]);
+    if (!valid || isPast(timeout) || Date.now() >= Date.parse(authExpiry))
+      close();
+  });
   useEffect(() => {
     const clear = () => {
       if (
@@ -764,7 +764,13 @@ export function CardOperation({
                 mode={pinMode}
               />
               {view.stage === "final" && (
-                <p role="status">Email verified. Confirm to finish.</p>
+                <>
+                  <p role="status">Email verified. Confirm to finish.</p>
+                  <p>
+                    Verification expires{" "}
+                    {formatBankDate(view.proof.expiry, { seconds: true })} IST.
+                  </p>
+                </>
               )}
               <Button
                 ref={focus}
@@ -901,6 +907,11 @@ export function CardAcknowledgment({ record }) {
       </p>
       {result.requestId && (
         <p className="card-reference">Request reference {result.requestId}</p>
+      )}
+      {result.validTill && (
+        <p>
+          Submitted request valid until {formatBankDate(result.validTill)} IST.
+        </p>
       )}
       {next && <Link to={debitCardPath(result.cardId)}>View issued card</Link>}
     </section>

@@ -144,7 +144,7 @@ function CardCollection({ cards, accounts, previous }) {
 }
 function IssueChoice({ list, account, onIssue, onCheck, onSelect }) {
   const record = useCardRecord(account.accountId);
-  const card = list.find(
+  const card = list?.find(
     (item) => item.accountId === account.accountId && currentCard(item.status),
   );
   return (
@@ -158,29 +158,30 @@ function IssueChoice({ list, account, onIssue, onCheck, onSelect }) {
           <StatusBadge status={account.status} />
         </p>
       </div>
-      {record?.stage === "unknown" ? (
-        <Button
-          variant="secondary"
-          onClick={(event) => onCheck(event, account, record)}
-        >
-          Check bank status
-        </Button>
-      ) : card ? (
-        <Link to={debitCardPath(card.cardId)}>View current card</Link>
-      ) : (
-        activeAccount(account) && (
+      {list &&
+        (record?.stage === "unknown" ? (
           <Button
             variant="secondary"
-            disabled={record?.stage === "sending"}
-            onClick={(event) => {
-              onSelect(account.accountId);
-              onIssue(event, account);
-            }}
+            onClick={(event) => onCheck(event, account, record)}
           >
-            Review request
+            Check bank status
           </Button>
-        )
-      )}
+        ) : card ? (
+          <Link to={debitCardPath(card.cardId)}>View current card</Link>
+        ) : (
+          activeAccount(account) && (
+            <Button
+              variant="secondary"
+              disabled={record?.stage === "sending"}
+              onClick={(event) => {
+                onSelect(account.accountId);
+                onIssue(event, account);
+              }}
+            >
+              Review request
+            </Button>
+          )
+        ))}
     </li>
   );
 }
@@ -261,7 +262,7 @@ function CardsOverview() {
                 <IssueChoice
                   key={account.accountId}
                   {...{ account }}
-                  list={list ?? []}
+                  list={list}
                   onSelect={(id) => {
                     historyMemory.selection.set("card-account", id);
                     setSelection(id);
@@ -331,9 +332,17 @@ function PendingLimits({ card }) {
     query.error && !isTransient(query.error.status)
       ? []
       : (query.currentData?.pages ?? []);
-  const items = pages
+  const scopedItems = pages
     .flatMap((page) => page.items)
     .filter((item) => item.cardId === card.cardId);
+  const maskMismatch = scopedItems.some(
+    ({ maskedHint }) => maskedHint !== card.maskedCardNumber,
+  );
+  const items = maskMismatch ? [] : scopedItems;
+  const remaining = pages.length
+    ? pages[0].totalElements -
+      pages.reduce((count, page) => count + page.items.length, 0)
+    : 0;
   return (
     <section className="customer-panel">
       <div className="customer-section-heading">
@@ -371,17 +380,27 @@ function PendingLimits({ card }) {
           ))}
         </ul>
       )}
-      {pages.length > 0 && !query.error && !items.length && (
+      {maskMismatch && !query.error && (
+        <CardReadError query={query} label="Pending limit requests" />
+      )}
+      {pages.length > 0 && !query.error && !items.length && !maskMismatch && (
         <p>
-          {query.hasNextPage
+          {remaining > 0
             ? "No matching requests on the pages loaded."
             : "No pending requests for this card."}
         </p>
       )}
-      {query.hasNextPage && !query.isFetchNextPageError && (
-        <ReadButton busy={query.isFetching} onClick={query.fetchNextPage}>
-          Load more pending requests
-        </ReadButton>
+      {query.hasNextPage && !maskMismatch && !query.isFetchNextPageError && (
+        <>
+          <p>
+            {remaining} pending debit-card{" "}
+            {remaining === 1 ? "request" : "requests"} across your cards still
+            to check.
+          </p>
+          <ReadButton busy={query.isFetching} onClick={query.fetchNextPage}>
+            Load more pending requests
+          </ReadButton>
+        </>
       )}
       {pages.at(-1)?.page === 1000 && pages.at(-1).totalPages > 1001 && (
         <p>

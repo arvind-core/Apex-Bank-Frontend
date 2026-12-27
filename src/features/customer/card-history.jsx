@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { Link, useLocation } from "react-router";
 import { Button } from "@/shared/ui/button";
 import { Field, Input } from "@/shared/ui/form";
@@ -131,26 +137,75 @@ function HistoryResults({ card, filters, nonce, onRefresh, scrollTarget }) {
     { userId, cardId, filters, nonce },
     { refetchOnMountOrArgChange: true },
   );
-  const previous = useRef(null);
+  const sentinel = useRef(null);
+  const flight = useRef(false);
+  const scrollKey = "card-scroll/" + cardId;
   const pages =
     query.error &&
     (!query.isFetchNextPageError || !isTransient(query.error.status))
       ? []
       : (query.currentData?.pages ?? []);
-  const more = pages.length > 0 && query.hasNextPage;
+  const lastPage = pages.at(-1)?.page;
+  const more = lastPage !== undefined && query.hasNextPage;
+  const canLoad = more && !query.isFetching && !query.error;
   const items = pages.flatMap((page) => page.items);
-  useEffect(() => {
+  const { fetchNextPage } = query;
+  const next = useCallback(() => {
+    if (flight.current || !canLoad) return;
+    flight.current = true;
+    void fetchNextPage().finally(() => {
+      flight.current = false;
+    });
+  }, [canLoad, fetchNextPage]);
+  const pageByReference = new Map(
+    pages.flatMap(({ page, items }) =>
+      items.map(({ transactionReference }) => [transactionReference, page]),
+    ),
+  );
+  useLayoutEffect(() => {
     if (
-      !query.isFetching &&
-      scrollTarget &&
-      previous.current !== scrollTarget
-    ) {
-      previous.current = scrollTarget;
-      document
-        .getElementById("card-purchase-" + scrollTarget)
-        ?.scrollIntoView({ block: "nearest" });
-    }
-  }, [query.isFetching, scrollTarget]);
+      !scrollTarget ||
+      historyMemory.selection.get(scrollKey) !== scrollTarget ||
+      query.isFetching ||
+      (lastPage === undefined && !query.error)
+    )
+      return;
+    const target = document.getElementById(
+      "card-purchase-" + scrollTarget.reference,
+    );
+    if (target) target.scrollIntoView({ block: "nearest" });
+    if (
+      target ||
+      (query.error && lastPage === undefined) ||
+      !more ||
+      lastPage >= scrollTarget.page
+    )
+      historyMemory.selection.delete(scrollKey);
+    else next();
+  }, [
+    historyMemory,
+    more,
+    next,
+    lastPage,
+    query.error,
+    query.isFetching,
+    scrollKey,
+    scrollTarget,
+  ]);
+
+  useEffect(() => {
+    if (!canLoad || !sentinel.current || !window.IntersectionObserver) return;
+    let attached = true;
+    const observer = new IntersectionObserver((entries) => {
+      if (attached && entries.some(({ isIntersecting }) => isIntersecting))
+        next();
+    });
+    observer.observe(sentinel.current);
+    return () => {
+      attached = false;
+      observer.disconnect();
+    };
+  }, [canLoad, next]);
   return (
     <section aria-label="Debit card purchases" className="customer-page">
       <div className="customer-actions">
@@ -211,10 +266,10 @@ function HistoryResults({ card, filters, nonce, onRefresh, scrollTarget }) {
                       item.transactionReference,
                       debitCardHistoryPath(cardId),
                     );
-                    historyMemory.selection.set(
-                      "card-scroll/" + cardId,
-                      item.transactionReference,
-                    );
+                    historyMemory.selection.set("card-scroll/" + cardId, {
+                      reference: item.transactionReference,
+                      page: pageByReference.get(item.transactionReference),
+                    });
                   }}
                 >
                   View transaction{" "}
@@ -227,10 +282,12 @@ function HistoryResults({ card, filters, nonce, onRefresh, scrollTarget }) {
           </ul>
         </section>
       ))}
-      {more && !query.isFetchNextPageError && (
-        <ReadButton onClick={query.fetchNextPage} busy={query.isFetching}>
-          Load more purchases
-        </ReadButton>
+      {more && !query.error && (
+        <div ref={sentinel} className="customer-actions">
+          <ReadButton onClick={next} busy={!canLoad}>
+            Load more purchases
+          </ReadButton>
+        </div>
       )}
       {items.length > 0 && !more && !query.error && (
         <p>All matching purchases loaded.</p>
@@ -280,8 +337,12 @@ function CardHistoryPage({ cardId }) {
             }}
           />
           <HistoryResults
+            key={nonce}
             {...{ card, filters, nonce, scrollTarget }}
-            onRefresh={() => setNonce((current) => current + 1)}
+            onRefresh={() => {
+              historyMemory.selection.delete("card-scroll/" + cardId);
+              setNonce((current) => current + 1);
+            }}
           />
         </>
       )}

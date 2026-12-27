@@ -66,13 +66,16 @@ function readJson(response, payment, card) {
       )
         throw new TypeError("Expected numeric JSON");
       if (typeof value !== "number") return value;
+      // Only money fields can become decimal text. A numeric credential,
+      // identifier or merchant name must never pass a string validator.
       const source = context?.source;
       if (typeof source !== "string") {
         throw new TypeError("JSON numeric token source is unavailable");
       }
-      return /^-?\d+$/.test(source) && Number.isSafeInteger(value)
-        ? value
-        : source;
+      if (/^-?\d+$/.test(source) && Number.isSafeInteger(value)) return value;
+      if (card && !cardNumericFields.has(field))
+        throw new TypeError("Expected a JSON integer");
+      return source;
     });
   } catch {
     return undefined;
@@ -234,6 +237,15 @@ export function createTransport(
         return response.data === ""
           ? { data: null, status }
           : { error: apiError("INVALID_RESPONSE") };
+      if (
+        card &&
+        status >= 200 &&
+        status < 300 &&
+        !/^application\/json(?:\s*;|$)/i.test(
+          response.headers["content-type"] ?? "",
+        )
+      )
+        return { error: apiError("INVALID_RESPONSE") };
       if (file && status >= 200 && status < 300)
         return readStatementFile(response, responseMedia);
       if (jpeg && status >= 200 && status < 300) {

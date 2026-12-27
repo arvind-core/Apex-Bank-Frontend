@@ -24,7 +24,8 @@ export function debitCard(
     maskedCardNumber: "************" + tail,
     lastFour: tail,
     status,
-    expiresAt: "2038-01-19T15:00:00Z",
+    expiresAt:
+      status === "EXPIRED" ? "2024-01-19T15:00:00Z" : "2038-01-19T15:00:00Z",
     activated: status !== "ISSUED",
     onlineEnabled: false,
     internationalEnabled: false,

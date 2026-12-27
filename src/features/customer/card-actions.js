@@ -19,6 +19,9 @@ import { beforeEnd, clockSample } from "./upi-operation";
 
 const day = 86400000;
 const sessions = new WeakMap();
+// The dialog owns the proof. Its binding disappears with that proof and is
+// never included in a recoverable operation or in the query cache.
+const proofBindings = new WeakMap();
 export function cardSession(session, identity) {
   const signal = session.verifiedWorkSignal(identity);
   if (!signal || signal.aborted) return null;
@@ -146,8 +149,9 @@ export async function readCardEvidence(
   recovery = false,
 ) {
   const { userId, cardId, accountId, operation } = intent;
+  const checkCardOnly = recovery && !intent.key;
   const account =
-    operation === "block" && !recovery
+    operation === "block" || checkCardOnly
       ? null
       : await snapshot(
           store,
@@ -159,28 +163,34 @@ export async function readCardEvidence(
     ? await snapshot(store, "customerCard", { userId, cardId }, signal)
     : null;
   const list =
-    recovery || ["issue", "replacement"].includes(operation)
+    !checkCardOnly && (recovery || ["issue", "replacement"].includes(operation))
       ? await snapshot(store, "customerCards", { userId }, signal)
       : null;
   if (signal.aborted || (cardId && card?.accountId !== accountId)) return null;
-  if (recovery && (!account || !list)) return null;
-  if (recovery && operation === "purchases") {
-    const read = store.dispatch(
-      customerApi.endpoints.customerCardTransactions.initiate(
-        { userId, cardId, filters: {} },
-        { forceRefetch: true, subscribe: false, refetchCachedPages: false },
-      ),
+  if (recovery && !checkCardOnly && (!account || !list)) return null;
+  if (recovery && ["purchases", "limit-requests"].includes(operation)) {
+    const purchase = operation === "purchases";
+    const name = purchase ? "customerCardTransactions" : "customerCardLimits";
+    const arg = purchase ? { userId, cardId, filters: {} } : { userId };
+    const running = store.dispatch(
+      customerApi.util.getRunningQueryThunk(name, arg),
     );
-    if (!(await read).isSuccess || signal.aborted) return null;
-  }
-  if (recovery && operation === "limit-requests") {
+    if (running) await running;
+    if (signal.aborted) return null;
     const read = store.dispatch(
-      customerApi.endpoints.customerCardLimits.initiate(
-        { userId },
-        { forceRefetch: true, subscribe: false, refetchCachedPages: false },
-      ),
+      customerApi.endpoints[name].initiate(arg, {
+        forceRefetch: true,
+        subscribe: false,
+        refetchCachedPages: false,
+      }),
     );
-    if (!(await read).isSuccess || signal.aborted) return null;
+    const result = await read;
+    if (
+      signal.aborted ||
+      !result.isSuccess ||
+      result.data?.pages[0]?.page !== 0
+    )
+      return null;
   }
   return { account, card, list };
 }
@@ -219,6 +229,12 @@ const messages = {
   CARD_NOT_ELIGIBLE:
     "The bank does not currently allow this action for the linked account.",
   CARD_NOT_ACTIVE: "The card must be active.",
+  CARD_ALREADY_ACTIVE:
+    "The bank already reports this card as active. Refresh card details.",
+  CARD_STATE_CHANGED:
+    "The card changed. Review the latest bank details and start again.",
+  CARD_BLOCKED: "The bank reports that this card is blocked.",
+  CARD_PERMANENTLY_UNUSABLE: "The card is permanently unusable.",
   CARD_NOT_BLOCKED: "The bank no longer reports this card as blocked.",
   CARD_EXPIRED: "The card expired. Refresh Card details.",
   CARD_REPLACEMENT_NOT_ELIGIBLE:
@@ -245,18 +261,26 @@ const messages = {
   DEBIT_CARD_PIN_ALREADY_SET:
     "A debit-card PIN already exists. Choose Change PIN if you know it.",
   STRONG_AUTHENTICATION_REQUIRED:
-    "Start again with fresh verification. For an existing PIN, choose Change PIN.",
+    "The bank requires fresh verification. Review the latest card details and start again.",
   CHALLENGE_EXPIRED: "The email verification expired. Start again.",
   INVALID_CHALLENGE: "The bank could not verify this attempt. Start again.",
   OTP_ATTEMPTS_EXCEEDED:
     "The bank refused further attempts with this code. Start again.",
+  OTP_DELIVERY_UNAVAILABLE:
+    "The bank could not send an email code. Start again when delivery is available.",
+  OTP_RATE_LIMIT_UNAVAILABLE:
+    "The bank cannot check verification limits right now.",
+  OTP_CLIENT_IP_UNAVAILABLE:
+    "The bank cannot verify this connection. Try again later.",
+  SESSION_UNAVAILABLE: "The bank cannot verify this session right now.",
+  OTP_UNAVAILABLE: "Email verification is temporarily unavailable.",
   CARD_REVEAL_AUTHENTICATION_REQUIRED:
     "Start with a current verified session and a new email code.",
   CARD_REVEAL_NOT_ALLOWED:
     "The bank no longer allows this disclosure. Refresh card details.",
   CARD_REVEAL_UNAVAILABLE: "Protected disclosure is temporarily unavailable.",
   VALIDATION_FAILED:
-    "The bank declined the submitted details. Check the values, including any configured PIN length.",
+    "The bank declined the submitted details. Check the values and review the request again.",
   IDEMPOTENCY_CONFLICT:
     "The bank could not match this operation to the retained request. Check your bank records.",
 };
@@ -278,6 +302,17 @@ export async function executeCardStep({
 }) {
   const verify = stage === "verify";
   const final = stage === "final";
+  const binding = proofBindings.get(proof);
+  if (
+    !["start", "verify", "resend", "final"].includes(stage) ||
+    (stage === "start" ? proof : !proof || proof.verified !== final) ||
+    (proof &&
+      (binding?.intent !== intent ||
+        binding.revision !== revision ||
+        binding.signal !== signal)) ||
+    (verify && secrets.code?.length !== proof.codeLength)
+  )
+    return { message: "Start again with a valid email verification." };
   const newMutation = !intent.reveal && (final || stage === "start");
   const previous = service.operations.get(intent.scope);
   if (
@@ -292,6 +327,14 @@ export async function executeCardStep({
   const now = clockSample();
   if (wait && (now.wall < wait.wall || now.mono < wait.mono))
     return { message: "The bank asked you to wait before trying again." };
+  if (
+    stage === "resend" &&
+    (now.wall < proof.resend.wall || now.mono < proof.resend.mono)
+  )
+    return {
+      keepChallenge: true,
+      message: "Wait until another code is available.",
+    };
   if (proof && !beforeEnd(proof.end))
     return { message: "The email verification expired. Start again." };
 
@@ -356,6 +399,7 @@ export async function executeCardStep({
         intent.key && { headers: { "Idempotency-Key": intent.key } }),
     };
     const started = clockSample();
+    if (final) proofBindings.delete(proof);
     const response = await session.customerCardWrite(
       {
         identity,
@@ -396,6 +440,8 @@ export async function executeCardStep({
           !final &&
           parseCardChallenge(response, stage, started, proof, intent.reveal);
         if (challenge) {
+          if (proof) proofBindings.delete(proof);
+          proofBindings.set(challenge, { intent, revision, signal });
           if (recovery && previous?.stage === "unknown")
             setCardRecord(service, intent.scope, previous);
           return { proof: challenge };
@@ -408,7 +454,12 @@ export async function executeCardStep({
         );
         const end = { wall: started.wall + 30000, mono: started.mono + 30000 };
         if (value && beforeEnd(end)) return { value, end };
-      } else if (!intent.reveal) {
+      } else if (
+        !intent.reveal &&
+        (final ||
+          (recovery && intent.key) ||
+          !["pin", "limit-requests", "replacement"].includes(intent.operation))
+      ) {
         const result = parseCardAcknowledgment(response, intent);
         if (result) {
           const accepted = { stage: "confirmed", intent, result };
@@ -422,7 +473,16 @@ export async function executeCardStep({
     }
     const status = response.error?.status ?? "INVALID_RESPONSE";
     const code = response.error?.code;
-    if (newMutation && dispatched && cardUnknown(status)) {
+    const pinServiceRefusal =
+      status === 503 &&
+      code === "DEBIT_CARD_PIN_UNAVAILABLE" &&
+      ["pin", "purchases"].includes(intent.operation);
+    if (
+      newMutation &&
+      dispatched &&
+      cardUnknown(status) &&
+      !pinServiceRefusal
+    ) {
       setCardRecord(service, intent.scope, {
         stage: "unknown",
         intent,
@@ -451,7 +511,13 @@ export async function executeCardStep({
         !!proof &&
         (code === "INVALID_OTP" || status === 429),
       message:
-        messages[code] ??
+        (intent.operation === "pin" &&
+        !verify &&
+        ["VALIDATION_FAILED", "STRONG_AUTHENTICATION_REQUIRED"].includes(code)
+          ? secrets.currentPin
+            ? "Check the bank’s configured PIN length and start with fresh verification."
+            : "Check the bank’s configured PIN length. If a PIN is already set, choose Change PIN."
+          : messages[code]) ??
         (verify && code === "INVALID_OTP"
           ? "That email code was incorrect."
           : response.error?.message) ??

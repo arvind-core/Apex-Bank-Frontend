@@ -8,6 +8,10 @@ import {
   syntheticId,
   typeCode,
   deferred,
+  openSignOut,
+  identity,
+  sessionToken,
+  employeeRefresh,
   accessibility,
   theme,
 } from "./bank-fixture";
@@ -107,7 +111,26 @@ async function collect(route, method, body, keyed = false) {
   expect(headers["content-type"]).toBe("application/json");
   expect(headers.origin).toBe("http://127.0.0.1:4173");
   expect(headers["x-apexbank-session"]).toBeUndefined();
-  expect(request.postDataJSON()).toEqual(body);
+  const actual = request.postDataJSON();
+  expect(Object.keys(actual).sort()).toEqual(Object.keys(body).sort());
+  for (const [field, value] of Object.entries(body)) {
+    if (
+      [
+        "code",
+        "pin",
+        "currentPin",
+        "newPin",
+        "verificationChallengeId",
+      ].includes(field)
+    ) {
+      expect(
+        actual[field] === value,
+        field + " matches the reviewed request",
+      ).toBe(true);
+    } else {
+      expect(actual[field]).toEqual(value);
+    }
+  }
   if (keyed) expect(headers["idempotency-key"]).toMatch(uuid);
   else expect(headers["idempotency-key"]).toBeUndefined();
   return headers["idempotency-key"];
@@ -186,6 +209,31 @@ test("Cards groups returned cards and rejects an invalid nested path without a c
     backend.calls.filter(({ path }) => path.startsWith(cardRoot)),
   ).toHaveLength(count);
 });
+
+for (const role of ["MANAGER", "ADMIN"]) {
+  test(
+    "denies " + role + " access before any private card traffic",
+    async ({ page, backend }) => {
+      verified(backend, role, employeeRefresh);
+      await page.goto("/" + role.toLowerCase() + "/dashboard");
+      await expect(
+        page.getByRole("button", { name: "Profile", exact: true }),
+      ).toBeVisible();
+      await page.evaluate((destination) => {
+        history.pushState({}, "", destination);
+        window.dispatchEvent(new PopStateEvent("popstate"));
+      }, detail + "/transactions");
+      await expect(
+        page.getByRole("heading", { name: "Access forbidden" }),
+      ).toBeVisible();
+      expect(
+        backend.calls.filter(
+          ({ path }) => path.startsWith(cardRoot) || path === pending,
+        ),
+      ).toHaveLength(0);
+    },
+  );
+}
 
 test("owned historical history pages preserve bank order and send only typed filters", async ({
   page,
@@ -440,6 +488,96 @@ test("independent protected disclosures preserve leading zeros and clear on page
   ).not.toContain(sampleNumber);
 });
 
+test("renewing a safe read cancels the disclosure before verification", async ({
+  page,
+  backend,
+}) => {
+  const model = setup(backend, {
+    capabilities: { numberRevealAvailable: true },
+  });
+  let reads = 0;
+  let refreshes = 0;
+  backend.handlers.set("/api/v1/auth/refresh", (route) =>
+    reply(route, sessionToken(++refreshes)),
+  );
+  backend.handlers.set(api, (route) => {
+    if (++reads === 2)
+      return reply(route, { code: "AUTHENTICATION_REQUIRED" }, 401, {
+        "www-authenticate": 'Bearer error="invalid_token"',
+      });
+    return reply(route, cardDetail(model.cards[0], model.capabilities));
+  });
+  const path = api + "/number-reveal";
+  let starts = 0;
+  backend.handlers.set(path, async (route) => {
+    starts++;
+    const { requestId } = route.request().postDataJSON();
+    expect(requestId).toMatch(uuid);
+    await collect(route, "POST", { requestId });
+    return reply(route, challenge(), 202);
+  });
+  await page.goto(detail);
+  await openReview(page, "Reveal card number");
+  await click(page, "Request email code");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Reveal card number" }),
+  ).toBeEnabled();
+  expect(refreshes).toBe(2);
+  expect(reads).toBe(3);
+  expect(starts).toBe(0);
+  await openReview(page, "Reveal card number");
+  await click(page, "Request email code");
+  await expect(page.getByRole("button", { name: "Verify code" })).toBeVisible();
+  expect(starts).toBe(1);
+});
+
+test("a wrong disclosure code clears the input and a rejected challenge cannot authorize display", async ({
+  page,
+  backend,
+}) => {
+  setup(backend, { capabilities: { cvvRevealAvailable: true } });
+  const path = api + "/cvv-reveal";
+  let attempts = 0;
+  backend.handlers.set(path, async (route) => {
+    const { requestId } = route.request().postDataJSON();
+    expect(requestId).toMatch(uuid);
+    await collect(route, "POST", { requestId });
+    return reply(route, { ...challenge(), codeLength: 4 }, 202);
+  });
+  backend.handlers.set(
+    path + "/challenges/" + proofId + "/verify",
+    async (route) => {
+      await collect(route, "POST", { code: "0123" });
+      return ++attempts === 1
+        ? reply(route, { code: "INVALID_OTP" }, 400)
+        : reply(route, { code: "OTP_ATTEMPTS_EXCEEDED" }, 409);
+    },
+  );
+  await page.goto(detail);
+  await openReview(page, "Reveal CVV");
+  await click(page, "Request email code");
+  const code = page.getByLabel("Email verification code");
+  await code.fill("01234");
+  await click(page, "Verify code");
+  await expect(page.getByRole("alert")).toContainText("Enter all 4 digits.");
+  expect(attempts).toBe(0);
+  await code.fill("0123");
+  await click(page, "Verify code");
+  await expect(page.getByRole("alert")).toContainText(
+    "email code was incorrect",
+  );
+  await expect(code).toHaveValue("");
+  await code.fill("0123");
+  await click(page, "Verify code");
+  await expect(page.getByRole("alert")).toContainText(
+    "refused further attempts",
+  );
+  await expect(code).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Show CVV" })).toHaveCount(0);
+  expect(attempts).toBe(2);
+});
+
 test("late disclosure after navigation never displays or replays", async ({
   page,
   backend,
@@ -547,83 +685,218 @@ test("lost purchase is retried with the same key after fresh bank reads, then a 
   expect(keys[2]).not.toBe(keys[1]);
 });
 
-test("safe anonymous card detail returns after the customer signs in", async ({
+test("a purchase interrupted by navigation retains only the reviewed request and requires PIN reentry", async ({
   page,
   backend,
 }) => {
-  setup(backend, { anonymous: true });
-  authHandlers(backend, "CUSTOMER");
-  backend.handlers.set("/api/v1/auth/refresh", (route) =>
-    route.fulfill({ status: 401, json: { code: "INVALID_REFRESH_TOKEN" } }),
+  setup(backend);
+  const entered = deferred();
+  const release = deferred();
+  const finished = deferred();
+  const keys = [];
+  backend.handlers.set(api + "/transactions", (route) =>
+    reply(route, accountPage([purchaseItem()])),
   );
-  await page.goto(detail);
-  await expect(page).toHaveURL(/\/login$/);
-  expect(
-    backend.calls.filter(({ path }) => path.startsWith(cardRoot)),
-  ).toHaveLength(0);
-  await fillForm(page, { "User ID": syntheticId, Password: originalPassword });
-  await page.getByLabel("Password", { exact: true }).press("Enter");
-  await typeCode(page);
-  await expect(page).toHaveURL(new RegExp(detail + "$"));
+  backend.handlers.set(api + "/purchases", async (route) => {
+    keys.push(
+      await collect(
+        route,
+        "POST",
+        {
+          amount: 10.25,
+          merchantName: "Sample Store",
+          merchantCategory: "GENERAL",
+          isInternational: false,
+          onlinePurchase: false,
+          pin: purchasePin,
+        },
+        true,
+      ),
+    );
+    if (keys.length === 1) {
+      entered.resolve();
+      await release.promise;
+      await reply(route, purchaseReceipt()).catch(() => {});
+      finished.resolve();
+      return;
+    }
+    return reply(route, purchaseReceipt());
+  });
+  await page.goto(overview);
+  await page.getByRole("link", { name: "View card ending in 0101" }).click();
+  await reviewPurchase(page);
+  await entered.promise;
+  await page.goBack();
   await expect(
-    page.getByRole("heading", { name: "Card ending in 0101" }),
+    page.getByRole("heading", { name: "Cards", exact: true }),
   ).toBeVisible();
+  release.resolve();
+  await finished.promise;
+  await page.getByRole("link", { name: "View card ending in 0101" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Result not confirmed" }),
+  ).toBeVisible();
+  await click(page, "Check bank status");
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Check bank status" })
+    .click();
+  const pin = page.getByLabel("Debit-card PIN");
+  await expect(pin).toHaveValue("");
+  await expect(
+    page.getByRole("heading", { name: "Purchase receipt" }),
+  ).toHaveCount(0);
+  expect(keys).toHaveLength(1);
+  await pin.fill(purchasePin);
+  await click(page, "Review");
+  await click(page, "Retry same request");
+  await expect(
+    page.getByRole("heading", { name: "Purchase receipt" }),
+  ).toBeVisible();
+  expect(keys).toEqual([keys[0], keys[0]]);
 });
 
-test("reports suspected fraud and then lost on a suspended account with separate verification", async ({
+test("a previously verified activation still requires one explicit final confirmation", async ({
   page,
   backend,
 }) => {
-  const model = setup(backend, {
-    account: accountDetail(1, { status: "SUSPENDED" }),
-  });
-  const reasons = ["SUSPECTED_FRAUD", "LOST"];
-  let operations = 0;
-  backend.handlers.set(api + "/block", async (route) => {
-    const payload = route.request().postDataJSON();
-    const reason = reasons[operations];
-    if (!payload.verificationChallengeId) {
-      await collect(route, "POST", { reason });
-      return reply(route, challenge(), 202);
+  const model = setup(backend, { cards: [debitCard(101, 1, "ISSUED")] });
+  let writes = 0;
+  backend.handlers.set(api + "/activate", async (route) => {
+    if (++writes === 1) {
+      await collect(route, "POST", {});
+      return reply(route, verifiedProof(), 202);
     }
-    await collect(route, "POST", { reason, verificationChallengeId: proofId });
-    operations++;
-    model.cards = [
-      debitCard(101, 1, reason === "LOST" ? "PERMANENTLY_UNUSABLE" : "BLOCKED"),
-    ];
+    await collect(route, "POST", { verificationChallengeId: proofId });
+    model.cards = [debitCard()];
     return reply(route, model.cards[0]);
   });
-  backend.handlers.set(
-    api + "/servicing-challenges/block/" + proofId + "/verify",
-    async (route) => {
-      await collect(route, "POST", { code: otpCode });
-      return reply(route, verifiedProof());
+  await page.goto(detail);
+  await openReview(page, "Activate card");
+  await click(page, "Confirm");
+  await expect(
+    page.getByText("Email verified. Confirm to finish."),
+  ).toBeVisible();
+  expect(writes).toBe(1);
+  await page
+    .getByRole("button", { name: "Confirm", exact: true })
+    .evaluate((button) => {
+      button.click();
+      button.click();
+    });
+  await expect(page.getByText("Active", { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(writes).toBe(2);
+});
+
+for (const route of [overview, detail, detail + "/transactions"]) {
+  test(
+    "safe anonymous return to " + route.split("/").at(-1),
+    async ({ page, backend }) => {
+      setup(backend, { anonymous: true });
+      authHandlers(backend, "CUSTOMER");
+      backend.handlers.set("/api/v1/auth/refresh", (route) =>
+        route.fulfill({ status: 401, json: { code: "INVALID_REFRESH_TOKEN" } }),
+      );
+      backend.handlers.set(api + "/transactions", (request) =>
+        reply(request, accountPage([])),
+      );
+      await page.goto(route);
+      await expect(page).toHaveURL(/\/login$/);
+      expect(
+        backend.calls.filter(({ path }) => path.startsWith(cardRoot)),
+      ).toHaveLength(0);
+      await fillForm(page, {
+        "User ID": syntheticId,
+        Password: originalPassword,
+      });
+      await page.getByLabel("Password", { exact: true }).press("Enter");
+      await typeCode(page);
+      await expect(page).toHaveURL(new RegExp(route + "$"));
+      await expect(
+        page.getByRole("heading", {
+          level: 1,
+          name:
+            route === overview
+              ? "Cards"
+              : route === detail
+                ? "Debit card"
+                : "Card transactions",
+        }),
+      ).toBeVisible();
+      if (route === detail)
+        await expect(
+          page.getByRole("heading", { name: "Card ending in 0101" }),
+        ).toBeVisible();
     },
   );
-  await page.goto(detail);
-  for (const [label, reason] of [
-    ["Block card temporarily", reasons[0]],
-    ["Report lost or stolen", reasons[1]],
-  ]) {
-    await click(page, label);
-    await page.getByLabel("Reason").selectOption(reason);
-    await click(page, "Review");
-    await click(page, "Confirm");
-    await verifyCode(page);
-    await click(page, "Confirm");
-    await expect(page.getByRole("dialog")).toHaveCount(0);
-  }
-  await expect(
-    page.getByText("Permanently unusable", { exact: true }),
-  ).toBeVisible();
-  await expect(page.getByRole("button", { name: "Unblock card" })).toHaveCount(
-    0,
+}
+
+for (const permanentReason of ["LOST", "STOLEN"]) {
+  test(
+    "reports suspected fraud and then " +
+      permanentReason +
+      " on a suspended account with separate verification",
+    async ({ page, backend }) => {
+      const model = setup(backend, {
+        account: accountDetail(1, { status: "SUSPENDED" }),
+      });
+      const reasons = ["SUSPECTED_FRAUD", permanentReason];
+      let operations = 0;
+      backend.handlers.set(api + "/block", async (route) => {
+        const payload = route.request().postDataJSON();
+        const reason = reasons[operations];
+        if (!payload.verificationChallengeId) {
+          await collect(route, "POST", { reason });
+          return reply(route, challenge(), 202);
+        }
+        await collect(route, "POST", {
+          reason,
+          verificationChallengeId: proofId,
+        });
+        operations++;
+        model.cards = [
+          debitCard(
+            101,
+            1,
+            reason === permanentReason ? "PERMANENTLY_UNUSABLE" : "BLOCKED",
+          ),
+        ];
+        return reply(route, model.cards[0]);
+      });
+      backend.handlers.set(
+        api + "/servicing-challenges/block/" + proofId + "/verify",
+        async (route) => {
+          await collect(route, "POST", { code: otpCode });
+          return reply(route, verifiedProof());
+        },
+      );
+      await page.goto(detail);
+      for (const [label, reason] of [
+        ["Block card temporarily", reasons[0]],
+        ["Report lost or stolen", reasons[1]],
+      ]) {
+        await click(page, label);
+        await page.getByLabel("Reason").selectOption(reason);
+        await click(page, "Review");
+        await click(page, "Confirm");
+        await verifyCode(page);
+        await click(page, "Confirm");
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+      }
+      await expect(
+        page.getByText("Permanently unusable", { exact: true }),
+      ).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "Unblock card" }),
+      ).toHaveCount(0);
+      await expect(
+        page.getByRole("link", { name: "View transactions" }),
+      ).toBeVisible();
+      expect(operations).toBe(2);
+    },
   );
-  await expect(
-    page.getByRole("link", { name: "View transactions" }),
-  ).toBeVisible();
-  expect(operations).toBe(2);
-});
+}
 
 test("controls send only the changed boolean, and a pending limit leaves the effective limit intact", async ({
   page,
@@ -821,6 +1094,65 @@ test("disclosure reuses the pending request for resend and times out against ela
   await page.clock.fastForward(31000);
   await expect(page.getByText(sampleNumber, { exact: true })).toHaveCount(0);
   expect(initiation).toBe(2);
+});
+
+test("bank-adjusted card expiry clears a visible CVV before its display timeout", async ({
+  page,
+  backend,
+}) => {
+  await page.clock.install();
+  const bankTime = Date.parse("2030-01-01T00:00:00Z");
+  const model = setup(backend, {
+    cards: [
+      debitCard(101, 1, "ACTIVE", {
+        expiresAt: new Date(bankTime + 15000).toISOString(),
+      }),
+    ],
+    capabilities: { cvvRevealAvailable: true },
+  });
+  let reads = 0;
+  backend.handlers.set(api, (route) => {
+    reads++;
+    return reply(route, cardDetail(model.cards[0], model.capabilities), 200, {
+      date: new Date(bankTime).toUTCString(),
+    });
+  });
+  const path = api + "/cvv-reveal";
+  let attempt;
+  backend.handlers.set(path, async (route) => {
+    if (!route.request().postDataJSON().verificationChallengeId) {
+      attempt = route.request().postDataJSON().requestId;
+      expect(attempt).toMatch(uuid);
+      await collect(route, "POST", { requestId: attempt });
+      return reply(route, challenge(bankTime), 202);
+    }
+    await collect(route, "POST", {
+      requestId: attempt,
+      verificationChallengeId: proofId,
+    });
+    return reply(route, { cvv: sampleCvv, displayDurationSeconds: 30 });
+  });
+  backend.handlers.set(
+    path + "/challenges/" + proofId + "/verify",
+    async (route) => {
+      await collect(route, "POST", { code: otpCode });
+      return reply(route, verifiedProof(bankTime));
+    },
+  );
+  await page.goto(detail);
+  await openReview(page, "Reveal CVV");
+  await click(page, "Request email code");
+  await verifyCode(page);
+  await click(page, "Show CVV");
+  await expect(page.getByText(sampleCvv, { exact: true })).toBeVisible();
+  const beforeExpiry = reads;
+  model.cards = [debitCard(101, 1, "EXPIRED")];
+  model.capabilities = {};
+  await page.clock.fastForward(16000);
+  await expect(page.getByText(sampleCvv, { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Expired", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Reveal CVV" })).toHaveCount(0);
+  expect(reads).toBe(beforeExpiry + 1);
 });
 
 test("the protected detail clears after a bank denial and both themes fit the viewport", async ({
@@ -1066,6 +1398,49 @@ test("session-policy activation finishes directly, and changing a PIN sends only
   expect(pinAttempts).toBe(1);
 });
 
+test("rejects invalid PINs and a no-op controls edit locally and explains bank PIN policy", async ({
+  page,
+  backend,
+}) => {
+  setup(backend);
+  let writes = 0;
+  backend.handlers.set(api + "/pin", async (route) => {
+    writes++;
+    await collect(route, "PUT", { newPin: "012345678901" });
+    return reply(route, { code: "VALIDATION_FAILED" }, 400);
+  });
+  await page.goto(detail);
+  await click(page, "Edit usage controls");
+  await click(page, "Review");
+  await expect(page.getByText("Change at least one control.")).toBeVisible();
+  expect(
+    backend.calls.filter(({ path }) => path === api + "/controls"),
+  ).toHaveLength(0);
+  await page.keyboard.press("Escape");
+  await click(page, "Manage PIN");
+  await click(page, "Set PIN");
+  const pin = page.getByLabel("New debit-card PIN");
+  const confirm = page.getByLabel("Confirm new PIN");
+  for (const invalid of ["123", "12 4", "１２３４", "0123456789012"]) {
+    await pin.fill(invalid);
+    await confirm.fill(invalid);
+    await click(page, "Review");
+    await expect(
+      page.getByRole("dialog").getByRole("alert").first(),
+    ).toContainText("4–12 digits");
+  }
+  expect(writes).toBe(0);
+  await pin.fill("012345678901");
+  await confirm.fill("012345678901");
+  await click(page, "Review");
+  await click(page, "Confirm");
+  await expect(page.getByRole("dialog").getByRole("alert")).toContainText(
+    "configured PIN length",
+  );
+  expect(writes).toBe(1);
+  await expect(pin).toHaveCount(0);
+});
+
 test("international OTP purchase keeps the frozen request and shows the fee and original receipt after refresh failure", async ({
   page,
   backend,
@@ -1308,4 +1683,1099 @@ test("entering card transactions waits for fresh detail even after visiting the 
     page.getByRole("link", { name: "View transaction CARD-SAMPLE-1" }),
   ).toBeVisible();
   expect(history).toBe(1);
+});
+
+test("returns from a posted transaction to its later card history page with fresh data", async ({
+  page,
+  backend,
+}) => {
+  setup(backend);
+  const item = purchaseItem(21);
+  const pages = [];
+  backend.handlers.set(api + "/transactions", (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    expect(Object.fromEntries(params)).toEqual({
+      page: params.get("page"),
+      pageSize: "20",
+      status: "SUCCESS",
+    });
+    pages.push(params.get("page"));
+    return reply(
+      route,
+      params.get("page") === "1"
+        ? accountPage([item], 1, 21)
+        : accountPage(
+            Array.from({ length: 20 }, (_, index) => purchaseItem(index + 1)),
+            0,
+            21,
+          ),
+    );
+  });
+  // Keep the initial unfiltered request independent of the saved SUCCESS results.
+  const filtered = backend.handlers.get(api + "/transactions");
+  backend.handlers.set(api + "/transactions", (route) =>
+    new URL(route.request().url()).searchParams.has("status")
+      ? filtered(route)
+      : reply(route, accountPage([])),
+  );
+  backend.handlers.set(
+    "/api/v1/transactions/" + item.transactionReference,
+    (route) =>
+      reply(route, {
+        transactionReference: item.transactionReference,
+        status: "SUCCESS",
+        transactionType: "DEBIT_CARD_PURCHASE",
+        transferMethod: "DEBIT_CARD",
+        amount: item.amount,
+        fees: item.feeAmount,
+        transactionAt: item.transactionAt,
+        sourceAccount: {
+          accountId: accountId(1),
+          accountNumber: accountRow(1).accountNumber,
+          accountHolderName: "Sample Customer",
+          ifsc: "APEX0000001",
+        },
+        accountEffects: [
+          {
+            accountId: accountId(1),
+            direction: "DEBIT",
+            amount: item.totalDebit,
+          },
+        ],
+      }),
+  );
+  await page.goto(detail + "/transactions");
+  await page.getByLabel("Status").selectOption("SUCCESS");
+  await click(page, "Apply filters");
+  const more = page.getByRole("button", { name: "Load more purchases" });
+  await more.focus();
+  await more.press("Enter");
+  const posted = page.getByRole("link", {
+    name: "View transaction " + item.transactionReference,
+  });
+  await posted.click();
+  await expect(
+    page.getByRole("button", { name: "Copy reference" }),
+  ).toBeVisible();
+  await expect(page.getByText("Sample Store")).toHaveCount(0);
+  await page.getByRole("link", { name: "Back to card transactions" }).click();
+  await expect(page.getByLabel("Status")).toHaveValue("SUCCESS");
+  await expect(posted).toBeInViewport();
+  expect(pages).toEqual(["0", "1", "0", "1"]);
+  await posted.click();
+  await expect(
+    page.getByRole("button", { name: "Copy reference" }),
+  ).toBeVisible();
+  await page.goBack();
+  await expect(posted).toBeInViewport();
+  expect(pages).toEqual(["0", "1", "0", "1", "0", "1"]);
+});
+
+test("checks bank records and recovers a lost issuance with the original key", async ({
+  page,
+  backend,
+}) => {
+  const model = setup(backend, { cards: [] });
+  const original = debitCard(101, 1, "ISSUED");
+  const keys = [];
+  const requestsBeforeReplay = [];
+  backend.handlers.set(cardRoot, async (route) => {
+    if (route.request().method() === "GET") {
+      if (keys.length === 1) requestsBeforeReplay.push("cards");
+      return reply(route, model.cards);
+    }
+    keys.push(await collect(route, "POST", { accountId: accountId(1) }, true));
+    if (keys.length === 1) {
+      model.cards = [original];
+      return route.abort("failed");
+    }
+    return reply(route, original, 201, { location: api });
+  });
+  backend.handlers.set(accountsApiPath + "/" + accountId(1), (route) => {
+    if (keys.length === 1) requestsBeforeReplay.push("account");
+    return reply(route, model.account);
+  });
+  await page.goto(overview);
+  await click(page, "Request debit card");
+  await openReview(page, "Review request");
+  await click(page, "Confirm");
+  await expect(
+    page.getByText(
+      "Result not confirmed. Check bank status before attempting another card action.",
+    ),
+  ).toBeVisible();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Close", exact: true })
+    .last()
+    .click();
+  await click(page, "Check bank status");
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Check bank status", exact: true })
+    .click();
+  await click(page, "Retry same request");
+  await expect(
+    page.getByRole("link", { name: "View issued card" }),
+  ).toHaveAttribute("href", detail);
+  expect(keys).toEqual([keys[0], keys[0]]);
+  expect(requestsBeforeReplay).toEqual(
+    expect.arrayContaining(["cards", "account"]),
+  );
+});
+
+test("clears an account that changed eligibility and distinguishes a bank issuance conflict", async ({
+  page,
+  backend,
+}) => {
+  const model = setup(backend, { cards: [] });
+  const alternate = accountDetail(2);
+  let chooseFirst = true;
+  let writes = 0;
+  backend.handlers.set(accountsApiPath, (route) =>
+    reply(
+      route,
+      accountPage(chooseFirst ? [model.account, alternate] : [alternate]),
+    ),
+  );
+  backend.handlers.set(accountsApiPath + "/" + accountId(2), (route) =>
+    reply(route, alternate),
+  );
+  backend.handlers.set(cardRoot, async (route) => {
+    if (route.request().method() === "GET") return reply(route, model.cards);
+    writes++;
+    await collect(route, "POST", { accountId: accountId(2) }, true);
+    return reply(route, { code: "CARD_ALREADY_ISSUED" }, 409);
+  });
+  await page.goto(overview);
+  await click(page, "Request debit card");
+  await page
+    .getByRole("listitem")
+    .filter({ hasText: "Ending in 0001" })
+    .getByRole("button", { name: "Review request" })
+    .click();
+  await click(page, "Review");
+  model.account = accountDetail(1, { status: "SUSPENDED" });
+  await click(page, "Confirm");
+  await expect(page.getByRole("alert")).toContainText("latest bank details");
+  expect(writes).toBe(0);
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Close", exact: true })
+    .last()
+    .click();
+  chooseFirst = false;
+  await click(page, "Refresh account choices");
+  await expect(
+    page.getByText(
+      "The previous account choice is unavailable. Choose another account.",
+    ),
+  ).toBeVisible();
+  await openReview(page, "Review request");
+  await click(page, "Confirm");
+  await expect(page.getByRole("alert")).toContainText(
+    "already has a current debit card",
+  );
+  await expect(
+    page.getByRole("link", { name: "View issued card" }),
+  ).toHaveCount(0);
+  expect(writes).toBe(1);
+});
+
+test("blocks on customer request then unblocks without changing controls, and verifies a mixed control patch", async ({
+  page,
+  backend,
+}) => {
+  const model = setup(backend, {
+    cards: [debitCard(101, 1, "ACTIVE", { onlineEnabled: true })],
+  });
+  const actions = [
+    [
+      "Block card temporarily",
+      "block",
+      "POST",
+      { reason: "CUSTOMER_REQUEST" },
+      { status: "BLOCKED" },
+    ],
+    ["Unblock card", "unblock", "POST", {}, { status: "ACTIVE" }],
+    [
+      "Edit usage controls",
+      "controls",
+      "PATCH",
+      { onlineEnabled: false, internationalEnabled: true },
+      { onlineEnabled: false, internationalEnabled: true },
+    ],
+  ];
+  for (const [, name, method, body, fields] of actions) {
+    backend.handlers.set(api + "/" + name, async (route) => {
+      if (!route.request().postDataJSON().verificationChallengeId) {
+        await collect(route, method, body);
+        return reply(route, challenge(), 202);
+      }
+      await collect(route, method, {
+        ...body,
+        verificationChallengeId: proofId,
+      });
+      model.cards[0] = { ...model.cards[0], ...fields };
+      return reply(route, model.cards[0]);
+    });
+    backend.handlers.set(
+      api + "/servicing-challenges/" + name + "/" + proofId + "/verify",
+      async (route) => {
+        await collect(route, "POST", { code: otpCode });
+        return reply(route, verifiedProof());
+      },
+    );
+  }
+  await page.goto(detail);
+  for (const [label, name] of actions) {
+    await click(page, label);
+    if (name === "block")
+      await page.getByLabel("Reason").selectOption("CUSTOMER_REQUEST");
+    if (name === "controls") {
+      await click(page, "Review");
+      await expect(
+        page.getByText("Change at least one control."),
+      ).toBeVisible();
+      await page.getByLabel("Online purchases", { exact: true }).uncheck();
+      await page.getByLabel("International purchases", { exact: true }).check();
+    }
+    await click(page, "Review");
+    await click(page, "Confirm");
+    await verifyCode(page);
+    await expect(
+      page.getByText("Email verified. Confirm to finish."),
+    ).toBeVisible();
+    await click(page, "Confirm");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    const controls = page.locator("#card-usage-controls");
+    await expect(controls.locator("dd")).toHaveText(
+      name === "controls" ? ["Off", "On"] : ["On", "Off"],
+    );
+  }
+});
+
+for (const [code, status, message] of [
+  ["CARD_TRANSACTION_LIMIT_EXCEEDED", 409, "per-transaction limit"],
+  ["CARD_MONTHLY_LIMIT_EXCEEDED", 409, "monthly limit"],
+  ["INSUFFICIENT_FUNDS", 409, "insufficient funds"],
+  ["DEBIT_CARD_PIN_NOT_SET", 409, "set a debit-card PIN first"],
+  ["INVALID_DEBIT_CARD_PIN", 403, "PIN was incorrect"],
+  ["CARD_ONLINE_DISABLED", 409, "Online purchases are off"],
+  ["CARD_INTERNATIONAL_DISABLED", 409, "International purchases are off"],
+  ["CARD_NOT_ELIGIBLE", 409, "does not currently allow this action"],
+  [
+    "PIN_OPERATION_BLOCKED",
+    429,
+    "temporarily blocked debit-card PIN operations",
+  ],
+  [
+    "DEBIT_CARD_PIN_UNAVAILABLE",
+    503,
+    "PIN verification is temporarily unavailable",
+  ],
+]) {
+  test(
+    "purchase refusal " +
+      code +
+      " preserves bank state without presenting a receipt",
+    async ({ page, backend }) => {
+      const onlinePurchase = code === "CARD_ONLINE_DISABLED";
+      const isInternational = code === "CARD_INTERNATIONAL_DISABLED";
+      setup(backend, {
+        cards: [
+          debitCard(101, 1, "ACTIVE", {
+            onlineEnabled: true,
+            internationalEnabled: true,
+          }),
+        ],
+      });
+      let posts = 0;
+      backend.handlers.set(api + "/purchases", async (route) => {
+        posts++;
+        await collect(
+          route,
+          "POST",
+          {
+            amount: 10.25,
+            merchantName: "Sample Store",
+            merchantCategory: "GENERAL",
+            isInternational,
+            onlinePurchase,
+            pin: purchasePin,
+          },
+          true,
+        );
+        return reply(
+          route,
+          { code, message: "Raw bank text must stay private." },
+          status,
+          [429, 503].includes(status) ? { "retry-after": "90" } : {},
+        );
+      });
+      await page.goto(detail);
+      await click(page, "Simulate purchase");
+      await page.getByLabel("Amount (INR)").fill("10.25");
+      await page.getByLabel("Merchant name").fill("Sample Store");
+      await page.getByLabel("Merchant category").fill("GENERAL");
+      await page
+        .getByLabel("Region")
+        .selectOption(isInternational ? "international" : "domestic");
+      await page
+        .getByLabel("Purchase type")
+        .selectOption(onlinePurchase ? "online" : "in-person");
+      await page.getByLabel("Debit-card PIN").fill(purchasePin);
+      await click(page, "Review");
+      await click(page, "Confirm");
+      await expect(page.getByRole("dialog").getByRole("alert")).toContainText(
+        message,
+      );
+      await expect(
+        page.getByText("Raw bank text must stay private."),
+      ).toHaveCount(0);
+      await expect(
+        page.getByRole("heading", { name: "Purchase receipt" }),
+      ).toHaveCount(0);
+      expect(posts).toBe(1);
+      if ([429, 503].includes(status)) {
+        await page
+          .getByRole("dialog")
+          .getByRole("button", { name: "Close", exact: true })
+          .last()
+          .click();
+        await click(page, "Manage PIN");
+        await click(page, "Set PIN");
+        await page.getByLabel("New debit-card PIN").fill(purchasePin);
+        await page.getByLabel("Confirm new PIN").fill(purchasePin);
+        await click(page, "Review");
+        await expect(
+          page.getByRole("button", { name: "Confirm", exact: true }),
+        ).toBeDisabled();
+      }
+    },
+  );
+}
+
+for (const [status, code] of [
+  [401, "CARD_REVEAL_AUTHENTICATION_REQUIRED"],
+  [403, "CARD_REVEAL_AUTHENTICATION_REQUIRED"],
+  [403, "ACCESS_DENIED"],
+  [404, "CARD_NOT_FOUND"],
+  [409, "CARD_REVEAL_NOT_ALLOWED"],
+  [503, "CARD_REVEAL_UNAVAILABLE"],
+]) {
+  test(
+    "protected disclosure ends safely on " + status + " " + code,
+    async ({ page, backend }) => {
+      setup(backend, { capabilities: { numberRevealAvailable: true } });
+      const path = api + "/number-reveal";
+      let attempt;
+      let finals = 0;
+      backend.handlers.set(path, async (route) => {
+        const body = route.request().postDataJSON();
+        if (!body.verificationChallengeId) {
+          attempt = body.requestId;
+          expect(attempt).toMatch(uuid);
+          await collect(route, "POST", { requestId: attempt });
+          return reply(route, challenge(), 202);
+        }
+        finals++;
+        await collect(route, "POST", {
+          requestId: attempt,
+          verificationChallengeId: proofId,
+        });
+        return reply(
+          route,
+          { code, message: "Protected failure details" },
+          status,
+        );
+      });
+      backend.handlers.set(
+        path + "/challenges/" + proofId + "/verify",
+        async (route) => {
+          await collect(route, "POST", { code: otpCode });
+          return reply(route, verifiedProof());
+        },
+      );
+      await page.goto(detail);
+      await openReview(page, "Reveal card number");
+      await click(page, "Request email code");
+      await verifyCode(page);
+      await click(page, "Show card number");
+      if (code === "CARD_REVEAL_AUTHENTICATION_REQUIRED") {
+        await expect(page).toHaveURL(/\/login$/);
+        expect(
+          backend.calls.filter(({ path }) => path === "/api/v1/auth/refresh"),
+        ).toHaveLength(1);
+      } else {
+        await expect(page.getByRole("dialog").getByRole("alert")).toContainText(
+          "Start a new attempt with a fresh email code",
+        );
+      }
+      expect(finals).toBe(1);
+      await expect(page.getByText(sampleNumber, { exact: true })).toHaveCount(
+        0,
+      );
+      await expect(page.getByText("Protected failure details")).toHaveCount(0);
+    },
+  );
+}
+
+test("cancels activation proof when a fresh card read reports expiry", async ({
+  page,
+  backend,
+}) => {
+  const model = setup(backend, { cards: [debitCard(101, 1, "ISSUED")] });
+  let submissions = 0;
+  backend.handlers.set(api + "/activate", async (route) => {
+    submissions++;
+    await collect(route, "POST", {});
+    return reply(route, challenge(), 202);
+  });
+  backend.handlers.set(
+    api + "/activation-challenges/" + proofId + "/verify",
+    async (route) => {
+      await collect(route, "POST", { code: otpCode });
+      return reply(route, verifiedProof());
+    },
+  );
+  await page.goto(detail);
+  await openReview(page, "Activate card");
+  await click(page, "Confirm");
+  await verifyCode(page);
+  await expect(
+    page.getByText("Email verified. Confirm to finish."),
+  ).toBeVisible();
+  model.cards = [debitCard(101, 1, "EXPIRED")];
+  await click(page, "Confirm");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByText("Expired", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Activate card" })).toHaveCount(
+    0,
+  );
+  expect(submissions).toBe(1);
+});
+
+test("hidden-page invalidation clears the visible field and requires fresh verification", async ({
+  page,
+  backend,
+}) => {
+  setup(backend, { capabilities: { cvvRevealAvailable: true } });
+  const path = api + "/cvv-reveal";
+  const attempts = [];
+  let finishes = 0;
+  backend.handlers.set(path, async (route) => {
+    const payload = route.request().postDataJSON();
+    if (!payload.verificationChallengeId) {
+      attempts.push(payload.requestId);
+      return reply(route, challenge(), 202);
+    }
+    finishes++;
+    await collect(route, "POST", {
+      requestId: attempts.at(-1),
+      verificationChallengeId: proofId,
+    });
+    return reply(route, { cvv: sampleCvv, displayDurationSeconds: 30 });
+  });
+  backend.handlers.set(
+    path + "/challenges/" + proofId + "/verify",
+    async (route) => {
+      await collect(route, "POST", { code: otpCode });
+      return reply(route, verifiedProof());
+    },
+  );
+  await page.goto(detail);
+  await openReview(page, "Reveal CVV");
+  await click(page, "Request email code");
+  await verifyCode(page);
+  await click(page, "Show CVV");
+  await expect(page.getByText(sampleCvv, { exact: true })).toBeVisible();
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", {
+      value: "hidden",
+      configurable: true,
+    });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(page.getByText(sampleCvv, { exact: true })).toHaveCount(0);
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, "visibilityState");
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await openReview(page, "Reveal CVV");
+  await click(page, "Request email code");
+  await expect(
+    page.getByRole("button", { name: "Verify code", exact: true }),
+  ).toBeVisible();
+  expect(attempts).toHaveLength(2);
+  expect(attempts[1]).not.toBe(attempts[0]);
+  expect(finishes).toBe(1);
+});
+
+test("honors an observed disclosure wait when switching to a different card", async ({
+  page,
+  backend,
+}) => {
+  const secondary = debitCard(102, 2, "ACTIVE");
+  setup(backend, {
+    cards: [debitCard(), secondary],
+    capabilities: { numberRevealAvailable: true },
+  });
+  backend.handlers.set(cardApi(secondary.cardId), (route) =>
+    reply(route, cardDetail(secondary, { cvvRevealAvailable: true })),
+  );
+  backend.handlers.set(accountsApiPath + "/" + accountId(2), (route) =>
+    reply(route, accountDetail(2)),
+  );
+  backend.handlers.set(api + "/number-reveal", (route) =>
+    reply(route, { code: "RATE_LIMIT_EXCEEDED" }, 429, { "retry-after": "90" }),
+  );
+  let secondaryAttempts = 0;
+  backend.handlers.set(cardApi(secondary.cardId) + "/cvv-reveal", (route) => {
+    secondaryAttempts++;
+    return reply(route, challenge(), 202);
+  });
+  await page.goto(detail);
+  await openReview(page, "Reveal card number");
+  await click(page, "Request email code");
+  await expect(
+    page.getByText("The bank asked you to wait before trying again."),
+  ).toBeVisible();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Close", exact: true })
+    .last()
+    .click();
+  await page.getByRole("link", { name: "Back to Cards" }).click();
+  await page.getByRole("link", { name: "View card ending in 0102" }).click();
+  await openReview(page, "Reveal CVV");
+  await expect(
+    page.getByRole("button", { name: "Request email code", exact: true }),
+  ).toBeDisabled();
+  expect(secondaryAttempts).toBe(0);
+});
+
+test("reads all four effective limits from the bank after reviewed changes", async ({
+  page,
+  backend,
+}) => {
+  const model = setup(backend);
+  const changes = [
+    [
+      "Domestic per transaction",
+      "DOMESTIC_PER_TRANSACTION",
+      "domesticTransactionLimit",
+      "0",
+      0,
+      "APPLIED",
+    ],
+    [
+      "Domestic monthly",
+      "DOMESTIC_MONTHLY",
+      "domesticMonthlyLimit",
+      "100000",
+      100000,
+      "UNCHANGED",
+    ],
+    [
+      "International per transaction",
+      "INTERNATIONAL_PER_TRANSACTION",
+      "internationalTransactionLimit",
+      "9999.01",
+      9999.01,
+      "APPLIED",
+    ],
+    [
+      "International monthly",
+      "INTERNATIONAL_MONTHLY",
+      "internationalMonthlyLimit",
+      "20000",
+      20000,
+      "UNCHANGED",
+    ],
+  ];
+  let completed = 0;
+  let key;
+  backend.handlers.set(api + "/limit-requests", async (route) => {
+    const [, limitType, field, , requestedLimit, status] = changes[completed];
+    const body = { limitType, requestedLimit };
+    if (!route.request().postDataJSON().verificationChallengeId) {
+      key = await collect(route, "POST", body, true);
+      return reply(route, challenge(), 202);
+    }
+    expect(
+      await collect(
+        route,
+        "POST",
+        { ...body, verificationChallengeId: proofId },
+        true,
+      ),
+    ).toBe(key);
+    model.cards[0] = { ...model.cards[0], [field]: requestedLimit };
+    completed++;
+    return reply(route, { status, card: model.cards[0], request: null });
+  });
+  backend.handlers.set(
+    api + "/servicing-challenges/limit-change/" + proofId + "/verify",
+    async (route) => {
+      await collect(route, "POST", { code: otpCode });
+      return reply(route, verifiedProof());
+    },
+  );
+  await page.goto(detail);
+  for (const [label, , , amount] of changes) {
+    await click(page, "Request change to " + label);
+    await page.getByLabel("Proposed limit (INR)").fill(amount);
+    await click(page, "Review");
+    await click(page, "Confirm");
+    await verifyCode(page);
+    await click(page, "Confirm");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  }
+  expect(completed).toBe(4);
+  await click(page, "Show balances");
+  await expect(
+    page
+      .getByRole("listitem")
+      .filter({ hasText: "International per transaction" }),
+  ).toContainText("9,999.01");
+});
+
+for (const [status, code, message] of [
+  [409, "ACTIVE_LIMIT_REQUEST_EXISTS", "already has a pending request"],
+  [422, "INVALID_CARD_LIMIT", "outside the bank’s current limit policy"],
+]) {
+  test(
+    "a declined limit " +
+      code +
+      " preserves the current limit and creates no receipt",
+    async ({ page, backend }) => {
+      setup(backend);
+      let posts = 0;
+      backend.handlers.set(api + "/limit-requests", async (route) => {
+        posts++;
+        await collect(
+          route,
+          "POST",
+          { limitType: "DOMESTIC_PER_TRANSACTION", requestedLimit: 60000.01 },
+          true,
+        );
+        return reply(route, { code }, status);
+      });
+      await page.goto(detail);
+      await click(page, "Show balances");
+      await click(page, "Request change to Domestic per transaction");
+      const input = page.getByLabel("Proposed limit (INR)");
+      for (const invalid of ["1e3", "100.001"]) {
+        await input.fill(invalid);
+        await click(page, "Review");
+        await expect(
+          page.getByText("Enter an amount with up to two decimal places."),
+        ).toBeVisible();
+      }
+      expect(posts).toBe(0);
+      await input.fill("60000.01");
+      await click(page, "Review");
+      await click(page, "Confirm");
+      await expect(page.getByRole("dialog").getByRole("alert")).toContainText(
+        message,
+      );
+      await expect(
+        page.getByText("Limit request submitted for manager review."),
+      ).toHaveCount(0);
+      expect(posts).toBe(1);
+      await page
+        .getByRole("dialog")
+        .getByRole("button", { name: "Close", exact: true })
+        .last()
+        .click();
+      await expect(
+        page
+          .getByRole("listitem")
+          .filter({ hasText: "Domestic per transaction" }),
+      ).toContainText("50,000.00");
+    },
+  );
+}
+
+test("a successful PIN change uses the same reviewed values after email verification", async ({
+  page,
+  backend,
+}) => {
+  setup(backend);
+  let writes = 0;
+  backend.handlers.set(api + "/pin", async (route) => {
+    writes++;
+    await collect(route, "PUT", {
+      currentPin: "0123",
+      newPin: "0042",
+      ...(writes === 2 && { verificationChallengeId: proofId }),
+    });
+    return writes === 1 ? reply(route, challenge(), 202) : reply(route);
+  });
+  backend.handlers.set(
+    api + "/pin-challenges/" + proofId + "/verify",
+    async (route) => {
+      await collect(route, "POST", { code: otpCode });
+      return reply(route, verifiedProof());
+    },
+  );
+  await page.goto(detail);
+  await click(page, "Manage PIN");
+  await click(page, "Change PIN");
+  await page.getByLabel("Current debit-card PIN").fill("12X3");
+  await page.getByLabel("New debit-card PIN").fill("0042");
+  await page.getByLabel("Confirm new PIN").fill("0042");
+  await click(page, "Review");
+  await expect(page.getByRole("dialog").getByRole("alert")).toContainText(
+    "Enter 4–12 digits",
+  );
+  expect(writes).toBe(0);
+  await page.getByLabel("Current debit-card PIN").fill("0123");
+  await click(page, "Review");
+  await click(page, "Confirm");
+  await verifyCode(page);
+  await expect(
+    page.getByText("Email verified. Confirm to finish."),
+  ).toBeVisible();
+  expect(writes).toBe(1);
+  await click(page, "Confirm");
+  await expect(page.getByText("Debit-card PIN updated.")).toBeVisible();
+  expect(writes).toBe(2);
+});
+
+test("an expired disclosure proof closes without sending the final request", async ({
+  page,
+  backend,
+}) => {
+  await page.clock.install();
+  setup(backend, { capabilities: { cvvRevealAvailable: true } });
+  const path = api + "/cvv-reveal";
+  let starts = 0;
+  let final = 0;
+  backend.handlers.set(path, (route) => {
+    if (route.request().postDataJSON().verificationChallengeId) {
+      final++;
+      return reply(route, { cvv: sampleCvv, displayDurationSeconds: 30 });
+    }
+    starts++;
+    return reply(route, challenge(), 202);
+  });
+  backend.handlers.set(path + "/challenges/" + proofId + "/verify", (route) =>
+    reply(route, verifiedProof()),
+  );
+  await page.goto(detail);
+  await openReview(page, "Reveal CVV");
+  await click(page, "Request email code");
+  await verifyCode(page);
+  await expect(page.getByRole("button", { name: "Show CVV" })).toBeVisible();
+  await page.clock.fastForward(121000);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByText(sampleCvv, { exact: true })).toHaveCount(0);
+  await openReview(page, "Reveal CVV");
+  await click(page, "Request email code");
+  await expect(page.getByRole("button", { name: "Verify code" })).toBeVisible();
+  expect(starts).toBe(2);
+  expect(final).toBe(0);
+});
+
+test("discards a late disclosure across sign-out and a different verified customer", async ({
+  page,
+  context,
+  backend,
+}) => {
+  setup(backend, { capabilities: { numberRevealAvailable: true } });
+  authHandlers(backend);
+  const second = {
+    ...identity.CUSTOMER,
+    userId: "66666666-6666-4666-8666-666666666666",
+  };
+  let current = identity.CUSTOMER;
+  backend.handlers.set("/api/v1/auth/me", (route) =>
+    route.fulfill({ json: current }),
+  );
+  backend.handlers.set("/api/v1/auth/verify-second-factor", (route) =>
+    route.fulfill({
+      json: {
+        ...sessionToken(5),
+        status: "AUTHENTICATED",
+        user: { userId: second.userId, role: "CUSTOMER" },
+      },
+    }),
+  );
+  const entered = deferred();
+  const release = deferred();
+  const replied = deferred();
+  const route = api + "/number-reveal";
+  let finals = 0;
+  backend.handlers.set(route, async (request) => {
+    if (!request.request().postDataJSON().verificationChallengeId)
+      return reply(request, challenge(), 202);
+    finals++;
+    entered.resolve();
+    await release.promise;
+    await reply(request, {
+      cardNumber: sampleNumber,
+      displayDurationSeconds: 30,
+    }).catch(() => {});
+    replied.resolve();
+  });
+  backend.handlers.set(
+    route + "/challenges/" + proofId + "/verify",
+    (request) => reply(request, verifiedProof()),
+  );
+  const other = await context.newPage();
+  await other.goto("/customer/dashboard");
+  await expect(
+    other.getByRole("heading", { name: "Customer dashboard" }),
+  ).toBeVisible();
+  await page.bringToFront();
+  await page.goto(detail);
+  await openReview(page, "Reveal card number");
+  await click(page, "Request email code");
+  await verifyCode(page);
+  await click(page, "Show card number");
+  await entered.promise;
+  await other.bringToFront();
+  await openSignOut(other);
+  await other
+    .getByRole("dialog")
+    .getByRole("button", { name: "Sign out" })
+    .click();
+  await expect(page).toHaveURL(/\/login$/);
+  await expect(
+    page.getByRole("heading", { name: "Card ending in 0101" }),
+  ).toHaveCount(0);
+  await page.bringToFront();
+  current = second;
+  backend.handlers.set(cardRoot, (request) => reply(request, []));
+  backend.handlers.set(accountsApiPath, (request) =>
+    reply(request, accountPage([])),
+  );
+  backend.handlers.set(api, (request) =>
+    reply(request, { code: "CARD_NOT_FOUND" }, 404),
+  );
+  await fillForm(page, { "User ID": syntheticId, Password: originalPassword });
+  await page.getByLabel("Password", { exact: true }).press("Enter");
+  await typeCode(page);
+  await expect(
+    page.getByRole("heading", { name: "Customer dashboard" }),
+  ).toBeVisible();
+  release.resolve();
+  await replied.promise;
+  await page.goto(detail);
+  await expect(
+    page.getByRole("heading", { name: "Card details unavailable" }),
+  ).toBeVisible();
+  await expect(page.getByText(sampleNumber, { exact: true })).toHaveCount(0);
+  expect(finals).toBe(1);
+});
+
+test("a pending request with a mismatched card mask remains unavailable until refreshed", async ({
+  page,
+  backend,
+}) => {
+  setup(backend);
+  let mask = "************0102";
+  backend.handlers.set(pending, (route) =>
+    reply(
+      route,
+      accountPage([
+        {
+          requestId: cardId(919),
+          requestType: "DEBIT_CARD_LIMIT",
+          status: "PENDING",
+          createdAt: "2026-12-27T10:00:00Z",
+          validTill: "2026-12-29T10:00:00Z",
+          summary: "Debit card limit request",
+          cancellationAllowed: false,
+          direction: null,
+          maskedHint: mask,
+          navigation: { cardId: card, detailPath: api },
+        },
+      ]),
+    ),
+  );
+  await page.goto(detail);
+  await expect(
+    page.getByRole("heading", { name: "Pending limit requests unavailable" }),
+  ).toBeVisible();
+  await expect(page.getByText("Awaiting manager review")).toHaveCount(0);
+  await expect(
+    page.getByText("No pending requests for this card."),
+  ).toHaveCount(0);
+  mask = "************0101";
+  await click(page, "Refresh pending limit requests");
+  await expect(page.getByText("Awaiting manager review")).toBeVisible();
+});
+
+test("a lost final PIN change stays unconfirmed and bank checks never resend the secret", async ({
+  page,
+  backend,
+}) => {
+  setup(backend);
+  let writes = 0;
+  backend.handlers.set(api + "/pin", async (route) => {
+    writes++;
+    await collect(route, "PUT", {
+      currentPin: "0123",
+      newPin: "0042",
+      ...(writes === 2 && { verificationChallengeId: proofId }),
+    });
+    return writes === 1
+      ? reply(route, challenge(), 202)
+      : route.abort("failed");
+  });
+  backend.handlers.set(
+    api + "/pin-challenges/" + proofId + "/verify",
+    async (route) => {
+      await collect(route, "POST", { code: otpCode });
+      return reply(route, verifiedProof());
+    },
+  );
+  await page.goto(detail);
+  await click(page, "Manage PIN");
+  await click(page, "Change PIN");
+  await page.getByLabel("Current debit-card PIN").fill("0123");
+  await page.getByLabel("New debit-card PIN").fill("0042");
+  await page.getByLabel("Confirm new PIN").fill("0042");
+  await click(page, "Review");
+  await click(page, "Confirm");
+  await verifyCode(page);
+  await click(page, "Confirm");
+  await expect(page.getByRole("dialog").getByRole("alert")).toContainText(
+    "Result not confirmed.",
+  );
+  await expect(page.getByLabel("New debit-card PIN")).toHaveCount(0);
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Close", exact: true })
+    .last()
+    .click();
+  await click(page, "Check bank status");
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Check bank status" })
+    .click();
+  await expect(page.getByRole("dialog").getByRole("alert")).toContainText(
+    "A masked card read cannot confirm a PIN update.",
+  );
+  await expect(
+    page.getByRole("button", { name: "Retry same request" }),
+  ).toHaveCount(0);
+  expect(writes).toBe(2);
+});
+
+test("a malformed successful purchase stays unconfirmed and retains the original reviewed key", async ({
+  page,
+  backend,
+}) => {
+  setup(backend);
+  const keys = [];
+  backend.handlers.set(api + "/transactions", (route) =>
+    reply(route, accountPage([purchaseItem()])),
+  );
+  backend.handlers.set(api + "/purchases", async (route) => {
+    keys.push(
+      await collect(
+        route,
+        "POST",
+        {
+          amount: 10.25,
+          merchantName: "Sample Store",
+          merchantCategory: "GENERAL",
+          isInternational: false,
+          onlinePurchase: false,
+          pin: purchasePin,
+        },
+        true,
+      ),
+    );
+    return reply(
+      route,
+      purchaseReceipt(1, keys.length === 1 ? { accountId: accountId(2) } : {}),
+    );
+  });
+  await page.goto(detail);
+  await reviewPurchase(page);
+  await expect(page.getByRole("dialog").getByRole("alert")).toContainText(
+    "Result not confirmed.",
+  );
+  await expect(
+    page.getByRole("heading", { name: "Purchase receipt" }),
+  ).toHaveCount(0);
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Close", exact: true })
+    .last()
+    .click();
+  await click(page, "Check bank status");
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Check bank status" })
+    .click();
+  await page.getByLabel("Debit-card PIN").fill(purchasePin);
+  await click(page, "Review");
+  await click(page, "Retry same request");
+  await expect(
+    page.getByRole("heading", { name: "Purchase receipt" }),
+  ).toBeVisible();
+  expect(keys).toEqual([keys[0], keys[0]]);
+});
+
+test("checks a lost block on the owned card even when the linked account cannot be read", async ({
+  page,
+  backend,
+}) => {
+  const model = setup(backend);
+  backend.handlers.set(accountsApiPath + "/" + accountId(1), (route) =>
+    reply(route, { code: "ACCOUNT_NOT_FOUND" }, 404),
+  );
+  let writes = 0;
+  backend.handlers.set(api + "/block", async (route) => {
+    writes++;
+    await collect(route, "POST", {
+      reason: "CUSTOMER_REQUEST",
+      ...(writes === 2 && { verificationChallengeId: proofId }),
+    });
+    if (writes === 1) return reply(route, challenge(), 202);
+    model.cards = [debitCard(101, 1, "BLOCKED")];
+    return route.abort("failed");
+  });
+  backend.handlers.set(
+    api + "/servicing-challenges/block/" + proofId + "/verify",
+    async (route) => {
+      await collect(route, "POST", { code: otpCode });
+      return reply(route, verifiedProof());
+    },
+  );
+  await page.goto(detail);
+  await expect(
+    page.getByText("Linked account information is unavailable."),
+  ).toBeVisible();
+  await click(page, "Block card temporarily");
+  await page.getByLabel("Reason").selectOption("CUSTOMER_REQUEST");
+  await click(page, "Review");
+  await click(page, "Confirm");
+  await verifyCode(page);
+  await click(page, "Confirm");
+  await expect(page.getByRole("dialog").getByRole("alert")).toContainText(
+    "Result not confirmed.",
+  );
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Close", exact: true })
+    .last()
+    .click();
+  await click(page, "Check bank status");
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Check bank status" })
+    .click();
+  await click(page, "Acknowledge unconfirmed result");
+  await expect(page.getByText("Blocked", { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Report lost or stolen" }),
+  ).toBeEnabled();
+  expect(writes).toBe(2);
 });

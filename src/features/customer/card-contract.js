@@ -49,8 +49,11 @@ const cardShape = z.strictObject({
   internationalTransactionLimit: money,
   internationalMonthlyLimit: money,
 });
-const validMask = (card) => card.maskedCardNumber.endsWith(card.lastFour);
-const view = cardShape.refine(validMask);
+const validCard = (card) =>
+  card.maskedCardNumber.endsWith(card.lastFour) &&
+  (card.status !== "ACTIVE" || card.activated) &&
+  (card.status !== "ISSUED" || !card.activated);
+const view = cardShape.refine(validCard);
 const usage = z.strictObject({ used: money, remainingLimit: money.optional() });
 const detail = cardShape
   .extend({
@@ -67,7 +70,7 @@ const detail = cardShape
   })
   .refine(
     (data) =>
-      validMask(data) &&
+      validCard(data) &&
       [data.monthlyUsage.domestic, data.monthlyUsage.international].every(
         (item) =>
           (item.remainingLimit !== undefined) === currentCard(data.status),
@@ -75,7 +78,14 @@ const detail = cardShape
   );
 const unique = (items, field) =>
   new Set(items.map((item) => item[field])).size === items.length;
-const list = z.array(view).refine((items) => unique(items, "cardId"));
+const list = z.array(view).refine(
+  (items) =>
+    unique(items, "cardId") &&
+    unique(
+      items.filter(({ status }) => currentCard(status)),
+      "accountId",
+    ),
+);
 export const parseCards = (data) => read(list, data);
 export function parseCardDetail(data, id) {
   const card = read(detail, data);
@@ -253,6 +263,7 @@ export function parseCardAcknowledgment(
         request.limitType !== body.limitType ||
         paise(request.requestedLimit) !== paise(body.requestedLimit) ||
         paise(request.previousLimit) !== effective ||
+        paise(request.requestedLimit) <= effective ||
         instantKey(request.createdAt) >= instantKey(request.validTill)
       )
         return null;
@@ -294,13 +305,15 @@ export function parseCardAcknowledgment(
         : "BLOCKED")
   )
     return null;
-  if (
-    operation === "controls" &&
-    ["onlineEnabled", "internationalEnabled"].some(
-      (key) => body[key] !== undefined && card[key] !== body[key],
+  if (operation === "controls") {
+    if (card.status !== "ACTIVE") return null;
+    if (
+      ["onlineEnabled", "internationalEnabled"].some(
+        (key) => body[key] !== undefined && card[key] !== body[key],
+      )
     )
-  )
-    return null;
+      return null;
+  }
   return card;
 }
 
@@ -335,11 +348,12 @@ export function parseCardChallenge(
   )
     return null;
   const verified = item.status === "VERIFIED";
+  if (stage !== "start" && (!old || old.verified || !beforeEnd(old.end, now)))
+    return null;
   const compatible = verified
     ? (stage === "verify" && response.status === 200) ||
-      (stage === "resend" &&
-        Boolean(old) &&
-        response.status === (reveal ? 200 : 202))
+      (stage === "resend" && response.status === (reveal ? 200 : 202)) ||
+      (stage === "start" && !reveal && response.status === 202)
     : response.status === 202 && stage !== "verify";
   if (!compatible) return null;
   const end = deadline(item.expiresAt, item.serverTime, started);
@@ -358,15 +372,15 @@ export function parseCardChallenge(
   if (verified)
     return item.consumptionExpiresAt === item.expiresAt &&
       !item.codeLength &&
-      !item.resendAvailableAt
+      !item.resendAvailableAt &&
+      item.resendOutcome !== "REQUESTED"
       ? result
       : null;
   if (
     !item.codeLength ||
     !item.resendAvailableAt ||
     item.consumptionExpiresAt ||
-    (old &&
-      (old.expiry !== item.expiresAt || old.codeLength !== item.codeLength))
+    (old && old.expiry !== item.expiresAt)
   )
     return null;
   if (old) {
@@ -374,13 +388,18 @@ export function parseCardChallenge(
     end.mono = Math.min(end.mono, old.end.mono);
   }
   const resend = deadline(item.resendAvailableAt, item.serverTime, now);
+  if (old && item.resendOutcome === "REUSED") {
+    resend.wall = Math.max(resend.wall, old.resend.wall);
+    resend.mono = Math.max(resend.mono, old.resend.mono);
+  }
   return beforeEnd(end, now)
     ? { ...result, resend, codeLength: item.codeLength }
     : null;
 }
 
 export function parseRevelation({ status, data }, operation, lastFour) {
-  if (status !== 200) return null;
+  if (status !== 200 || !["number-reveal", "cvv-reveal"].includes(operation))
+    return null;
   const number = operation === "number-reveal";
   const key = number ? "cardNumber" : "cvv";
   const digits = number
