@@ -408,7 +408,7 @@ function Review({ intent, card, account, mode }) {
     </dl>
   );
 }
-function VerificationForm({ length, onVerify, busy, focus }) {
+export function VerificationForm({ length, onVerify, busy, focus }) {
   const {
     register,
     handleSubmit,

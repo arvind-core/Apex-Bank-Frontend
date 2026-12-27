@@ -75,6 +75,7 @@ export const bankApi = createApi({
     "CustomerCard",
     "CustomerCardHistory",
     "CustomerCardLimits",
+    "CustomerCredit",
   ],
   endpoints: () => ({}),
 });

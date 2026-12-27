@@ -879,6 +879,56 @@
   overflow-wrap: anywhere;
 }
 
+.credit-collection,
+.credit-choice,
+.credit-row {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+}
+.credit-page,
+.credit-collection,
+.credit-facts,
+.credit-choice,
+.credit-receipt {
+  overflow-wrap: anywhere;
+}
+.credit-collection h3 svg,
+.credit-page h3 svg {
+  display: inline;
+  vertical-align: middle;
+}
+.credit-choice + .credit-choice {
+  border-top: 1px solid var(--border);
+  padding-top: 1rem;
+}
+.credit-summary {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  max-width: 100%;
+  vertical-align: middle;
+}
+.credit-row summary {
+  cursor: pointer;
+  padding: 0.5rem 0;
+}
+.credit-row details[open] summary {
+  margin-bottom: 0.75rem;
+}
+.credit-row .credit-facts {
+  margin-bottom: 0.75rem;
+}
+@media (max-width: 480px) {
+  .credit-facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .credit-facts dd {
+    text-align: left;
+    margin-bottom: 0.5rem;
+  }
+}
 @media print {
   .card-revelation {
     display: none;

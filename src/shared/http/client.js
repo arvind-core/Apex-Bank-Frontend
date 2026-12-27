@@ -1,3 +1,4 @@
+import { creditNumericFields, isCreditApi } from "./credit-paths";
 import {
   cardNumericFields,
   cardWriteSpec,
@@ -47,7 +48,8 @@ function validatePath(path) {
   }
 }
 
-function readJson(response, payment, card) {
+function readJson(response, payment, card, credit) {
+  const numeric = credit ? creditNumericFields : cardNumericFields;
   if (
     typeof response.data !== "string" ||
     !jsonMediaType.test(response.headers["content-type"] ?? "")
@@ -62,7 +64,7 @@ function readJson(response, payment, card) {
           ["principal", "fee", "totalDebit", "amount", "fees"].includes(
             field,
           )) ||
-          (card && cardNumericFields.has(field)))
+          (card && numeric.has(field)))
       )
         throw new TypeError("Expected numeric JSON");
       if (typeof value !== "number") return value;
@@ -73,7 +75,7 @@ function readJson(response, payment, card) {
         throw new TypeError("JSON numeric token source is unavailable");
       }
       if (/^-?\d+$/.test(source) && Number.isSafeInteger(value)) return value;
-      if (card && !cardNumericFields.has(field))
+      if (card && !numeric.has(field))
         throw new TypeError("Expected a JSON integer");
       return source;
     });
@@ -150,6 +152,7 @@ export function createTransport(
     const payment = isPaymentApi(path);
     const args = { path, method, body, params, headers, responseMedia };
     const card = isCardApi(path);
+    const credit = isCreditApi(path);
     const cardWrite = card ? cardWriteSpec(args) : null;
     if (
       card &&
@@ -204,9 +207,19 @@ export function createTransport(
         validateStatus: () => true,
         transformResponse: [(data) => data],
         data: cardWrite
-          ? cardWrite.operation === "purchases"
-            ? exactNumericJson(body, "amount", positive)
-            : exactNumericJson(body, "requestedLimit", decimal)
+          ? cardWrite.credit
+            ? body === undefined
+              ? undefined
+              : exactNumericJson(
+                  body,
+                  Object.hasOwn(body, "requestedLimit")
+                    ? "requestedLimit"
+                    : "amount",
+                  positive,
+                )
+            : cardWrite.operation === "purchases"
+              ? exactNumericJson(body, "amount", positive)
+              : exactNumericJson(body, "requestedLimit", decimal)
           : payment && body !== undefined
             ? paymentJson(body)
             : body,
@@ -265,7 +278,7 @@ export function createTransport(
             ? undefined
             : file
               ? await readFileError(response)
-              : readJson(response, payment || history, card);
+              : readJson(response, payment || history, card, credit);
       if (
         method === "POST" &&
         isAcceptance(path) &&
@@ -309,6 +322,10 @@ export function createTransport(
               data: json,
               status,
               pending: status === 202,
+              ...(credit &&
+                response.headers.location && {
+                  location: response.headers.location,
+                }),
               ...(response.headers.date && {
                 serverDate: response.headers.date,
               }),

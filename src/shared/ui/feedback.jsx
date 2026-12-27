@@ -2,6 +2,15 @@ import { AlertCircle, CheckCircle2, Inbox, X } from "lucide-react";
 import { Button } from "./button";
 
 const statuses = {
+  APPLICATION: ["Awaiting review", "muted"],
+  APPROVED: ["Approved", "positive"],
+  REJECTED: ["Rejected", "warning"],
+  INVALIDATED: ["Invalidated", "muted"],
+  OPEN: ["Open", "muted"],
+  BILLED: ["Billed", "muted"],
+  PARTIAL: ["Partially paid", "warning"],
+  PAID: ["Paid", "positive"],
+  OVERDUE: ["Overdue", "warning"],
   REQUESTED: ["Requested", "muted"],
   PROCESSING: ["Processing", "warning"],
   READY: ["Ready", "positive"],

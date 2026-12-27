@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useSelector, useStore } from "react-redux";
 import { Link, useLocation } from "react-router";
 import { skipToken } from "@reduxjs/toolkit/query";
+import { CreditOverview } from "./credit-page";
 import { Cpu } from "lucide-react";
 import { Button } from "@/shared/ui/button";
 import { Skeleton, StatePanel, StatusBadge } from "@/shared/ui/feedback";
@@ -262,6 +263,8 @@ function CardsOverview() {
           </Button>
         </div>
       </header>
+      <CreditOverview />
+      <h2>Debit cards</h2>
       {cards.error ? (
         <CardReadError query={cards} label="Cards" />
       ) : !list ? (

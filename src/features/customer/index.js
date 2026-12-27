@@ -18,4 +18,5 @@ export { PayPage } from "./pay-page";
 export { BeneficiariesPage } from "./beneficiaries-page";
 export { createCustomerPayments } from "./payment-operation";
 export { Cards, DebitCard } from "./cards-page";
+export { Credit } from "./credit-page";
 export { CardTransactions } from "./card-history";

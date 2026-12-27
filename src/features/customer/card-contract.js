@@ -353,7 +353,7 @@ export function parseCardChallenge(
   const compatible = verified
     ? (stage === "verify" && response.status === 200) ||
       (stage === "resend" && response.status === (reveal ? 200 : 202)) ||
-      (stage === "start" && !reveal && response.status === 202)
+      (stage === "start" && response.status === (reveal ? 200 : 202))
     : response.status === 202 && stage !== "verify";
   if (!compatible) return null;
   const end = deadline(item.expiresAt, item.serverTime, started);

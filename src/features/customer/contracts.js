@@ -38,6 +38,7 @@ const branchName = z.string().check(
   z.refine((value) => value.trim().length > 0 && !/\p{Cc}/u.test(value)),
 );
 const branch = z.object({
+  branchId: z.optional(z.catch(id, undefined)),
   name: branchName,
   branchCode: z.string().check(z.regex(/^[A-Z0-9][A-Z0-9_-]{0,31}$(?![\s\S])/)),
   ifsc: z.string().check(z.length(11), z.regex(/^APEX0[0-9]{6}$/)),
