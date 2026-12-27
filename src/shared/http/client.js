@@ -1,4 +1,9 @@
 import {
+  creditIntegerFields,
+  creditNumericFields,
+  isCreditApi,
+} from "./credit-paths";
+import {
   cardNumericFields,
   cardWriteSpec,
   isCardApi,
@@ -47,7 +52,57 @@ function validatePath(path) {
   }
 }
 
-function readJson(response, payment, card) {
+// Bound the token and shift before expanding any zeroes. Only the decimal
+// position uses arithmetic. The significant digits come from the wire.
+function creditNumber(field, source) {
+  const invalid = () => {
+    throw new TypeError("Invalid credit number");
+  };
+  if (source.length > 128) return invalid();
+  const match = /^(-?)(0|[1-9]\d*)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(
+    source,
+  );
+  if (!match) return invalid();
+  const [, sign, whole, fraction = "", exponent = "0"] = match;
+  const magnitude = exponent.replace(/^[+-]?0*/, "");
+  if (magnitude.length > 3) return invalid();
+  const shift = parseInt(exponent, 10);
+  if (Math.abs(shift) > 128) return invalid();
+
+  const digits = whole + fraction;
+  const first = digits.search(/[1-9]/);
+  if (first === -1) return 0;
+  if (sign) return invalid();
+  const significant = digits.slice(first).replace(/0+$/, "");
+  const position = whole.length + shift - first;
+  const integer = creditIntegerFields.has(field);
+  const rate = field === "appliedFeeRate" || field === "earningRate";
+  const scale = integer ? 0 : rate ? 4 : 2;
+  if (position > (rate ? 15 : 17) || significant.length - position > scale)
+    return invalid();
+
+  if (position <= 0) return "0." + "0".repeat(-position) + significant;
+  const units = significant.slice(0, position).padEnd(position, "0");
+  const remainder = significant.slice(position);
+  if (
+    field === "appliedFeeRate" &&
+    (position > 3 || (position === 3 && (units !== "100" || remainder)))
+  )
+    return invalid();
+  if (integer) {
+    const max = String(Number.MAX_SAFE_INTEGER);
+    if (
+      units.length > max.length ||
+      (units.length === max.length && units > max)
+    )
+      return invalid();
+    return parseInt(units, 10);
+  }
+  return remainder ? units + "." + remainder : units;
+}
+
+function readJson(response, payment, card, credit) {
+  const numeric = credit ? creditNumericFields : cardNumericFields;
   if (
     typeof response.data !== "string" ||
     !jsonMediaType.test(response.headers["content-type"] ?? "")
@@ -62,7 +117,7 @@ function readJson(response, payment, card) {
           ["principal", "fee", "totalDebit", "amount", "fees"].includes(
             field,
           )) ||
-          (card && cardNumericFields.has(field)))
+          (card && numeric.has(field)))
       )
         throw new TypeError("Expected numeric JSON");
       if (typeof value !== "number") return value;
@@ -72,8 +127,17 @@ function readJson(response, payment, card) {
       if (typeof source !== "string") {
         throw new TypeError("JSON numeric token source is unavailable");
       }
+      if (credit && numeric.has(field)) {
+        if (
+          /^\d+$/.test(source) &&
+          Number.isSafeInteger(value) &&
+          (field !== "appliedFeeRate" || value <= 100)
+        )
+          return value;
+        return creditNumber(field, source);
+      }
       if (/^-?\d+$/.test(source) && Number.isSafeInteger(value)) return value;
-      if (card && !cardNumericFields.has(field))
+      if (card && !numeric.has(field))
         throw new TypeError("Expected a JSON integer");
       return source;
     });
@@ -150,6 +214,7 @@ export function createTransport(
     const payment = isPaymentApi(path);
     const args = { path, method, body, params, headers, responseMedia };
     const card = isCardApi(path);
+    const credit = isCreditApi(path);
     const cardWrite = card ? cardWriteSpec(args) : null;
     if (
       card &&
@@ -204,9 +269,19 @@ export function createTransport(
         validateStatus: () => true,
         transformResponse: [(data) => data],
         data: cardWrite
-          ? cardWrite.operation === "purchases"
-            ? exactNumericJson(body, "amount", positive)
-            : exactNumericJson(body, "requestedLimit", decimal)
+          ? cardWrite.credit
+            ? body === undefined
+              ? undefined
+              : exactNumericJson(
+                  body,
+                  Object.hasOwn(body, "requestedLimit")
+                    ? "requestedLimit"
+                    : "amount",
+                  positive,
+                )
+            : cardWrite.operation === "purchases"
+              ? exactNumericJson(body, "amount", positive)
+              : exactNumericJson(body, "requestedLimit", decimal)
           : payment && body !== undefined
             ? paymentJson(body)
             : body,
@@ -265,7 +340,7 @@ export function createTransport(
             ? undefined
             : file
               ? await readFileError(response)
-              : readJson(response, payment || history, card);
+              : readJson(response, payment || history, card, credit);
       if (
         method === "POST" &&
         isAcceptance(path) &&
@@ -309,6 +384,10 @@ export function createTransport(
               data: json,
               status,
               pending: status === 202,
+              ...(credit &&
+                response.headers.location && {
+                  location: response.headers.location,
+                }),
               ...(response.headers.date && {
                 serverDate: response.headers.date,
               }),

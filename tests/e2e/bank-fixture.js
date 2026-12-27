@@ -71,6 +71,11 @@ const test = base.extend({
     const upis = new Map();
     const handlers = new Map([
       [
+        "/api/v1/credit-cards",
+        (route) =>
+          route.fulfill({ json: [], headers: { "cache-control": "no-store" } }),
+      ],
+      [
         "/api/v1/customers/me",
         (route) =>
           route.fulfill({ json: { profilePhoto: { available: false } } }),
@@ -357,16 +362,23 @@ const test = base.extend({
             expect(search).toBe("");
         }
         const privateCardWrite =
-          method !== "GET" && pathname.startsWith("/api/v1/debit-cards");
+          method !== "GET" &&
+          /^\/api\/v1\/(?:debit-cards|credit-cards|credit-card-applications)\b/.test(
+            pathname,
+          );
         const privatePayment =
           privatePaths.has(pathname) ||
           /^\/api\/v1\/(?:transfers|beneficiaries)\b/.test(pathname);
         calls.push({
-          path: privatePayment
-            ? pathname
-                .replace(/\/challenges\/[^/]+\//, "/challenges/…/")
-                .replace(/\/view\/[^/]+$/, "/view/…")
-            : pathname,
+          path:
+            privatePayment || privateCardWrite
+              ? pathname
+                  .replace(
+                    /\/challenges\/(?:[A-Z_]+\/)?[^/]+\//,
+                    "/challenges/…/",
+                  )
+                  .replace(/\/view\/[^/]+$/, "/view/…")
+              : pathname,
           search,
           method: request.method(),
           headers:

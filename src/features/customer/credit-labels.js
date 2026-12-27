@@ -1,0 +1,18 @@
+export const titles = {
+  apply: "Apply for credit card",
+  activate: "Activate card",
+  block: "Block card",
+  unblock: "Unblock card",
+  setPin: "Set PIN",
+  changePin: "Change PIN",
+  controls: "Edit usage controls",
+  purchases: "Simulate purchase",
+  "limit-requests": "Request limit change",
+  payments: "Pay bill",
+  autopay: "Automatic payment account",
+  redeem: "Redeem rewards",
+  settle: "Settle credit balance",
+  closure: "Close credit card",
+  "number-reveal": "Reveal card number",
+  "cvv-reveal": "Reveal CVV",
+};

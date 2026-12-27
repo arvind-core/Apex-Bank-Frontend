@@ -27,6 +27,7 @@ const Security = defer(auth, "Security");
 const ManagerWorkspace = defer(manager, "ManagerWorkspace");
 const AdminWorkspace = defer(admin, "AdminWorkspace");
 const Cards = defer(customer, "Cards");
+const Credit = defer(customer, "Credit");
 const DebitCard = defer(customer, "DebitCard");
 const CardTransactions = defer(customer, "CardTransactions");
 const History = defer(customer, "History");
@@ -165,6 +166,21 @@ export function buildRoutes({ theme, session, assignmentSource, avatar }) {
             "Customer dashboard",
           ),
           page("cards", Cards, "Cards", "Cards"),
+          ...[
+            ["applications", "Credit card applications"],
+            ["applications/:applicationId", "Credit card application"],
+            ["credit/:cardId", "Credit card"],
+            ["credit/:cardId/transactions", "Credit purchases"],
+            ["credit/:cardId/payments", "Credit payments"],
+            ["credit/:cardId/billing-cycles", "Billing cycles"],
+            ["credit/:cardId/billing-cycles/:cycleId", "Billing cycle"],
+            ["credit/:cardId/limit-requests", "Credit limit requests"],
+            [
+              "credit/:cardId/limit-requests/:requestId",
+              "Credit limit request",
+            ],
+            ["credit/:cardId/rewards", "Credit card rewards"],
+          ].map(([path, title]) => page("cards/" + path, Credit, title, title)),
           page("cards/debit/:cardId", DebitCard, "Debit card", "Debit card"),
           page(
             "cards/debit/:cardId/transactions",

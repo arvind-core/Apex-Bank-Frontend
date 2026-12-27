@@ -21,14 +21,15 @@ export const blockReasons = [
   "LOST",
   "STOLEN",
 ];
-export const cardPin = z.string().regex(/^[0-9]{4,12}$/);
-export const cardCode = z.string().regex(/^[0-9]{4,8}$/);
-export const merchantName = z
-  .string()
-  .min(1)
-  .max(160)
-  .refine((value) => value === value.trim() && !/[\p{Cc}\p{Cs}]/u.test(value));
-export const merchantCategory = z.string().regex(/^[A-Z][A-Z0-9_]{0,39}$/);
+import {
+  cardPin,
+  cardCode,
+  merchantName,
+  merchantCategory,
+  exact,
+} from "./card-fields";
+export { cardPin, cardCode, merchantName, merchantCategory };
+import { creditRead, creditWriteSpec, isCreditApi } from "./credit-paths";
 const proof = { verificationChallengeId: uuid.optional() };
 const controls = {
   onlineEnabled: z.boolean().optional(),
@@ -137,23 +138,9 @@ const pendingFilters = z.strictObject({
 
 export const isCardApi = (path) =>
   typeof path === "string" &&
-  /^\/+(?:(?:api\/v1)\/+)?(?:debit-cards|customers\/+me\/+pending-requests)(?:[^\w-]|$)/i.test(
+  /^\/+(?:(?:api\/v1)\/+)?(?:credit-cards|credit-card-applications|debit-cards|customers\/+me\/+pending-requests)(?:[^\w-]|$)/i.test(
     path,
   );
-
-function exact(schema, value) {
-  return Boolean(
-    value &&
-    Object.getPrototypeOf(value) === Object.prototype &&
-    Reflect.ownKeys(value).every(
-      (key) =>
-        typeof key === "string" &&
-        Object.getOwnPropertyDescriptor(value, key)?.enumerable &&
-        Object.getOwnPropertyDescriptor(value, key)?.value !== undefined,
-    ) &&
-    schema.safeParse(value).success,
-  );
-}
 
 export function isCardRead({
   path,
@@ -171,6 +158,7 @@ export function isCardRead({
     responseMedia !== undefined
   )
     return false;
+  if (isCreditApi(path)) return creditRead(path, params);
   if (path === pendingCardsApi) return exact(pendingFilters, params);
   const id = path?.split("/")[2];
   if (path === cardTransactionsApi(id))
@@ -201,6 +189,8 @@ export function cardWriteSpec({
 }) {
   if (params !== undefined || responseMedia !== undefined || !isCardApi(path))
     return null;
+  if (isCreditApi(path))
+    return creditWriteSpec({ path, method, body, headers });
   if (path === debitCardsApi)
     return method === "POST" && exact(issue, body) && exact(keyed, headers)
       ? { operation: "issue" }

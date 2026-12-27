@@ -57,5 +57,43 @@ export function cardIdFromPath(path) {
     ? id
     : null;
 }
+export const applicationsPath = cardsPath + "/applications";
+export const creditPath = (cardId) =>
+  isCanonicalUuid(cardId) ? cardsPath + "/credit/" + cardId : null;
+export function creditPagePath({ kind, cardId, id }) {
+  const base =
+    kind === "applications" && cardId === undefined
+      ? applicationsPath
+      : creditPath(cardId);
+  if (!base) return null;
+  if (kind === "card") return id === undefined ? base : null;
+  if (
+    ![
+      "applications",
+      "transactions",
+      "billing-cycles",
+      "payments",
+      "rewards",
+      "limit-requests",
+    ].includes(kind) ||
+    (kind === "applications" && cardId !== undefined)
+  )
+    return null;
+  const path = kind === "applications" ? base : base + "/" + kind;
+  if (id === undefined) return path;
+  return ["applications", "billing-cycles", "limit-requests"].includes(kind) &&
+    isCanonicalUuid(id)
+    ? path + "/" + id
+    : null;
+}
+export function creditRoute(path) {
+  if (typeof path !== "string") return null;
+  const parts = path.split("/");
+  const application = parts[3] === "applications";
+  const route = application
+    ? { kind: "applications", id: parts[4] }
+    : { cardId: parts[4], kind: parts[5] ?? "card", id: parts[6] };
+  return path === creditPagePath(route) ? route : null;
+}
 export const isCardsPath = (path) =>
-  path === cardsPath || Boolean(cardIdFromPath(path));
+  path === cardsPath || Boolean(cardIdFromPath(path) || creditRoute(path));
