@@ -1,1 +1,1 @@
-export { createCustomerAvatar } from "./avatar";
+export { createCustomerAvatar, decodeJpeg } from "./avatar";

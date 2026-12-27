@@ -6,7 +6,9 @@ import { formatBankDate } from "@/shared/format";
 import {
   accountIdFromPath,
   accountsPath,
+  payPath,
 } from "@/shared/navigation/customer-paths";
+import { Button } from "@/shared/ui/button";
 import { Skeleton, StatePanel, StatusBadge } from "@/shared/ui/feedback";
 import { AccountBalance, Mask, Visibility } from "./account-presentation";
 import { AccountControls } from "./account-controls";
@@ -144,6 +146,11 @@ function AccountDetailsPage({ accountId }) {
           <h1>Account details</h1>
           {account && (
             <div className="customer-actions">
+              {account.status === "ACTIVE" && (
+                <Button asChild variant="secondary">
+                  <Link to={payPath}>Pay &amp; transfer</Link>
+                </Button>
+              )}
               <Visibility />
               <Refresh
                 query={{

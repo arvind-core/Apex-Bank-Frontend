@@ -253,7 +253,10 @@ test("verified customer navigation, both themes, dialog and inaccessible destina
     "aria-current",
     "page",
   );
-  await expect(nav.getByRole("link", { name: "Pay" })).toHaveCount(0);
+  await expect(nav.getByRole("link", { name: "Pay" })).toHaveAttribute(
+    "href",
+    "/customer/pay",
+  );
   if (isMobile) {
     await page.getByRole("button", { name: "More navigation" }).click();
     await expect(page.getByRole("dialog", { name: "More" })).toBeVisible();

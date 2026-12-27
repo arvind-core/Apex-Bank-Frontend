@@ -66,6 +66,7 @@ const test = base.extend({
     const deletes = new Map();
     const calls = [];
     const problems = [];
+    const privatePaths = new Set();
     const writes = new Map();
     const upis = new Map();
     const handlers = new Map([
@@ -351,12 +352,19 @@ const test = base.extend({
             expect(search).toBe("?status=ACTIVE");
           else if (pathname !== accountsApiPath) expect(search).toBe("");
         }
+        const privatePayment =
+          privatePaths.has(pathname) ||
+          /^\/api\/v1\/(?:transfers|beneficiaries)\b/.test(pathname);
         calls.push({
-          path: pathname,
+          path: privatePayment
+            ? pathname
+                .replace(/\/challenges\/[^/]+\//, "/challenges/…/")
+                .replace(/\/view\/[^/]+$/, "/view/…")
+            : pathname,
           search,
           method: request.method(),
-          headers: await request.allHeaders(),
-          body: request.postData(),
+          headers: privatePayment ? {} : await request.allHeaders(),
+          body: privatePayment ? null : request.postData(),
         });
         return handler(route);
       }
@@ -365,7 +373,7 @@ const test = base.extend({
       );
       return route.abort();
     });
-    await runTest({ calls, handlers, writes, deletes, upis });
+    await runTest({ calls, handlers, writes, deletes, upis, privatePaths });
     expect(problems).toEqual([]);
   },
 });
