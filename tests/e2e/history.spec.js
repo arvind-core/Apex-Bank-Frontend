@@ -274,6 +274,10 @@ test("account history checks readable scope and preselects a closed account", as
     }),
   );
   await page.goto("/customer/accounts/" + accountId(1));
+  const preview = page.getByText("Show recent transactions", { exact: true });
+  await expect(preview).toBeVisible();
+  expect(calls(backend, scoped)).toHaveLength(0);
+  await preview.press("Enter");
   await expect(page.getByText("Between your accounts")).toBeVisible();
   await link(page, "View account history").click();
   await expect(

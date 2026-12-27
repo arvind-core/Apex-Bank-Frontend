@@ -153,11 +153,7 @@ function GroupedRows({ items }) {
 export function AccountActivity({ account }) {
   const { userId, historyMemory } = useCustomer();
   const scope = account.accountId;
-  const query = useCustomerHistoryInfiniteQuery(
-    { userId, scope, filters: {}, preview: true },
-    { refetchOnMountOrArgChange: true },
-  );
-  const items = query.currentData?.pages[0]?.items.slice(0, 5);
+  const [open, setOpen] = useState(false);
   return (
     <section className="customer-panel">
       <div className="customer-section-heading">
@@ -182,24 +178,38 @@ export function AccountActivity({ account }) {
           Statements
         </Link>
       </Button>
-      {query.error ? (
-        <ReadFailure
-          error={query.error}
-          retry={query.refetch}
-          busy={query.isFetching}
-        />
-      ) : query.isFetching ? (
-        <Skeleton label="Loading activity…" />
-      ) : items?.length ? (
-        <ul className="customer-rows">
-          {items.map((item) => (
-            <TransactionRow key={item.transactionReference} item={item} />
-          ))}
-        </ul>
-      ) : (
-        <p className="muted">No recent account activity.</p>
-      )}
+      <details
+        className="account-preview"
+        onToggle={(event) => setOpen(event.currentTarget.open)}
+      >
+        <summary>Show recent transactions</summary>
+        {open && <AccountPreview scope={scope} userId={userId} />}
+      </details>
     </section>
+  );
+}
+function AccountPreview({ scope, userId }) {
+  const query = useCustomerHistoryInfiniteQuery(
+    { userId, scope, filters: {}, preview: true },
+    { refetchOnMountOrArgChange: true },
+  );
+  const items = query.currentData?.pages[0]?.items.slice(0, 5);
+  return query.error ? (
+    <ReadFailure
+      error={query.error}
+      retry={query.refetch}
+      busy={query.isFetching}
+    />
+  ) : query.isFetching ? (
+    <Skeleton label="Loading activity…" />
+  ) : items?.length ? (
+    <ul className="customer-rows">
+      {items.map((item) => (
+        <TransactionRow key={item.transactionReference} item={item} />
+      ))}
+    </ul>
+  ) : (
+    <p className="muted">No recent account activity.</p>
   );
 }
 

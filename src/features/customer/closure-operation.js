@@ -692,18 +692,22 @@ export function createCustomerClosure({
       const uncertain = before.kind === "unknown";
       await refresh(job, { requestId: record.requestId });
       if (!current(job)) return;
-      const [owned, pending, history] = await Promise.all([
+      const [owned, pending] = await Promise.all([
         readAccount(job, true),
         readClosure(job, "closurePending"),
-        uncertain &&
-          record.operation === "create" &&
-          readClosure(job, "closureHistory", { ...job.arg, status: "" }),
         record.requestId &&
           (before.kind !== "confirmed" || record.operation === "create") &&
           readClosure(job, "closureDetail", exactArg),
       ]);
       if (!current(job) || records.get(accountId) !== record) return;
       if (uncertain && record.operation === "create" && record.body) {
+        // A delayed account invalidation can evict the unsubscribed history
+        // entry. Read recovery evidence after the account refresh settles.
+        const history = await readClosure(job, "closureHistory", {
+          ...job.arg,
+          status: "",
+        });
+        if (!current(job) || records.get(accountId) !== record) return;
         if (
           pending.verified?.totalElements ||
           recent(record, history) ||
