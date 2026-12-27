@@ -507,6 +507,37 @@ it("refuses employee and generic protected instruction writes", async () => {
   expect(calls(accept)).toHaveLength(0);
   expect(calls(moneyRequests)).toHaveLength(0);
 });
+it("replaces only a different domain's completed receipt and ignores its late reconciliation", async () => {
+  const { service, review, handlers, token } = await setup();
+  const refresh = deferred();
+  handlers.set("/customers/me/dashboard", () => refresh.promise);
+  await review();
+  const completing = service.submit(pin);
+  await vi.waitFor(() => expect(service.get().stage).toBe("receipt"));
+  const receipt = service.get();
+  service.create();
+  expect(service.get()).toBe(receipt);
+  service.leave(token);
+  service.enter(Symbol(), schedules);
+  expect(service.get()).toBe(receipt);
+  service.create();
+  const draft = service.get();
+  expect(draft).toMatchObject({
+    stage: "draft",
+    base: schedules,
+    kind: "schedule",
+    version: receipt.version,
+    receipt: null,
+    record: null,
+    source: null,
+    recipient: null,
+    quote: null,
+    warning: false,
+  });
+  refresh.resolve(fail(503, "UNAVAILABLE"));
+  await completing;
+  expect(service.get()).toBe(draft);
+});
 it("retains a single unknown instruction across navigation, locks Pay, and expires recovery at 24 hours", async () => {
   const { service, review, handlers, calls, payments, token, store } =
     await setup();

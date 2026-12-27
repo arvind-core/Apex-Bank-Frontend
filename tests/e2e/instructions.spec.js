@@ -9,6 +9,9 @@ import {
   deferred,
   openSignOut,
   authHandlers,
+  identity,
+  me,
+  sessionToken,
   fillForm,
   originalPassword,
   syntheticId,
@@ -946,5 +949,408 @@ test("late response after logout cannot expose a receipt", async ({
   await button(page, "Sign out").click();
   await expect(page).toHaveURL(/login/);
   gate.resolve();
+  await expect(heading(page, "Request declined")).toHaveCount(0);
+});
+
+async function declineIncoming(page, backend) {
+  const state = setup(backend, money, [request()]);
+  wire(
+    backend,
+    money + "/" + id + "/decline",
+    "POST",
+    null,
+    (route, key) => {
+      state.keys.push(key);
+      state.items = [];
+      state.detail = null;
+      return route.fulfill({ status: 204 });
+    },
+    true,
+  );
+  await page.goto(requests);
+  await button(page, "View details").click();
+  await button(page, "Decline request").click();
+  await button(page, "Decline request").click();
+  await expect(heading(page, "Request declined")).toBeVisible();
+  expect(state.keys).toHaveLength(1);
+}
+
+async function goThroughPay(page, target) {
+  await link(page, "Back to Pay & transfer").click();
+  await link(page, target).click();
+  await expect(heading(page, target)).toBeVisible();
+}
+
+test("a decline receipt allows creating a schedule through Pay", async ({
+  page,
+  backend,
+}) => {
+  setup(backend, scheduled);
+  await declineIncoming(page, backend);
+  await goThroughPay(page, "Scheduled payments");
+  await expect(page.getByText(/No retained instructions/)).toBeVisible();
+  await button(page, "Create schedule").click();
+  await expect(heading(page, "Choose a recipient")).toBeVisible();
+  await expect(button(page, "Verify recipient")).toBeVisible();
+});
+
+test("a decline receipt allows opening a retained schedule", async ({
+  page,
+  backend,
+}) => {
+  setup(backend, scheduled, [schedule()]);
+  await declineIncoming(page, backend);
+  await goThroughPay(page, "Scheduled payments");
+  await button(page, "View details").click();
+  await expect(heading(page, "Scheduled payment details")).toBeVisible();
+  await expect(button(page, "Cancel schedule")).toBeEnabled();
+});
+
+test("visiting the other list and going back preserves the original receipt until an explicit start", async ({
+  page,
+  backend,
+}) => {
+  setup(backend, scheduled);
+  await declineIncoming(page, backend);
+  await goThroughPay(page, "Scheduled payments");
+  await expect(page.getByText(/No retained instructions/)).toBeVisible();
+  await page.goBack();
+  await page.goBack();
+  await expect(heading(page, "Request declined")).toBeVisible();
+  await goThroughPay(page, "Scheduled payments");
+  await button(page, "Create schedule").click();
+  await expect(heading(page, "Choose a recipient")).toBeVisible();
+  await page.goBack();
+  await page.goBack();
+  await expect(page.getByText(/No pending requests/)).toBeVisible();
+  await expect(heading(page, "Request declined")).toHaveCount(0);
+});
+
+async function createSchedule(page, backend, lost = false) {
+  const state = setup(backend, scheduled);
+  verify(backend);
+  const date = iso(86400000).slice(0, 10);
+  const at = date + "T10:30:00+05:30";
+  const body = {
+    sourceAccountId: source,
+    sourceUpiId: custom.upiAddress,
+    recipient: { type: "UPI_ID", value: upiAddress },
+    amount: 9.99,
+    scheduledAt: at,
+  };
+  wire(backend, scheduled + "/quote", "POST", body, (route) =>
+    ok(route, quote()),
+  );
+  wire(
+    backend,
+    scheduled,
+    "POST",
+    { ...body, quoteId, upiPin: pin },
+    (route, key) => {
+      state.keys.push(key);
+      const created = schedule(new Date(at).toISOString());
+      state.items = [created];
+      state.detail = created;
+      if (lost && state.keys.length === 1) return route.abort();
+      return ok(route, created, 201);
+    },
+    true,
+  );
+  await page.goto(schedules);
+  await recipient(page, "schedule");
+  await field(page, "Source account").selectOption(source);
+  await field(page, "Source UPI").selectOption(custom.upiId);
+  await field(page, "Amount (₹)").fill("9.99");
+  await field(page, "Date (IST)").fill(date);
+  await field(page, "Time (IST)").fill("10:30");
+  await button(page, "Review schedule").click();
+  await expect(heading(page, "Review schedule")).toBeVisible();
+  await submit(page, "Confirm schedule");
+  await expect(
+    heading(page, lost ? "Outcome unconfirmed" : "Schedule created"),
+  ).toBeVisible();
+  expect(state.keys).toHaveLength(1);
+  return state;
+}
+
+test("a created schedule allows starting a money request through Pay", async ({
+  page,
+  backend,
+}) => {
+  setup(backend);
+  await createSchedule(page, backend);
+  await goThroughPay(page, "Money requests");
+  await expect(page.getByText(/No pending requests/)).toBeVisible();
+  await button(page, "Request money").click();
+  await expect(heading(page, "Choose a payer")).toBeVisible();
+  await expect(button(page, "Verify payer")).toBeVisible();
+});
+
+async function cancelSchedule(page, backend, lost = false) {
+  const state = setup(backend, scheduled, [schedule()]);
+  wire(backend, scheduled + "/" + id, "DELETE", null, (route) => {
+    if (lost) return route.abort();
+    state.detail = null;
+    state.items = [];
+    return route.fulfill({ status: 204 });
+  });
+  await page.goto(schedules);
+  await button(page, "View details").click();
+  await button(page, "Cancel schedule").click();
+  await button(page, "Cancel schedule").click();
+  await expect(
+    heading(page, lost ? "Cancellation unconfirmed" : "Schedule cancelled"),
+  ).toBeVisible();
+}
+
+test("a cancelled schedule allows opening an incoming request", async ({
+  page,
+  backend,
+}) => {
+  setup(backend, money, [request()]);
+  await cancelSchedule(page, backend);
+  await goThroughPay(page, "Money requests");
+  await button(page, "View details").click();
+  await expect(heading(page, "Request details")).toBeVisible();
+  await expect(button(page, "Accept and pay")).toBeEnabled();
+});
+
+test("a created money request allows starting a schedule", async ({
+  page,
+  backend,
+}) => {
+  setup(backend, scheduled);
+  const state = setup(backend);
+  verify(backend);
+  const snapshot = {
+    ...request(),
+    direction: "OUTGOING",
+    payer: { ...request().payer, displayName: holder, upiAddress },
+    receiver: {
+      displayName: "Me",
+      upiAddress: custom.upiAddress,
+      accountNumber: "001234560001",
+    },
+  };
+  wire(
+    backend,
+    money,
+    "POST",
+    { requesterUpiId: custom.upiId, payerUpiId: upiAddress, amount: 9.99 },
+    (route, key) => {
+      state.keys.push(key);
+      return ok(route, { ...snapshot, remark: null }, 201);
+    },
+    true,
+  );
+  await page.goto(requests);
+  await recipient(page, "request");
+  await field(page, "Receiving UPI").selectOption(custom.upiId);
+  await field(page, "Amount (₹)").fill("9.99");
+  await button(page, "Review request").click();
+  await button(page, "Send request").click();
+  await expect(heading(page, "Request accepted by the bank")).toBeVisible();
+  await goThroughPay(page, "Scheduled payments");
+  await button(page, "Create schedule").click();
+  await expect(heading(page, "Choose a recipient")).toBeVisible();
+  expect(state.keys).toHaveLength(1);
+});
+
+test("a paid request allows an unrelated schedule without another payment", async ({
+  page,
+  backend,
+}) => {
+  setup(backend, scheduled);
+  const state = setup(backend, money, [request()]);
+  const path = money + "/" + id + "/accept";
+  wire(backend, path + "/quote", "POST", { sourceAccountId: source }, (route) =>
+    ok(route, quote()),
+  );
+  wire(
+    backend,
+    path,
+    "POST",
+    { sourceAccountId: source, quoteId, upiPin: pin },
+    (route, key) => {
+      state.keys.push(key);
+      state.items = [];
+      state.detail = null;
+      return ok(route, paid());
+    },
+    true,
+  );
+  await page.goto(requests);
+  await accept(page);
+  await submit(page);
+  await expect(heading(page, "Payment successful")).toBeVisible();
+  await goThroughPay(page, "Scheduled payments");
+  await button(page, "Create schedule").click();
+  await expect(heading(page, "Choose a recipient")).toBeVisible();
+  await expect(page.getByText(paid().transactionId)).toHaveCount(0);
+  expect(state.keys).toHaveLength(1);
+});
+
+test("a dispatched acceptance and its unknown outcome keep schedule actions locked", async ({
+  page,
+  backend,
+}) => {
+  setup(backend, scheduled, [schedule()]);
+  const state = setup(backend, money, [request()]);
+  const path = money + "/" + id + "/accept";
+  const sent = deferred();
+  const release = deferred();
+  wire(backend, path + "/quote", "POST", { sourceAccountId: source }, (route) =>
+    ok(route, quote()),
+  );
+  wire(
+    backend,
+    path,
+    "POST",
+    { sourceAccountId: source, quoteId, upiPin: pin },
+    async (route, key) => {
+      state.keys.push(key);
+      sent.resolve();
+      await release.promise;
+      return route.abort();
+    },
+    true,
+  );
+  await page.goto(requests);
+  await accept(page);
+  await submit(page);
+  await sent.promise;
+  await goThroughPay(page, "Scheduled payments");
+  await expect(button(page, "Create schedule")).toBeDisabled();
+  await expect(button(page, "View details")).toBeDisabled();
+  release.resolve();
+  await link(page, "Return to Money requests").click();
+  await expect(heading(page, "Outcome unconfirmed")).toBeVisible();
+  await goThroughPay(page, "Scheduled payments");
+  await expect(button(page, "Create schedule")).toBeDisabled();
+  await expect(button(page, "View details")).toBeDisabled();
+  await link(page, "Return to Money requests").click();
+  await expect(button(page, "Check/retry same instruction")).toBeEnabled();
+  expect(state.keys).toHaveLength(1);
+});
+
+test("an unknown schedule survives money request navigation and replays with the original key", async ({
+  page,
+  backend,
+}) => {
+  setup(backend, money, [request()]);
+  const state = await createSchedule(page, backend, true);
+  await goThroughPay(page, "Money requests");
+  await expect(button(page, "Request money")).toBeDisabled();
+  await expect(button(page, "View details")).toBeDisabled();
+  await link(page, "Return to Scheduled payments").click();
+  await expect(heading(page, "Outcome unconfirmed")).toBeVisible();
+  await expect(field(page, "Current UPI PIN")).toHaveValue("");
+  await submit(page, "Check/retry same instruction");
+  await expect(heading(page, "Schedule created")).toBeVisible();
+  expect(state.keys).toEqual([state.keys[0], state.keys[0]]);
+  expect(
+    backend.calls.filter((call) => call.path === scheduled + "/quote"),
+  ).toHaveLength(1);
+});
+
+test("an unconfirmed cancellation links back to the schedule and allows a fresh read without another DELETE", async ({
+  page,
+  backend,
+}) => {
+  setup(backend, money, [request()]);
+  await cancelSchedule(page, backend, true);
+  await goThroughPay(page, "Money requests");
+  await expect(
+    page.getByText(/Check the unconfirmed schedule cancellation/),
+  ).toBeVisible();
+  await expect(button(page, "Request money")).toBeDisabled();
+  await expect(button(page, "View details")).toBeDisabled();
+  await link(page, "Return to Scheduled payments").click();
+  await expect(heading(page, "Cancellation unconfirmed")).toBeVisible();
+  await expect(heading(page, "Schedule cancelled")).toHaveCount(0);
+  await button(page, "Back to list").click();
+  await button(page, "View details").click();
+  await expect(heading(page, "Scheduled payment details")).toBeVisible();
+  await expect(button(page, "Cancel schedule")).toBeEnabled();
+  expect(backend.calls.filter((call) => call.method === "DELETE")).toHaveLength(
+    1,
+  );
+  await goThroughPay(page, "Money requests");
+  await button(page, "Request money").click();
+  await expect(heading(page, "Choose a payer")).toBeVisible();
+});
+
+for (const outcome of ["receipt", "instruction"])
+  test(
+    "a different customer cannot recover the previous " +
+      outcome +
+      " after sign-out",
+    async ({ page, backend }) => {
+      if (outcome === "receipt") await declineIncoming(page, backend);
+      else await createSchedule(page, backend, true);
+      authHandlers(backend);
+      await openSignOut(page);
+      await button(page, "Sign out").click();
+      await expect(page).toHaveURL("/login");
+      const next = {
+        ...identity.CUSTOMER,
+        userId: "44444444-4444-4444-8444-444444444444",
+      };
+      backend.handlers.set(me, (route) => ok(route, next));
+      backend.handlers.set("/api/v1/auth/verify-second-factor", (route) =>
+        ok(route, {
+          ...sessionToken(5),
+          status: "AUTHENTICATED",
+          user: { userId: next.userId, role: next.role },
+        }),
+      );
+      wire(backend, money, "GET", null, (route) => ok(route, accountPage([])));
+      wire(backend, scheduled, "GET", null, (route) =>
+        ok(route, accountPage([])),
+      );
+      await fillForm(page, {
+        "User ID": syntheticId,
+        Password: originalPassword,
+      });
+      await field(page, "Password").press("Enter");
+      await typeCode(page);
+      await expect(page).toHaveURL("/customer/dashboard");
+      await link(page, "Money requests").click();
+      await expect(page.getByText(/No pending requests/)).toBeVisible();
+      await expect(button(page, "Request money")).toBeEnabled();
+      await goThroughPay(page, "Scheduled payments");
+      await expect(page.getByText(/No retained instructions/)).toBeVisible();
+      await expect(button(page, "Create schedule")).toBeEnabled();
+      await expect(heading(page, "Request declined")).toHaveCount(0);
+      await expect(button(page, "Check/retry same instruction")).toHaveCount(0);
+      await expect(page.getByText(holder)).toHaveCount(0);
+    },
+  );
+
+test("a delayed refresh failure cannot overwrite a new schedule draft", async ({
+  page,
+  backend,
+}) => {
+  setup(backend, scheduled);
+  const started = deferred();
+  const release = deferred();
+  backend.handlers.set(dashboardApiPath, async (route) => {
+    started.resolve();
+    await release.promise;
+    return ok(route, { code: "UNAVAILABLE" }, 503);
+  });
+  await declineIncoming(page, backend);
+  await started.promise;
+  await goThroughPay(page, "Scheduled payments");
+  await button(page, "Create schedule").click();
+  await field(page, "UPI ID").fill(upiAddress);
+  const response = page.waitForResponse((res) =>
+    res.url().endsWith(dashboardApiPath),
+  );
+  release.resolve();
+  expect((await response).status()).toBe(503);
+  await expect(heading(page, "Choose a recipient")).toBeVisible();
+  await expect(field(page, "UPI ID")).toHaveValue(upiAddress);
+  await expect(page.getByText(/could not be refreshed/)).toHaveCount(0);
   await expect(heading(page, "Request declined")).toHaveCount(0);
 });

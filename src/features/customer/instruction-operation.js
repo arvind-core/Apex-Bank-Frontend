@@ -288,17 +288,23 @@ export function createInstructions(session, immediateLocked) {
     return job;
   }
   function start(kind) {
+    const previous = get();
+    const replaceReceipt =
+      previous.stage === "receipt" && previous.base !== route?.base;
     if (
       !route ||
       !session.active() ||
       immediateLocked() ||
       locked() ||
-      get().stage !== "list" ||
+      job ||
+      (previous.stage !== "list" && !replaceReceipt) ||
       intent
     )
       return false;
     intent = { kind, base: route.base, controller: new AbortController() };
-    publish({ kind, base: route.base });
+    // Replace the completed result only on an explicit start, preserving
+    // the list version and preventing a late refresh from updating this flow.
+    publish({ ...empty, kind, base: route.base });
     return true;
   }
   function create() {

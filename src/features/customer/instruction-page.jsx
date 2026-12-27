@@ -1047,8 +1047,10 @@ function Instructions({ base }) {
   );
   const heading = useRef(null);
   const showing = view.base === base && view.stage !== "list";
+  const cancellationPending = view.stage === "deleteUnknown";
+  const returnToInstruction = service.locked() || cancellationPending;
   const blocked =
-    service.locked() || ["unknown", "submitting"].includes(immediate.stage);
+    returnToInstruction || ["unknown", "submitting"].includes(immediate.stage);
   useLayoutEffect(() => {
     service.enter(token, base);
     return () => service.leave(token);
@@ -1076,13 +1078,15 @@ function Instructions({ base }) {
         <>
           {blocked && (
             <p role="status">
-              Check your previous instruction before continuing.{" "}
+              {cancellationPending
+                ? "Check the unconfirmed schedule cancellation before continuing."
+                : "Check your previous instruction before continuing."}{" "}
               <Link
                 className="text-link"
-                to={service.locked() ? path(view.base) : payPath}
+                to={returnToInstruction ? path(view.base) : payPath}
               >
                 Return to{" "}
-                {service.locked() ? title(view.base) : "Pay & transfer"}
+                {returnToInstruction ? title(view.base) : "Pay & transfer"}
               </Link>
             </p>
           )}
