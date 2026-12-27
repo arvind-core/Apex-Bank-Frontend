@@ -18,6 +18,7 @@ import {
 } from "../../../tests/fixtures";
 import { createCustomerPayments } from "./payment-operation";
 import { beneficiaryApi } from "./beneficiary-queries";
+import { customerApi } from "./queries";
 
 const sourceAccountId = accountId(1);
 const quoteId = accountId(2);
@@ -266,6 +267,71 @@ it("retires an unconfirmed OTP completion when the proof is lost on navigation",
   expect(service.get().recoverable).toBe(false);
   await service.submit(pin);
   expect(calls(final)).toHaveLength(2);
+});
+
+it("keeps the same intent after an interrupted resend even when the old code and quote expire", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "performance"] });
+  const { service, handlers, calls, review } = await setup();
+  await review();
+  handlers.set(final, () => ok(pending(), 202));
+  await service.submit(pin);
+  vi.advanceTimersByTime(6000);
+  handlers.set(final, () => fail("NETWORK"));
+  await service.submit(pin);
+  expect(calls(final)).toHaveLength(2);
+  vi.setSystemTime(Date.now() + 65000);
+  service.check();
+  service.choose("ACCOUNT_IFSC", route);
+  expect(service.get().stage).toBe("unknown");
+  expect(service.get().recoverable).toBe(true);
+  handlers.delete(final);
+  await service.submit(pin);
+  expect(service.get().stage).toBe("receipt");
+  const [first, resend, retry] = calls(final);
+  expect(retry.headers).toEqual(first.headers);
+  expect(resend.headers).toEqual(first.headers);
+  expect(retry.body).toEqual(first.body);
+});
+
+it("refreshes all loaded account pages with the original filter after a payment", async () => {
+  const { service, store, handlers, calls, review } = await setup();
+  const list = customerApi.endpoints.customerAccounts;
+  const arg = { userId: customer.userId, status: "ACTIVE", version: 3 };
+  handlers.set("/accounts", ({ params }) =>
+    ok(
+      accountPage(
+        params.page === 0
+          ? Array.from({ length: 20 }, (_, i) => accountDetail(i + 1))
+          : [accountDetail(21)],
+        params.page,
+        21,
+      ),
+    ),
+  );
+  const subscription = store.dispatch(list.initiate(arg));
+  await subscription;
+  await store.dispatch(list.initiate(arg, { direction: "forward" }));
+  await review();
+  await service.submit(pin);
+  expect(calls("/accounts").map((call) => call.params)).toEqual(
+    [0, 1, 0, 1].map((page) => ({ page, pageSize: 20, status: "ACTIVE" })),
+  );
+  expect(list.select(arg)(store.getState()).data.pageParams).toEqual([0, 1]);
+  subscription.unsubscribe();
+});
+
+it("terminates an unauthorized write without renewing or replaying it", async () => {
+  const { service, handlers, calls, review, store } = await setup();
+  await review();
+  handlers.set(final, () => ({
+    ...fail(401, "AUTHENTICATION_REQUIRED"),
+    invalidBearer: true,
+  }));
+  await service.submit(pin);
+  expect(calls(final)).toHaveLength(1);
+  expect(calls("/auth/refresh")).toHaveLength(1);
+  expect(store.getState().auth.status).toBe("signed-out");
+  expect(service.get().recipient).toBeNull();
 });
 
 it("invalidates all pending work on session loss and suppresses a late receipt", async () => {

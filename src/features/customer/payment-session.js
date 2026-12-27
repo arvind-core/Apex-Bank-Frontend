@@ -54,7 +54,8 @@ export const message = (error) =>
   Object.hasOwn(errors, error?.code)
     ? errors[error.code]
     : apiError(error?.status ?? "INVALID_RESPONSE").message;
-export const refused = (error) => error?.status >= 400 && error.status < 500;
+export const refused = (error) =>
+  [400, 403, 404, 409, 422, 429].includes(error?.status);
 export function createPaymentSession() {
   let scope;
   const waits = new Map();

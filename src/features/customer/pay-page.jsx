@@ -49,30 +49,47 @@ const methods = {
 const time = (value) => formatBankDate(value, { seconds: true }) + " IST";
 function AccountSelect({ form, accounts, destination, disabled, exclude }) {
   const field = destination ? "destinationAccountId" : "sourceAccountId";
+  const selected = useWatch({ control: form.control, name: field });
+  const eligible = accounts.filter((account) => account.accountId !== exclude);
+  const missing =
+    selected &&
+    !disabled &&
+    !eligible.some((account) => account.accountId === selected);
   return (
     <Field
       label={destination ? "Destination account" : "Source account"}
-      error={form.formState.errors[field]?.message}
+      error={
+        missing
+          ? "This account is no longer available. Choose another account."
+          : form.formState.errors[field]?.message
+      }
     >
-      <select className="input" {...form.register(field)} disabled={disabled}>
+      <select
+        className="input"
+        {...form.register(field)}
+        disabled={disabled}
+        value={missing ? "" : (selected ?? "")}
+      >
         <option value="">Select an account</option>
-        {accounts
-          .filter((account) => account.accountId !== exclude)
-          .map((account) => (
-            <option key={account.accountId} value={account.accountId}>
-              {upiAccountLabel(account)}
-            </option>
-          ))}
+        {eligible.map((account) => (
+          <option key={account.accountId} value={account.accountId}>
+            {upiAccountLabel(account)}
+          </option>
+        ))}
       </select>
     </Field>
   );
 }
 
 function AccountOptions({ query, accounts, own }) {
+  const refresh = () => query.refetch({ refetchCachedPages: true });
   return (
     <>
       <div className="customer-actions">
-        <Refresh query={query} label="Refresh accounts" />
+        <Refresh
+          query={{ ...query, refetch: refresh }}
+          label="Refresh accounts"
+        />
         {query.hasNextPage && (
           <ReadButton
             busy={query.isFetching}
@@ -88,7 +105,7 @@ function AccountOptions({ query, accounts, own }) {
         <ReadFailure
           error={query.error}
           busy={query.isFetching}
-          retry={query.refetch}
+          retry={refresh}
         />
       )}
       {!query.error && !query.isFetching && accounts.length < (own ? 2 : 1) && (
@@ -112,7 +129,17 @@ function OwnRecipient({ payments, query, accounts, busy, back }) {
   return (
     <form
       className="payment-form"
-      onSubmit={form.handleSubmit((values) => payments.verify(values))}
+      onSubmit={form.handleSubmit((values) => {
+        if (
+          !busy &&
+          !query.isFetching &&
+          !query.error &&
+          accounts.some(
+            (account) => account.accountId === values.destinationAccountId,
+          )
+        )
+          void payments.verify(values);
+      })}
     >
       <AccountOptions {...{ query, accounts }} own />
       <AccountSelect
@@ -249,7 +276,12 @@ function Amount({ view, payments, query, accounts, back, ready }) {
         <div className="customer-actions">
           <Button
             type="submit"
-            disabled={disabled || !ready || !accounts.length}
+            disabled={
+              disabled ||
+              !ready ||
+              !accounts.length ||
+              Boolean(source && !account)
+            }
           >
             {busy ? "Checking fee…" : "Review payment"}
           </Button>

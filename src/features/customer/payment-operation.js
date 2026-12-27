@@ -76,19 +76,17 @@ async function refreshPayment(active, body) {
     body.sourceAccountId,
     ...(body.destinationAccountId ? [body.destinationAccountId] : []),
   ];
-  const lists = customerApi.util
-    .selectCachedArgsForQuery(store.getState(), "customerAccounts")
-    .filter((arg) => arg.userId === userId);
-  await refreshCustomerReads(store, userId, { payment: true, accountIds });
+  const lists = await refreshCustomerReads(store, userId, {
+    paymentSignal: signal,
+    accountIds,
+  });
   if (signal.aborted) return false;
   const results = await Promise.all([
     freshCustomerSnapshot(store, "customerDashboard", { userId }, signal, true),
     ...accountIds.map((id) => accountRead(active, id, signal, true)),
-    ...lists.map((arg) =>
-      freshCustomerSnapshot(store, "customerAccounts", arg, signal, true),
-    ),
+    ...lists,
   ]);
-  return results.every((result) => result.data);
+  return results.every((result) => result?.data && !result.error);
 }
 
 export function createCustomerPayments() {
@@ -211,7 +209,11 @@ export function createCustomerPayments() {
       recovering ? intent.first : intent.quote?.end,
       intent.proof?.end,
     ];
-    if (!job?.dispatched && ends.some((end) => end && !beforeEnd(end, now))) {
+    if (
+      !job?.dispatched &&
+      !recovering &&
+      ends.some((end) => end && !beforeEnd(end, now))
+    ) {
       clear(expired, "expired");
       return;
     }
@@ -369,7 +371,12 @@ export function createCustomerPayments() {
     if (!valid(work)) return;
     job = null;
     if (!recipient) {
-      if (error?.status === 403) return reject(message(error));
+      if (error?.status === 403 || saved)
+        return reject(
+          error
+            ? message(error)
+            : "The saved beneficiary changed. Check the current details before paying.",
+        );
       clear(
         error
           ? message(error)
@@ -422,7 +429,11 @@ export function createCustomerPayments() {
           target.data.maskedAccountNumber !== recipient.maskedAccountNumber ||
           target.data.branch.ifsc !== recipient.ifsc))
     )
-      return reject(unavailable);
+      return reject(
+        source.error || target?.error
+          ? message(source.error ?? target.error)
+          : unavailable,
+      );
     if (saved && !sameBeneficiary(saved, target.data))
       return reject(
         "The beneficiary changed or is unavailable. Check the current list and verify again.",
@@ -535,10 +546,13 @@ export function createCustomerPayments() {
     return intent === work.intent && session.active() === work.active;
   }
   function unknown(error, conflict = false) {
+    // A lost resend response may have replaced the old email challenge.
+    // Its deadline cannot release an unresolved financial instruction.
+    if (!intent.proof?.verified) intent.proof = null;
     intent.conflict = conflict;
     publish({
       stage: "unknown",
-      error: error || uncertain,
+      error: error ? uncertain + " " + error : uncertain,
       recoverable: canReplay(),
       retryAt: submitWait(),
       challenge: null,

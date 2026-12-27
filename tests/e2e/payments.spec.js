@@ -1040,3 +1040,122 @@ test("leaving a dispatched payment blocks new intents until a receipt arrives", 
   await expect(page.getByText(reference)).toBeVisible();
   expect(state.keys).toHaveLength(1);
 });
+
+test("an interrupted resend keeps the original payment locked beyond the code and quote deadlines", async ({
+  page,
+  backend,
+}) => {
+  ledger(backend);
+  const state = transfer(backend, "UPI", { otp: true });
+  await page.clock.install({ time: Date.now() });
+  await review(page, "UPI");
+  await confirm(page, "UPI");
+  await expect(page.getByLabel("Email verification code")).toBeVisible();
+  await page.clock.fastForward(61000);
+  state.handler = (route) => route.abort("failed");
+  await page.getByLabel("Current UPI PIN").fill(pin);
+  await button(page, "Request email code again").click();
+  await expect(button(page, "Check/retry same payment")).toBeVisible();
+  await page.clock.fastForward(185000);
+  await expect(button(page, "Check/retry same payment")).toBeVisible();
+  await expect(button(page, "UPI ID")).toHaveCount(0);
+  expect(state.keys).toHaveLength(2);
+  state.handler = (route) => ok(route, state.receipt, 201);
+  await page.getByLabel("Current UPI PIN").fill(pin);
+  await button(page, "Check/retry same payment").click();
+  await expect(page.getByText(reference)).toBeVisible();
+  expect(state.keys).toHaveLength(3);
+  expect(new Set(state.keys).size).toBe(1);
+});
+
+test("refresh keeps a selected later-page account until the bank removes it", async ({
+  page,
+  backend,
+}) => {
+  const state = ledger(
+    backend,
+    Array.from({ length: 21 }, (_, i) => i + 1),
+  );
+  await page.goto(pay);
+  await button(page, "Own accounts").click();
+  await button(page, "Load more accounts").click();
+  const destination = page.getByLabel("Destination account");
+  await destination.selectOption(accountId(21));
+  await button(page, "Refresh accounts").click();
+  await expect(destination).toBeEnabled();
+  await expect(destination).toHaveValue(accountId(21));
+  state.rows.pop();
+  await button(page, "Refresh accounts").click();
+  await expect(page.getByText(/account is no longer available/)).toBeVisible();
+  await expect(destination).toHaveValue("");
+  await destination.selectOption(other);
+  await button(page, "Verify recipient").click();
+  await expect(page.getByLabel("Source account")).toBeVisible();
+});
+
+test("a verified OTP proof expires before any new submission", async ({
+  page,
+  backend,
+}) => {
+  ledger(backend);
+  const state = transfer(backend, "PHONE", { otp: true });
+  await page.clock.install({ time: Date.now() });
+  await review(page, "PHONE");
+  await confirm(page, "PHONE");
+  await page.getByLabel("Email verification code").fill(code);
+  await button(page, "Verify email code").click();
+  await expect(page.getByText("Email verified", { exact: true })).toBeVisible();
+  await page.getByLabel("Current UPI PIN").fill(pin);
+  await page.clock.fastForward(125000);
+  await expect(page.getByText(/review expired/)).toBeVisible();
+  await expect(page.getByLabel("Current UPI PIN")).toHaveCount(0);
+  expect(state.keys).toHaveLength(1);
+});
+
+test("bank changes to the saved beneficiary during review block the quote", async ({
+  page,
+  backend,
+}) => {
+  const state = ledger(backend);
+  state.items = [item];
+  transfer(backend, "ACCOUNT_IFSC", { saved: true });
+  await page.goto(saved);
+  await button(page, "Pay").click();
+  await expect(page.getByLabel("Source account")).toBeVisible();
+  state.items = [{ ...item, recipient: { ...recipient, ifsc: "APEX0000123" } }];
+  await fillPayment(page, "ACCOUNT_IFSC", true);
+  await expect(
+    page.getByText(/beneficiary changed or is unavailable/),
+  ).toBeVisible();
+  expect(backend.calls.some((call) => call.path.endsWith("/quote"))).toBe(
+    false,
+  );
+});
+
+test("a locked PIN honors the bank wait across UPI and mobile payments", async ({
+  page,
+  backend,
+}) => {
+  ledger(backend);
+  const state = transfer(backend, "UPI");
+  state.handler = (route) =>
+    ok(route, { code: "UPI_PIN_TEMPORARILY_BLOCKED" }, 429, {
+      "Retry-After": "60",
+    });
+  await page.clock.install({ time: Date.now() });
+  await review(page, "UPI");
+  await confirm(page, "UPI");
+  await expect(page.getByText(/temporarily blocked/)).toBeVisible();
+  await expect(button(page, "Confirm payment")).toBeDisabled();
+  await button(page, "Start again").click();
+  const mobile = transfer(backend, "PHONE");
+  await button(page, "Mobile number").click();
+  await page.getByLabel("Mobile number").fill(methods.PHONE.verify.phoneNumber);
+  await button(page, "Verify recipient").click();
+  await review(page, "PHONE", true);
+  await expect(button(page, "Confirm payment")).toBeDisabled();
+  await page.clock.fastForward(61000);
+  await confirm(page, "PHONE");
+  await expect(page.getByText(reference)).toBeVisible();
+  expect(mobile.keys).toHaveLength(1);
+});

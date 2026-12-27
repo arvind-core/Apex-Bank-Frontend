@@ -304,7 +304,7 @@ export function refreshCustomerReads(
     branches,
     upiWrite = false,
     lifecycleExpirySignal,
-    payment = false,
+    paymentSignal,
   } = {},
 ) {
   const { dispatch, getState } = store;
@@ -313,14 +313,14 @@ export function refreshCustomerReads(
     ["customerAccounts", tag("CustomerAccounts", userId)],
   ];
   if (
-    !payment &&
+    !paymentSignal &&
     customerApi.endpoints.customerUpis &&
     !coolingDown(cachedError(getState, "customerUpis", { userId }))
   )
     targets.push(["customerUpis", tag("CustomerUpis", userId)]);
   // Preserve an outstanding server wait period across route changes.
   if (
-    !payment &&
+    !paymentSignal &&
     !upiWrite &&
     !coolingDown(cachedError(getState, "customerAccountTypes", { userId }))
   )
@@ -335,8 +335,9 @@ export function refreshCustomerReads(
       "customerAccountDetails",
       detailTag({ userId, accountId: id }),
     ]);
+  const pageSignal = paymentSignal ?? lifecycleExpirySignal;
   const tags = targets.flatMap(([endpoint, target]) =>
-    lifecycleExpirySignal && endpoint === "customerAccounts" ? [] : [target],
+    pageSignal && endpoint === "customerAccounts" ? [] : [target],
   );
   const tagged = new Set(
     customerApi.util
@@ -344,6 +345,7 @@ export function refreshCustomerReads(
       .map(({ queryCacheKey }) => queryCacheKey),
   );
   const aborted = [];
+  const pageReads = [];
   for (const endpoint of new Set(targets.map(([name]) => name))) {
     const args = customerApi.util.selectCachedArgsForQuery(
       getState(),
@@ -361,11 +363,11 @@ export function refreshCustomerReads(
       const pending = dispatch(
         customerApi.util.getRunningQueryThunk(endpoint, arg),
       );
-      if (lifecycleExpirySignal && endpoint === "customerAccounts") {
+      if (pageSignal && endpoint === "customerAccounts") {
         const query = customerApi.endpoints.customerAccounts;
         const refreshPages = () => {
           if (
-            lifecycleExpirySignal.aborted ||
+            pageSignal.aborted ||
             query.select(arg)(getState()).isUninitialized
           )
             return;
@@ -380,8 +382,9 @@ export function refreshCustomerReads(
         if (pending) {
           pending.abort();
           aborted.push(pending);
-          void pending.then(refreshPages);
-        } else void refreshPages();
+        }
+        const refreshed = pending ? pending.then(refreshPages) : refreshPages();
+        if (paymentSignal) pageReads.push(refreshed);
         continue;
       }
       if (!pending) continue;
@@ -409,7 +412,7 @@ export function refreshCustomerReads(
     }
   }
   dispatch(customerApi.util.invalidateTags(tags));
-  return Promise.all(aborted);
+  return paymentSignal ? Promise.all(pageReads) : Promise.all(aborted);
 }
 
 export { customerApi };
