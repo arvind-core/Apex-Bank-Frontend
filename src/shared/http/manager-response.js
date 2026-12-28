@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { isProduct, validPage } from "./manager-paths";
+import { productRead, productReceipt } from "./manager-products";
 import { apiPrefix, isCanonicalUuid } from "./paths";
 import {
   activityTypes,
@@ -21,20 +23,43 @@ const moneyFields = new Set([
   "amount",
   "previousPosition",
   "resultingPosition",
+  "requestedAmount",
+  "approvedAmount",
+  "requestedLimit",
+  "approvedLimit",
+  "previousLimit",
+  "minimumAmount",
+  "maximumAmount",
+  "overdueFee",
+  "processingFee",
+  "netProceeds",
+  "regularEmi",
+  "finalEmi",
+  "totalInterest",
+  "totalInstallmentsPayable",
 ]);
 
 // The bank stores NUMERIC(19,2). Expand source notation without rounding.
-function decimal(source) {
+const rateFields = new Set([
+  "annualInterestRate",
+  "processingFeeRate",
+  "earlyClosureFeeRate",
+]);
+function decimal(source, scale) {
   const [, sign, whole, fraction = "", exponent = "0"] =
     /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(source) ?? [];
   if (!whole || source.length > 100 || Math.abs(Number(exponent)) > 100)
     throw new TypeError("Invalid bank amount");
   const digits = whole + fraction;
   const first = digits.search(/[1-9]/);
-  if (first === -1) return "0.00";
+  if (first === -1) return "0." + "0".repeat(scale);
   const significant = digits.slice(first).replace(/0+$/, "");
   const position = whole.length + Number(exponent) - first;
-  if (position > 17 || position < -1 || significant.length - position > 2)
+  if (
+    position > 17 ||
+    position < 1 - scale ||
+    significant.length - position > scale
+  )
     throw new TypeError("Invalid bank amount");
   const left =
     position <= 0 ? "0" : significant.slice(0, position).padEnd(position, "0");
@@ -42,17 +67,19 @@ function decimal(source) {
     position < 0
       ? "0".repeat(-position) + significant
       : significant.slice(position);
-  return sign + left + "." + right.padEnd(2, "0");
+  return sign + left + "." + right.padEnd(scale, "0");
 }
 
 export function readManagerJson(source) {
   try {
     if (typeof source !== "string") return undefined;
     return JSON.parse(source, (key, value, context) => {
-      if (moneyFields.has(key)) {
+      if (moneyFields.has(key) || rateFields.has(key)) {
+        if (value === null && ["approvedAmount", "approvedLimit"].includes(key))
+          return null;
         if (typeof value !== "number" || typeof context?.source !== "string")
           throw new TypeError("Expected numeric bank amount");
-        return decimal(context.source);
+        return decimal(context.source, rateFields.has(key) ? 4 : 2);
       }
       if (
         typeof value === "number" &&
@@ -297,19 +324,6 @@ const range = (row) => timeKey(row.createdAt) < timeKey(row.validTill);
 const validTotals = (value) =>
   Object.values(value.countsByType).reduce((sum, n) => sum + BigInt(n), 0n) ===
   BigInt(value.totalPending);
-const validPage = (value, params) => {
-  const page = params?.page ?? 0;
-  const size = params?.pageSize ?? 20;
-  const total = BigInt(value.totalElements);
-  const remaining = total - BigInt(page) * BigInt(size);
-  return (
-    value.page === page &&
-    value.pageSize === size &&
-    BigInt(value.totalPages) === (total + BigInt(size - 1)) / BigInt(size) &&
-    value.items.length ===
-      (remaining < 0n ? 0 : remaining > size ? size : Number(remaining))
-  );
-};
 const workKey = (row) => row.type + "/" + row.requestId;
 const workStatus = (row) =>
   row.type === "BRANCH_TRANSFER"
@@ -448,6 +462,7 @@ function matchingRows(rows, section, branchId, params) {
 
 export function normalizeManagerRead(spec, raw, params) {
   const { branch: branchId, section, id: resourceId } = spec;
+  if (isProduct(section)) return productRead(spec, raw, params);
   const schema =
     section === "assignments"
       ? assignments
@@ -546,6 +561,8 @@ export function normalizeManagerRead(spec, raw, params) {
 
 export function normalizeManagerReceipt(write, raw, proposal, body, serverAt) {
   const { id: resourceId, section, branch: branchId, operation } = write;
+  if (isProduct(section))
+    return productReceipt(write, raw, proposal, body, serverAt);
   const parsed = (section === "accounts" ? state : details[section]).safeParse(
     raw,
   );

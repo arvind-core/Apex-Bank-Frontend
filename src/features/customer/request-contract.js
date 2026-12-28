@@ -1,15 +1,16 @@
+import {
+  parseNotice as parseSharedNotice,
+  page,
+} from "@/shared/http/notifications";
 import { z } from "zod";
 import { apiPrefix, isCanonicalUuid } from "@/shared/http/paths";
 import { uuid } from "@/shared/http/payment-paths";
 import { utc, instantKey } from "@/shared/http/history-paths";
 import {
-  count,
   requestTypes,
+  text,
   requestStatuses,
   pendingStagesByType,
-  notificationTypes,
-  priorities,
-  text,
 } from "@/shared/http/self-service";
 import {
   profileChangePath,
@@ -167,35 +168,9 @@ export function noticeLink(path) {
     ? historyPath
     : null;
 }
-const notice = z.strictObject({
-  id: uuid,
-  priority: z.enum(priorities),
-  read: z.boolean(),
-  type: z.enum(notificationTypes),
-  title: text(100),
-  message: text(300),
-  createdAt: utc,
-  validUntil: utc,
-  deepLink: z.string().max(512).nullable(),
-});
 export function parseNotice(data, id) {
-  const parsed = notice.safeParse(data);
-  if (
-    !parsed.success ||
-    (id && parsed.data.id !== id) ||
-    instantKey(parsed.data.createdAt) >= instantKey(parsed.data.validUntil)
-  )
-    return null;
-  const { deepLink, ...row } = parsed.data;
-  return { ...row, to: noticeLink(deepLink) };
+  return parseSharedNotice(data, id, noticeLink);
 }
-const page = z.strictObject({
-  items: z.array(z.unknown()).max(100),
-  page: count,
-  pageSize: count,
-  totalElements: count,
-  totalPages: count,
-});
 export function parsePage(data, params, requests) {
   const parsed = page.safeParse(data);
   if (!parsed.success) return null;

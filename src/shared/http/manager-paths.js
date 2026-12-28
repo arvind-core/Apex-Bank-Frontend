@@ -1,3 +1,5 @@
+import { loanStatuses, principal } from "./loan-paths";
+import { positive } from "./payment-paths";
 import { isCanonicalUuid } from "./paths";
 
 export const assignedBranchesPath = "/manager/branches";
@@ -19,6 +21,33 @@ export const reviewSections = [
   workSections.BRANCH_TRANSFER,
 ];
 export const reviewStatuses = ["PENDING", "APPROVED", "REJECTED"];
+export const loan = workSections.LOAN_APPLICATION;
+export const cardApplication = workSections.CREDIT_CARD_APPLICATION;
+export const creditLimit = workSections.CREDIT_CARD_LIMIT;
+export const debitLimit = workSections.DEBIT_CARD_LIMIT;
+export const funding = "funding-requests";
+const limitStatuses = [...reviewStatuses, "EXPIRED", "INVALIDATED"];
+export const productStatuses = {
+  [loan]: loanStatuses,
+  [cardApplication]: ["APPLICATION", "APPROVED", "REJECTED", "EXPIRED"],
+  [creditLimit]: limitStatuses,
+  [debitLimit]: limitStatuses,
+  [funding]: reviewStatuses,
+};
+export const isProduct = (section) => Object.hasOwn(productStatuses, section);
+export const reviewPending = (section) =>
+  section === loan
+    ? "PENDING_REVIEW"
+    : section === cardApplication
+      ? "APPLICATION"
+      : "PENDING";
+export const pageLimit = (section) =>
+  section === "account-closure-requests" ||
+  (isProduct(section) && section !== loan && section !== funding)
+    ? 2147483647
+    : reviewSections.includes(section) || section === loan
+      ? 10000
+      : 1000;
 export const transferStatuses = [
   "PENDING_CURRENT_BRANCH_APPROVAL",
   "PENDING_DESTINATION_BRANCH_APPROVAL",
@@ -75,6 +104,27 @@ const managerErrorCodes = new Set([
   "BRANCH_TRANSFER_SHARED_MANAGER",
   "IDEMPOTENCY_KEY_REQUIRED",
   "IDEMPOTENCY_KEY_CONFLICT",
+  "IDEMPOTENCY_CONFLICT",
+  "INSUFFICIENT_BRANCH_FUNDS",
+  "LOAN_APPLICATION_ALREADY_RESOLVED",
+  "LOAN_APPLICATION_NOT_FOUND",
+  "LOAN_APPROVAL_POLICY_CONFLICT",
+  "LOAN_AMOUNT_OUT_OF_RANGE",
+  "LOAN_INSTALLMENTS_INFEASIBLE",
+  "LOAN_TENURE_OUT_OF_RANGE",
+  "LOAN_PRODUCT_NOT_AVAILABLE",
+  "LOAN_NOT_ELIGIBLE",
+  "INVALID_PAYMENT_ACCOUNT",
+  "CREDIT_CARD_APPLICATION_EXPIRED",
+  "CREDIT_CARD_APPLICATION_NOT_FOUND",
+  "CARD_LIMIT_REQUEST_NOT_FOUND",
+  "CARD_STATE_CHANGED",
+  "CARD_NOT_ACTIVE",
+  "CARD_NOT_ELIGIBLE",
+  "INVALID_CARD_LIMIT",
+  "BRANCH_FUNDING_PENDING",
+  "BRANCH_FUNDING_REQUEST_NOT_FOUND",
+  "BRANCH_FUNDING_AMOUNT_OUT_OF_RANGE",
 ]);
 export const managerErrorCode = (code) =>
   managerErrorCodes.has(code) ? code : undefined;
@@ -126,7 +176,31 @@ export const customerSearch = (q) =>
   [...q].length <= 100 &&
   !control.test(q) &&
   !/[\uD800-\uDFFF]/u.test(q);
+const productFilters = {
+  customerId: isCanonicalUuid,
+  from: instant,
+  until: instant,
+  sort: order("createdAt", "validTill"),
+};
+const limitFilters = { ...productFilters, cardId: isCanonicalUuid };
 const filters = {
+  [loan]: {
+    ...productFilters,
+    loanProductId: isCanonicalUuid,
+    status: choices(...loanStatuses),
+  },
+  [cardApplication]: {
+    ...productFilters,
+    status: choices(...productStatuses[cardApplication]),
+  },
+  [creditLimit]: { ...limitFilters, status: choices(...limitStatuses) },
+  [debitLimit]: { ...limitFilters, status: choices(...limitStatuses) },
+  [funding]: {
+    from: date,
+    to: date,
+    status: choices(...reviewStatuses),
+    sort: order("createdAt"),
+  },
   "work-queue": { type: choices(...Object.keys(workSections)) },
   customers: { q: customerSearch, sort: order("displayName") },
   "customer-activity": {
@@ -170,12 +244,7 @@ const fields = (value, names) =>
 export function managerFilters(section, params) {
   if (params === undefined) return true;
   if (!Object.hasOwn(filters, section) || !record(params)) return false;
-  const maxPage =
-    section === "account-closure-requests"
-      ? 2147483647
-      : reviewSections.includes(section)
-        ? 10000
-        : 1000;
+  const maxPage = pageLimit(section);
   const checks = {
     ...filters[section],
     page: (n) => integer(n, maxPage),
@@ -185,9 +254,10 @@ export function managerFilters(section, params) {
     Object.entries(params).every(
       ([key, value]) => Object.hasOwn(checks, key) && checks[key](value),
     ) &&
+    (!params.from || !params.to || params.from <= params.to) &&
     (params.from === undefined ||
       params.until === undefined ||
-      (section === "profile-change-requests"
+      (section === "profile-change-requests" || isProduct(section)
         ? exactInstant(params.from) < exactInstant(params.until)
         : params.from <= params.until))
   );
@@ -239,7 +309,9 @@ export function managerRead({
   if (isCanonicalUuid(id) && params === undefined) {
     if (
       nested === undefined &&
-      (section === "customers" || reviewSections.includes(section))
+      (section === "customers" ||
+        reviewSections.includes(section) ||
+        isProduct(section))
     )
       return { branch, section, id };
     if (section === "customers" && nested === "accounts")
@@ -280,10 +352,18 @@ export function managerWrite({
     role !== "manager" ||
     base !== "branches" ||
     !isCanonicalUuid(branch) ||
-    !isCanonicalUuid(id) ||
+    (section !== funding && !isCanonicalUuid(id)) ||
     extra !== undefined
   )
     return null;
+  if (isProduct(section)) {
+    if (!productBody(section, body)) return null;
+    if (section === funding)
+      return id === undefined && operation === undefined
+        ? { branch, section, operation: "create" }
+        : null;
+    return operation === "decision" ? { branch, section, id, operation } : null;
+  }
   if (section === "accounts") {
     if (operation === "reactivation" && body === undefined)
       return { branch, section, id, operation };
@@ -317,4 +397,63 @@ export function managerWrite({
   )
     return null;
   return { branch, section, id, operation };
+}
+
+export function productBody(section, body) {
+  if (
+    !isProduct(section) ||
+    !record(body) ||
+    Object.values(body).some((value) => value === undefined)
+  )
+    return false;
+  const reason = body.reason;
+  if (
+    reason !== undefined &&
+    (!plainReason(reason, true) ||
+      reason.trim() !== reason ||
+      (section === loan && reason.length > 300))
+  )
+    return false;
+  if (section === funding)
+    return (
+      fields(body, ["requestedAmount", "reason"]) &&
+      positive.safeParse(body.requestedAmount).success
+    );
+  if (!fields(body, ["decision", "reason", "approvedAmount", "approvedLimit"]))
+    return false;
+  const { decision } = body;
+  if (decision === "REJECT")
+    return (
+      !Object.hasOwn(body, "approvedAmount") &&
+      !Object.hasOwn(body, "approvedLimit") &&
+      (section !== loan || !!reason)
+    );
+  if (section === loan)
+    return (
+      !Object.hasOwn(body, "approvedLimit") &&
+      (decision === "APPROVE"
+        ? !Object.hasOwn(body, "approvedAmount")
+        : decision === "APPROVE_WITH_DIFFERENT_AMOUNT" &&
+          principal.safeParse(body.approvedAmount).success)
+    );
+  if (decision !== "APPROVE" || Object.hasOwn(body, "approvedAmount"))
+    return false;
+  return section === cardApplication
+    ? !Object.hasOwn(body, "approvedLimit")
+    : positive.safeParse(body.approvedLimit).success;
+}
+
+// Check counts against the actual offset without overflowing safe integers.
+export function validPage(value, params) {
+  const page = params?.page ?? 0;
+  const size = params?.pageSize ?? 20;
+  const total = BigInt(value.totalElements);
+  const remaining = total - BigInt(page) * BigInt(size);
+  return (
+    value.page === page &&
+    value.pageSize === size &&
+    BigInt(value.totalPages) === (total + BigInt(size - 1)) / BigInt(size) &&
+    value.items.length ===
+      (remaining < 0n ? 0 : remaining > size ? size : Number(remaining))
+  );
 }

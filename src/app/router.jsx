@@ -63,6 +63,7 @@ const PayPage = defer(customer, "PayPage");
 const BeneficiariesPage = defer(customer, "BeneficiariesPage");
 const ManagerDashboard = defer(manager, "Dashboard");
 const ManagerBranchPage = defer(manager, "ManagerBranchPage");
+const ManagerInbox = defer(manager, "ManagerInbox");
 const AdminDashboard = defer(admin, "Dashboard");
 
 export function buildRoutes({ theme, session, assignmentSource, avatar }) {
@@ -327,6 +328,13 @@ export function buildRoutes({ theme, session, assignmentSource, avatar }) {
         ]),
         roleRoute("MANAGER", "employee", ManagerWorkspace, [
           page("dashboard", ManagerDashboard, "Dashboard", "Manager dashboard"),
+          page("notifications", ManagerInbox, "Notifications", "Notifications"),
+          page(
+            "notifications/:notificationId",
+            ManagerInbox,
+            "Notification",
+            "Notification",
+          ),
           ...Object.entries(managerSections).map(([path, title]) =>
             page("branches/:branchId/" + path, ManagerBranchPage, title, title),
           ),

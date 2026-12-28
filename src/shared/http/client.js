@@ -1,7 +1,9 @@
+import { noticeRequest } from "./notifications";
 import { takeManagerPermit } from "@/app/session/manager";
 import {
   isManagerApi,
   managerErrorCode,
+  funding,
   managerRead,
   managerWrite,
 } from "./manager-paths";
@@ -270,11 +272,15 @@ export function createTransport(
     const payment = isPaymentApi(path);
     const args = { path, method, body, params, headers, responseMedia };
     const manager = isManagerApi(path);
+    const managerPost = manager && managerWrite(args);
+    const managerAmount =
+      managerPost &&
+      ["approvedAmount", "approvedLimit", "requestedAmount"].find((field) =>
+        Object.hasOwn(body ?? {}, field),
+      );
     if (
       manager &&
-      (role !== "MANAGER" ||
-        !credential ||
-        !(managerRead(args) || managerWrite(args)))
+      (role !== "MANAGER" || !credential || !(managerRead(args) || managerPost))
     )
       throw new TypeError("Invalid manager request");
     const password = isPasswordPath(path);
@@ -308,10 +314,11 @@ export function createTransport(
     const self =
       !jpeg &&
       (isSelfService(path) || (isSharedChallenge(path) && !!credential));
+    const managerNotice = role === "MANAGER" && self && noticeRequest(args);
     if (
       self &&
       (!credential ||
-        role !== "CUSTOMER" ||
+        (role !== "CUSTOMER" && !managerNotice) ||
         !(selfRead(args) || selfWrite(args)) ||
         (privateChallenge(args) && !permitted(input)))
     )
@@ -394,7 +401,7 @@ export function createTransport(
         )
           return { error: apiError("CANCELLED"), notDispatched: true };
       }
-      if (manager && !takeManagerPermit(input, credential))
+      if ((manager || managerNotice) && !takeManagerPermit(input, credential))
         return { error: apiError("CANCELLED"), notDispatched: true };
       const response = await instance.request({
         url: apiPrefix + path,
@@ -414,25 +421,27 @@ export function createTransport(
         }),
         validateStatus: () => true,
         transformResponse: [(data) => data],
-        data: loanWrite?.field
-          ? exactNumericJson(body, loanWrite.field, principal)
-          : cardWrite
-            ? cardWrite.credit
-              ? body === undefined
-                ? undefined
-                : exactNumericJson(
-                    body,
-                    Object.hasOwn(body, "requestedLimit")
-                      ? "requestedLimit"
-                      : "amount",
-                    positive,
-                  )
-              : cardWrite.operation === "purchases"
-                ? exactNumericJson(body, "amount", positive)
-                : exactNumericJson(body, "requestedLimit", decimal)
-            : payment && body !== undefined
-              ? paymentJson(body)
-              : body,
+        data: managerAmount
+          ? exactNumericJson(body, managerAmount, positive)
+          : loanWrite?.field
+            ? exactNumericJson(body, loanWrite.field, principal)
+            : cardWrite
+              ? cardWrite.credit
+                ? body === undefined
+                  ? undefined
+                  : exactNumericJson(
+                      body,
+                      Object.hasOwn(body, "requestedLimit")
+                        ? "requestedLimit"
+                        : "amount",
+                      positive,
+                    )
+                : cardWrite.operation === "purchases"
+                  ? exactNumericJson(body, "amount", positive)
+                  : exactNumericJson(body, "requestedLimit", decimal)
+              : payment && body !== undefined
+                ? paymentJson(body)
+                : body,
         headers: requestHeaders,
         signal,
         withCredentials:
@@ -444,7 +453,7 @@ export function createTransport(
         manager &&
         status >= 200 &&
         status < 300 &&
-        (status !== 200 ||
+        (status !== (managerPost?.section === funding ? 201 : 200) ||
           !/(?:^|,)\s*no-store\s*(?:,|$)/i.test(
             response.headers["cache-control"] ?? "",
           ) ||
@@ -524,7 +533,7 @@ export function createTransport(
             ? undefined
             : file
               ? await readFileError(response)
-              : manager && status === 200
+              : (manager || managerNotice) && (status === 200 || status === 201)
                 ? readManagerJson(response.data)
                 : readJson(
                     response,
@@ -597,7 +606,7 @@ export function createTransport(
       return {
         error: apiError(
           status,
-          self || password
+          (self && !managerNotice) || password
             ? {
                 code: json?.code,
                 ...(path.startsWith(mobile) &&

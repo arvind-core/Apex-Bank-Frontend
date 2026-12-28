@@ -1,4 +1,7 @@
-import { isManagerBranchPath } from "@/shared/navigation/manager-paths";
+import {
+  isManagerBranchPath,
+  isManagerInbox,
+} from "@/shared/navigation/manager-paths";
 import {
   accountIdFromPath,
   isSelfServicePath,
@@ -64,5 +67,8 @@ export function safeReturnPath(path, role) {
       accountIdFromPath(path)
       ? path
       : null;
-  return role === "MANAGER" && isManagerBranchPath(path) ? path : null;
+  return role === "MANAGER" &&
+    (isManagerBranchPath(path) || isManagerInbox(path))
+    ? path
+    : null;
 }

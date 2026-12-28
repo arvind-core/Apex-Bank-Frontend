@@ -1,7 +1,16 @@
+import {
+  managerNotification,
+  noticeRequest,
+} from "@/shared/http/notifications";
 import { apiError } from "@/shared/http/errors";
 import { isCanonicalUuid } from "@/shared/http/paths";
 import {
   assignedBranchesPath,
+  loan,
+  cardApplication,
+  funding,
+  isProduct,
+  reviewPending,
   managerApiPath,
   managerRead,
   managerServerTime,
@@ -13,6 +22,8 @@ import {
   normalizeManagerReceipt,
 } from "@/shared/http/manager-response";
 
+import { paise } from "@/shared/http/payment-receipt";
+import { productId, productEligible } from "@/shared/http/manager-products";
 const cancelled = (notDispatched = true) => ({
   error: apiError("CANCELLED"),
   notDispatched,
@@ -54,6 +65,7 @@ export function createManagerSession({
   let active;
   // Handles share the journal for one verified login. A generation reset replaces it.
   let journal = new Map();
+  const shortfalls = new Set();
 
   function close() {
     active?.close();
@@ -61,6 +73,7 @@ export function createManagerSession({
 
   function reset() {
     close();
+    shortfalls.clear();
     journal.clear();
     journal = new Map();
   }
@@ -85,6 +98,8 @@ export function createManagerSession({
     const receipts = new Map();
     let actionVersion = 0;
     let assignmentFetch = 0;
+    let noticeScope = 0;
+    let marking = false;
     let refreshAfterDenial = false;
     const isCurrent = () => {
       const current = state();
@@ -104,7 +119,14 @@ export function createManagerSession({
       return isCurrent();
     };
     const publish = (result) => {
-      snapshot = result;
+      const changed = compare(snapshot.branches) !== compare(result.branches);
+      if (
+        changed ||
+        result.status === "pending" ||
+        result.status === "unavailable"
+      )
+        noticeScope++;
+      snapshot = { ...result, noticeScope };
       listeners.forEach((listener) => listener());
     };
     const dropBranch = () => {
@@ -136,6 +158,7 @@ export function createManagerSession({
       signal,
       {
         assignment = false,
+        inbox = false,
         writing = false,
         pageGuard,
         dispatchGuard,
@@ -144,7 +167,7 @@ export function createManagerSession({
     ) {
       const validForDispatch = () =>
         !signal.aborted &&
-        (assignment ? valid() : authorized()) &&
+        (assignment || inbox ? valid() : authorized()) &&
         (!pageGuard || pageGuard());
       if (!validForDispatch()) return cancelled();
       if (Date.parse(credential.expiresAt) <= now()) {
@@ -176,7 +199,7 @@ export function createManagerSession({
         // A new credential revision opens a new scope and re-reads assignments.
         return writing ? result : cancelled();
       }
-      if (result.error?.status === 403 && !assignment) markDenied();
+      if (result.error?.status === 403 && !assignment && !inbox) markDenied();
       return result;
     }
 
@@ -186,6 +209,7 @@ export function createManagerSession({
       preserveDenial = false,
     } = {}) {
       const turn = ++assignmentFetch;
+      if (preflight && !signal) noticeScope++;
       if (!preflight && !preserveDenial) {
         dropBranch();
         publish({ ...snapshot, status: "pending", branches: [] });
@@ -226,6 +250,36 @@ export function createManagerSession({
       return { data: value };
     }
 
+    async function notice(args, signal, scope) {
+      if (
+        !valid() ||
+        scope !== noticeScope ||
+        !noticeRequest(args) ||
+        (args.method === "POST" && marking)
+      )
+        return denied();
+      const writing = args.method === "POST";
+      if (writing) marking = true;
+      try {
+        const result = await call(args, combine([root.signal, owner, signal]), {
+          inbox: true,
+          writing,
+          pageGuard: () => noticeScope === scope,
+        });
+        if (result.error || !valid() || noticeScope !== scope)
+          return result.error ? result : cancelled();
+        const serverAt = managerServerTime(result.serverDate);
+        const data =
+          result.status === 200 &&
+          managerNotification(args, result.data, snapshot.branches, serverAt);
+        return data
+          ? { data, serverAt, observedAt: performance.now() }
+          : invalid();
+      } finally {
+        if (writing) marking = false;
+      }
+    }
+
     async function read(args, signal) {
       const spec = managerRead(args);
       if (!spec) return denied();
@@ -249,13 +303,14 @@ export function createManagerSession({
     }
 
     function supports(action, row, value) {
+      if (action.section === funding) return row.available === true;
       if (action.section === "accounts")
         return action.operation === "suspension"
           ? row.status === "ACTIVE"
           : row.status === "SUSPENDED";
       if (action.section !== workSections.BRANCH_TRANSFER) {
         return (
-          row.status === "PENDING" &&
+          row.status === reviewPending(action.section) &&
           !(value && Date.parse(row.validTill) <= value)
         );
       }
@@ -278,7 +333,10 @@ export function createManagerSession({
         pathname() !== target ||
         (section === "accounts" &&
           (!isCanonicalUuid(customerId) || proposal.accountId !== id)) ||
-        (section !== "accounts" && proposal.requestId !== id)
+        (section !== "accounts" &&
+          section !== funding &&
+          productId(proposal) !== id) ||
+        (section === funding && (id !== undefined || operation !== "create"))
       )
         return null;
       const resource = resourceKey(section, id);
@@ -287,13 +345,20 @@ export function createManagerSession({
       const frozen = body === undefined ? undefined : structuredClone(body);
       if (frozen?.duration) Object.freeze(frozen.duration);
       const write = Object.freeze({
-        path: managerApiPath(branch, section, id) + "/" + operation,
+        path:
+          managerApiPath(branch, section, id) +
+          (section === funding ? "" : "/" + operation),
         method: "POST",
         headers: Object.freeze({ "Idempotency-Key": crypto.randomUUID() }),
         ...(frozen === undefined ? {} : { body: Object.freeze(frozen) }),
       });
       const spec = managerWrite(write);
-      if (!spec || !supports(spec, original)) return null;
+      if (
+        !spec ||
+        !supports(spec, original) ||
+        (isProduct(section) && !productEligible(section, original, frozen))
+      )
+        return null;
       const readPath =
         section === "accounts"
           ? managerApiPath(branch, "customers", customerId) + "/accounts"
@@ -310,7 +375,14 @@ export function createManagerSession({
           )
             return cancelled();
           consumed = true;
-          const attempt = { spec, proposal: original, write, readPath, target };
+          const attempt = {
+            spec,
+            proposal: original,
+            write,
+            readPath,
+            target,
+            retention: section === loan ? 91 * day : day,
+          };
           attempts.set(resource, attempt);
           receipts.delete(resource);
           return run(resource, attempt, signal, false);
@@ -325,14 +397,14 @@ export function createManagerSession({
     function actionPath(section, id, customerId) {
       return section === "accounts"
         ? `/manager/branches/${branch}/customers/${customerId}`
-        : `/manager/branches/${branch}/${section}/${id}`;
+        : managerApiPath(branch, section, id);
     }
 
     const pastRetention = (attempt) => {
       attempt.expired ||=
         attempt.startedAt !== undefined &&
-        (performance.now() >= attempt.startedAt + day ||
-          now() >= attempt.wallStartedAt + day);
+        (performance.now() >= attempt.startedAt + attempt.retention ||
+          now() >= attempt.wallStartedAt + attempt.retention);
       return attempt.expired;
     };
     const expired = () => ({
@@ -371,7 +443,8 @@ export function createManagerSession({
         if (!flight.dispatched) return { ...result, notDispatched: true };
 
         const receipt =
-          !result.error && result.status === 200
+          !result.error &&
+          result.status === (spec.section === funding ? 201 : 200)
             ? normalizeManagerReceipt(
                 spec,
                 result.data,
@@ -382,21 +455,46 @@ export function createManagerSession({
             : null;
         if (receipt) {
           resolved = true;
+          shortfalls.delete(resource);
           receipts.set(resource, {
             target,
             section: spec.section,
             id: spec.id,
-            receipt: {
-              status: receipt.status,
-              suspendedUntil: receipt.suspendedUntil,
-              reviewedAt: receipt.reviewedAt ?? receipt.decidedAt,
-              scheduledAt: receipt.scheduledAt,
-            },
+            receipt: isProduct(spec.section)
+              ? receipt
+              : {
+                  status: receipt.status,
+                  suspendedUntil: receipt.suspendedUntil,
+                  reviewedAt: receipt.reviewedAt ?? receipt.decidedAt,
+                  scheduledAt: receipt.scheduledAt,
+                },
           });
           return { data: receipt };
         }
         if (
+          spec.section === loan &&
+          result.error?.status === 409 &&
+          result.error.code === "INSUFFICIENT_BRANCH_FUNDS" &&
+          write.body.decision !== "REJECT"
+        ) {
+          resolved = true;
+          shortfalls.add(resource);
+          receipts.set(resource, {
+            target,
+            section: spec.section,
+            id: spec.id,
+            failure: result.error,
+          });
+          return result;
+        }
+        if (
           !recovery &&
+          !(
+            isProduct(spec.section) &&
+            ["IDEMPOTENCY_CONFLICT", "IDEMPOTENCY_KEY_CONFLICT"].includes(
+              result.error?.code,
+            )
+          ) &&
           [400, 401, 403, 404, 409, 422, 429].includes(result.error?.status)
         ) {
           resolved = true;
@@ -418,13 +516,23 @@ export function createManagerSession({
         const assignment = await assignments({ signal, preflight: true });
         if (assignment.error || !currentPage())
           return assignment.error ? assignment : cancelled();
-        const fresh = await read({ path: readPath }, signal);
+        const creating = spec.section === funding;
+        const fresh = await read(
+          {
+            path: readPath,
+            ...(creating && {
+              params: { status: "PENDING", page: 0, pageSize: 1 },
+            }),
+          },
+          signal,
+        );
         const serverNow = () =>
           fresh.serverAt &&
           fresh.serverAt + performance.now() - fresh.observedAt + 1000;
         if (!currentPage()) return cancelled();
-        const row =
-          spec.section === "accounts"
+        const row = creating
+          ? { available: fresh.data?.totalElements === 0 }
+          : spec.section === "accounts"
             ? fresh.data?.accounts.find((item) => item.accountId === spec.id)
             : fresh.data;
         const needsEligibility = !recovery || (row && supports(spec, row));
@@ -438,6 +546,27 @@ export function createManagerSession({
           fresh.error?.status === 404 &&
           fresh.error.code === "BRANCH_TRANSFER_NOT_FOUND";
         if (fresh.error && !(recovery && movedSource)) return fresh;
+        if (creating && !recovery && !row.available)
+          return { error: apiError(409, { code: "BRANCH_FUNDING_PENDING" }) };
+        if (
+          !recovery &&
+          shortfalls.has(resource) &&
+          write.body.decision !== "REJECT"
+        ) {
+          const funds = await read(
+            { path: managerApiPath(branch, "financial-position") },
+            signal,
+          );
+          if (funds.error || !currentPage())
+            return funds.error ? funds : cancelled();
+          if (
+            paise(funds.data.branchFunds) <
+            paise(write.body.approvedAmount ?? proposal.requestedAmount)
+          )
+            return {
+              error: apiError(409, { code: "INSUFFICIENT_BRANCH_FUNDS" }),
+            };
+        }
         if (
           (needsEligibility && (!eligible() || !sameProposal)) ||
           (spec.section === "accounts" && !row)
@@ -475,6 +604,7 @@ export function createManagerSession({
     const handle = {
       key,
       read,
+      notice,
       revalidate: () => assignments({ preflight: true }),
       review,
       actionVersion: () => actionVersion,
@@ -491,8 +621,9 @@ export function createManagerSession({
           section,
           id,
           receipt,
+          failure,
         } of receipts.values()) {
-          if (route === target) records.push({ section, id, receipt });
+          if (route === target) records.push({ section, id, receipt, failure });
         }
         for (const attempt of attempts.values()) {
           const {
@@ -507,9 +638,16 @@ export function createManagerSession({
               section: spec.section,
               id: spec.id,
               pending: flight ? "working" : "unknown",
-              expiresAt: startedAt === undefined ? undefined : startedAt + day,
+              recoverable: spec.section !== cardApplication,
+              retention: attempt.retention,
+              expiresAt:
+                startedAt === undefined
+                  ? undefined
+                  : startedAt + attempt.retention,
               wallExpiresAt:
-                wallStartedAt === undefined ? undefined : wallStartedAt + day,
+                wallStartedAt === undefined
+                  ? undefined
+                  : wallStartedAt + attempt.retention,
               expired: attempt.expired,
             });
         }
@@ -523,6 +661,7 @@ export function createManagerSession({
           !signal ||
           signal.aborted ||
           !attempt ||
+          section === cardApplication ||
           attempt.flight ||
           attempt.startedAt === undefined ||
           pathname() !== attempt.target ||
@@ -552,6 +691,11 @@ export function createManagerSession({
     open,
     close,
     reset,
+    notice(key, args, signal, scope) {
+      return active?.key === key
+        ? active.notice(args, signal, scope)
+        : denied();
+    },
     read(key, args, signal) {
       return active?.key === key ? active.read(args, signal) : denied();
     },
