@@ -66,6 +66,8 @@ function renderOpening(identity = customer) {
 }
 
 it("shows explicit review and preserves one in-flight opening across StrictMode and route remounts", async () => {
+  // Measure the opening flow after the lazy workspace module is available.
+  await import("@/features/customer/index.js");
   const app = renderOpening();
   const user = userEvent.setup();
   const main = () => within(screen.getByRole("main"));
