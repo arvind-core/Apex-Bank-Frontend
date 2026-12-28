@@ -3,6 +3,7 @@ import {
   accountIdFromPath,
   isHistoryPath,
   isCardsPath,
+  isLoansPath,
   accountOpeningPath,
   accountsPath,
   upiPagePath,
@@ -57,6 +58,7 @@ export function safeReturnPath(path, role) {
       path === beneficiariesPath ||
       isHistoryPath(path) ||
       isCardsPath(path) ||
+      isLoansPath(path) ||
       accountIdFromPath(path)
       ? path
       : null;

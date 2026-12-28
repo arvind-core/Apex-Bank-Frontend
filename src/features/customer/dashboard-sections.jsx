@@ -7,6 +7,7 @@ import { formatBankDate } from "@/shared/format";
 import {
   accountsPath,
   cardsPath,
+  loanApplicationPath,
   debitCardPath,
   historyPath,
   statementsPath,
@@ -209,8 +210,8 @@ export function RequestsAndDues({ snapshot }) {
         </p>
         {pendingRequests.items.length > 0 && (
           <ul className="customer-rows">
-            {pendingRequests.items.map((item) => (
-              <li key={item.requestType + item.requestId}>
+            {pendingRequests.items.map((item, index) => (
+              <li key={item.requestType + (item.requestId ?? index)}>
                 {item.requestType === "MONEY_REQUEST" ||
                 item.requestType === "SCHEDULED_PAYMENT" ? (
                   <Link
@@ -220,6 +221,14 @@ export function RequestsAndDues({ snapshot }) {
                         ? moneyRequestsPath
                         : scheduledPaymentsPath
                     }
+                  >
+                    {item.summary}
+                  </Link>
+                ) : item.requestType === "LOAN_APPLICATION" &&
+                  loanApplicationPath(item.loanApplicationId) ? (
+                  <Link
+                    className="text-link"
+                    to={loanApplicationPath(item.loanApplicationId)}
                   >
                     {item.summary}
                   </Link>

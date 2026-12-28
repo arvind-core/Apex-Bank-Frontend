@@ -44,6 +44,23 @@ export function accountIdFromPath(path) {
 export const accountPath = (id) =>
   isAccountId(id) ? accountsPath + "/" + id.toLowerCase() : null;
 
+export const loansPath = "/customer/loans";
+export const loanProductsPath = loansPath + "/products";
+export const loanProductPath = (id) =>
+  isCanonicalUuid(id) ? loanProductsPath + "/" + id : null;
+export const loanApplicationPath = (id) =>
+  isCanonicalUuid(id) ? loansPath + "/applications/" + id : null;
+export function isLoansPath(path) {
+  if (typeof path !== "string") return false;
+  const id = path.split("/").at(-1);
+  return [
+    loansPath,
+    loanProductsPath,
+    loanProductPath(id),
+    loanApplicationPath(id),
+  ].includes(path);
+}
+
 export const cardsPath = "/customer/cards";
 export const debitCardPath = (id) =>
   isCanonicalUuid(id) ? cardsPath + "/debit/" + id : null;

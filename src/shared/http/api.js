@@ -1,3 +1,4 @@
+import { isLoanApi, isLoanRead } from "./loan-paths";
 import { isCardApi, isCardRead } from "./card-paths";
 import { isHistoryApi, isHistoryRead } from "./history-paths";
 import { createApi } from "@reduxjs/toolkit/query/react";
@@ -9,10 +10,16 @@ export async function bankBaseQuery({ writeFor, ...args }, api) {
     if (/^\/auth(?:\/|$)/.test(args.path) || args.responseMedia)
       return { error: apiError("INVALID_RESPONSE") };
     if (
-      (isHistoryApi(args.path) || isCardApi(args.path)) &&
+      (isHistoryApi(args.path) ||
+        isCardApi(args.path) ||
+        isLoanApi(args.path)) &&
       (writeFor ||
         args.protected !== true ||
-        !(isCardApi(args.path) ? isCardRead(args) : isHistoryRead(args)) ||
+        !(isLoanApi(args.path)
+          ? isLoanRead(args)
+          : isCardApi(args.path)
+            ? isCardRead(args)
+            : isHistoryRead(args)) ||
         api.getState().auth?.identity?.role !== "CUSTOMER" ||
         api.getState().auth?.status !== "verified")
     )
@@ -76,6 +83,7 @@ export const bankApi = createApi({
     "CustomerCardHistory",
     "CustomerCardLimits",
     "CustomerCredit",
+    "CustomerLoans",
   ],
   endpoints: () => ({}),
 });

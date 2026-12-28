@@ -1,4 +1,12 @@
 import {
+  isLoanApi,
+  isLoanRead,
+  loanWriteSpec,
+  loanFields,
+  loanIntegers,
+  principal,
+} from "./loan-paths";
+import {
   creditIntegerFields,
   creditNumericFields,
   isCreditApi,
@@ -54,7 +62,7 @@ function validatePath(path) {
 
 // Bound the token and shift before expanding any zeroes. Only the decimal
 // position uses arithmetic. The significant digits come from the wire.
-function creditNumber(field, source) {
+function exactNumber(field, source, loan) {
   const invalid = () => {
     throw new TypeError("Invalid credit number");
   };
@@ -71,12 +79,15 @@ function creditNumber(field, source) {
 
   const digits = whole + fraction;
   const first = digits.search(/[1-9]/);
-  if (first === -1) return 0;
+  if (loan && sign) return invalid();
+  if (first === -1) return loan && !loanIntegers.has(field) ? "0" : 0;
   if (sign) return invalid();
   const significant = digits.slice(first).replace(/0+$/, "");
   const position = whole.length + shift - first;
-  const integer = creditIntegerFields.has(field);
-  const rate = field === "appliedFeeRate" || field === "earningRate";
+  const integer = (loan ? loanIntegers : creditIntegerFields).has(field);
+  const rate = loan
+    ? field.endsWith("Rate")
+    : field === "appliedFeeRate" || field === "earningRate";
   const scale = integer ? 0 : rate ? 4 : 2;
   if (position > (rate ? 15 : 17) || significant.length - position > scale)
     return invalid();
@@ -101,7 +112,7 @@ function creditNumber(field, source) {
   return remainder ? units + "." + remainder : units;
 }
 
-function readJson(response, payment, card, credit) {
+function readJson(response, payment, card, credit, loan) {
   const numeric = credit ? creditNumericFields : cardNumericFields;
   if (
     typeof response.data !== "string" ||
@@ -111,6 +122,13 @@ function readJson(response, payment, card, credit) {
   }
   try {
     return JSON.parse(response.data, (field, value, context) => {
+      if (
+        loan &&
+        loan.has(field) &&
+        typeof value !== "number" &&
+        !(field === "approvedAmount" && value === null)
+      )
+        throw new TypeError("Expected numeric JSON");
       if (
         typeof value === "string" &&
         ((payment &&
@@ -127,6 +145,10 @@ function readJson(response, payment, card, credit) {
       if (typeof source !== "string") {
         throw new TypeError("JSON numeric token source is unavailable");
       }
+      if (loan) {
+        if (!loan.has(field)) throw new TypeError("Unexpected loan number");
+        return exactNumber(field, source, true);
+      }
       if (credit && numeric.has(field)) {
         if (
           /^\d+$/.test(source) &&
@@ -134,7 +156,7 @@ function readJson(response, payment, card, credit) {
           (field !== "appliedFeeRate" || value <= 100)
         )
           return value;
-        return creditNumber(field, source);
+        return exactNumber(field, source, false);
       }
       if (/^-?\d+$/.test(source) && Number.isSafeInteger(value)) return value;
       if (card && !numeric.has(field))
@@ -213,6 +235,13 @@ export function createTransport(
     const upi = isUpiApiPath(path);
     const payment = isPaymentApi(path);
     const args = { path, method, body, params, headers, responseMedia };
+    const loan = isLoanApi(path);
+    const loanWrite = loan ? loanWriteSpec(args) : null;
+    if (
+      loan &&
+      (!credential || role !== "CUSTOMER" || !(isLoanRead(args) || loanWrite))
+    )
+      throw new TypeError("Invalid customer loan request");
     const card = isCardApi(path);
     const credit = isCreditApi(path);
     const cardWrite = card ? cardWriteSpec(args) : null;
@@ -244,13 +273,13 @@ export function createTransport(
     } else if (credential) {
       requestHeaders.set("Authorization", `Bearer ${credential}`, true);
     }
-    if ((upi || payment || history || card) && method !== "GET")
+    if ((upi || payment || history || card || loan) && method !== "GET")
       requestHeaders.set(
         "Content-Type",
         body === undefined ? false : "application/json",
         true,
       );
-    if (card) requestHeaders.set("Accept", "application/json");
+    if (card || loan) requestHeaders.set("Accept", "application/json");
     if (file)
       requestHeaders.set(
         "Accept",
@@ -263,28 +292,30 @@ export function createTransport(
         method,
         params,
         responseType: jpeg || file ? "blob" : "text",
-        ...((jpeg || upi || payment || history || card) && {
+        ...((jpeg || upi || payment || history || card || loan) && {
           fetchOptions: { redirect: "error", cache: "no-store" },
         }),
         validateStatus: () => true,
         transformResponse: [(data) => data],
-        data: cardWrite
-          ? cardWrite.credit
-            ? body === undefined
-              ? undefined
-              : exactNumericJson(
-                  body,
-                  Object.hasOwn(body, "requestedLimit")
-                    ? "requestedLimit"
-                    : "amount",
-                  positive,
-                )
-            : cardWrite.operation === "purchases"
-              ? exactNumericJson(body, "amount", positive)
-              : exactNumericJson(body, "requestedLimit", decimal)
-          : payment && body !== undefined
-            ? paymentJson(body)
-            : body,
+        data: loanWrite?.field
+          ? exactNumericJson(body, loanWrite.field, principal)
+          : cardWrite
+            ? cardWrite.credit
+              ? body === undefined
+                ? undefined
+                : exactNumericJson(
+                    body,
+                    Object.hasOwn(body, "requestedLimit")
+                      ? "requestedLimit"
+                      : "amount",
+                    positive,
+                  )
+              : cardWrite.operation === "purchases"
+                ? exactNumericJson(body, "amount", positive)
+                : exactNumericJson(body, "requestedLimit", decimal)
+            : payment && body !== undefined
+              ? paymentJson(body)
+              : body,
         headers: requestHeaders,
         signal,
         withCredentials:
@@ -293,7 +324,7 @@ export function createTransport(
       });
       const { status } = response;
       if (
-        card &&
+        (card || loan) &&
         (cardWrite?.reveal || (status >= 200 && status < 300)) &&
         !/(?:^|,)\s*no-store\s*(?:,|$)/i.test(
           response.headers["cache-control"] ?? "",
@@ -313,7 +344,7 @@ export function createTransport(
           ? { data: null, status }
           : { error: apiError("INVALID_RESPONSE") };
       if (
-        card &&
+        (card || loan) &&
         status >= 200 &&
         status < 300 &&
         !/^application\/json(?:\s*;|$)/i.test(
@@ -340,7 +371,15 @@ export function createTransport(
             ? undefined
             : file
               ? await readFileError(response)
-              : readJson(response, payment || history, card, credit);
+              : readJson(
+                  response,
+                  payment || history,
+                  card,
+                  credit,
+                  loan && status >= 200 && status < 300
+                    ? loanFields(path, loanWrite)
+                    : null,
+                );
       if (
         method === "POST" &&
         isAcceptance(path) &&
@@ -384,7 +423,7 @@ export function createTransport(
               data: json,
               status,
               pending: status === 202,
-              ...(credit &&
+              ...((credit || loan) &&
                 response.headers.location && {
                   location: response.headers.location,
                 }),
@@ -396,8 +435,8 @@ export function createTransport(
       return {
         error: apiError(
           status,
-          payment || history || card ? { code: json?.code } : json,
-          payment || history || card ? undefined : response.headers,
+          payment || history || card || loan ? { code: json?.code } : json,
+          payment || history || card || loan ? undefined : response.headers,
         ),
         invalidBearer:
           status === 401 &&
@@ -406,8 +445,8 @@ export function createTransport(
             response.headers["www-authenticate"] ?? "",
           ),
         retryAt:
-          history || card
-            ? historyRetry(response, card ? undefined : json, path)
+          history || card || loan
+            ? historyRetry(response, card || loan ? undefined : json, path)
             : retryTime(
                 response.headers["retry-after"],
                 Date.now(),

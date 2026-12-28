@@ -13,6 +13,7 @@ import { Workspace } from "@/shared/layouts/workspace";
 import {
   accountsPath,
   cardsPath,
+  loansPath,
   historyPath,
   payPath,
   beneficiariesPath,
@@ -33,7 +34,7 @@ const customerNav = [
   },
   { label: "History", icon: History, to: historyPath, end: false },
   { label: "Cards", icon: CreditCard, to: cardsPath, end: false },
-  { label: "Loans", icon: Landmark },
+  { label: "Loans & EMIs", icon: Landmark, to: loansPath, end: false },
   { label: "Pending requests", icon: ListChecks },
 ];
 

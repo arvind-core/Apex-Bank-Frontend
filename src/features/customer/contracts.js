@@ -1,4 +1,5 @@
 import { apiPrefix, isCanonicalUuid } from "@/shared/http/paths";
+import { loanApplicationApi } from "@/shared/http/loan-paths";
 import { debitCardApi } from "@/shared/http/card-paths";
 import * as z from "zod/mini";
 import { formatBankDate, formatInr } from "@/shared/format";
@@ -261,6 +262,20 @@ const request = z.object({
   maskedHint: z.nullish(z.union([maskedAccount, maskedCard])),
   navigation: z.optional(z.unknown()),
 });
+// Keep inconsistent loan navigation as plain dashboard text. Other
+// request families still require their original identifiers.
+const loanRequest = z.object({
+  requestType: z.literal("LOAN_APPLICATION"),
+  requestId: z.unknown(),
+  status: z.string().check(z.maxLength(64)),
+  summary: z.enum([
+    "Loan application",
+    "Loan offer",
+    "Accepted loan offer awaiting funds",
+  ]),
+  validTill: z.nullish(instant),
+  navigation: z.optional(z.unknown()),
+});
 const activity = z.object({
   transactionReference: z
     .string()
@@ -293,7 +308,7 @@ const dashboard = z
     pendingRequests: z
       .object({
         totalElements: count,
-        items: z.array(request).check(z.maxLength(3)),
+        items: z.array(z.union([loanRequest, request])).check(z.maxLength(3)),
       })
       .check(
         z.refine(
@@ -344,6 +359,22 @@ export function parseDashboard(payload) {
   const data = result.data;
   data.pendingRequests.items = data.pendingRequests.items.map(
     ({ navigation, ...item }) => {
+      if (
+        item.requestType === "LOAN_APPLICATION" &&
+        ["PENDING_REVIEW", "OFFER_PENDING", "ACCEPTED_AWAITING_FUNDS"].includes(
+          item.status,
+        ) &&
+        isCanonicalUuid(item.requestId) &&
+        (navigation == null ||
+          (typeof navigation === "object" &&
+            !Array.isArray(navigation) &&
+            (!Object.hasOwn(navigation, "detailPath") ||
+              navigation.detailPath ===
+                apiPrefix + loanApplicationApi(item.requestId))))
+      )
+        return { ...item, loanApplicationId: item.requestId };
+      if (item.requestType === "LOAN_APPLICATION")
+        return { ...item, requestId: undefined, status: "UNAVAILABLE" };
       const cardId = navigation?.cardId;
       return item.requestType === "DEBIT_CARD_LIMIT" &&
         item.status === "PENDING" &&
