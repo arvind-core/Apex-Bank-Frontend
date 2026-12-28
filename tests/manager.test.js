@@ -61,13 +61,20 @@ const query = (session, handle, section, branch = north, params) =>
 const assign = (session, handle) =>
   session.manager.read(handle.key, { path: "/manager/branches" });
 
-async function auth(handler, identity = manager, { beforeRequest } = {}) {
+async function auth(
+  handler,
+  identity = manager,
+  { beforeRequest, refresh, verify, now } = {},
+) {
   let token = 0;
   let activeIdentity = identity;
   const adapter = vi.fn(async (config) => {
-    if (config.url.endsWith("/refresh"))
-      return response(access("manager-token-" + ++token));
-    if (config.url.endsWith("/auth/me")) return response(activeIdentity);
+    if (config.url.endsWith("/refresh")) {
+      token += 1;
+      return refresh?.(token) ?? response(access("manager-token-" + token));
+    }
+    if (config.url.endsWith("/auth/me"))
+      return verify?.(token, config) ?? response(activeIdentity);
     if (config.url.endsWith("/logout")) return response(null, 204);
     return handler(config);
   });
@@ -79,6 +86,7 @@ async function auth(handler, identity = manager, { beforeRequest } = {}) {
       ? { request: (...args) => beforeRequest(request, ...args) }
       : { transport }),
     tabs,
+    now,
   });
   await session.restore(identity === customer ? "customer" : "employee");
   return {
@@ -547,6 +555,432 @@ describe("reviewed Manager actions", () => {
     data,
     headers.get("Idempotency-Key"),
   ];
+
+  const invalidBearer = () =>
+    response({ code: "AUTHENTICATION_REQUIRED" }, 401, {
+      "www-authenticate": 'Bearer error="invalid_token"',
+    });
+
+  function transientRefresh(status) {
+    return response(
+      { code: status === 429 ? "RATE_LIMIT_EXCEEDED" : "SESSION_UNAVAILABLE" },
+      status,
+      { "retry-after": "3" },
+    );
+  }
+
+  async function quarantine({
+    status = 503,
+    refresh,
+    verify,
+    firstWrite,
+    beforeRequest,
+  } = {}) {
+    let wall = Date.now();
+    let invalidateRead = false;
+    let writes = 0;
+    const bank = await auth(
+      (config) => {
+        if (config.url === assignedPath) return response({ branches });
+        if (config.method === "get") {
+          if (invalidateRead) {
+            invalidateRead = false;
+            return invalidBearer();
+          }
+          return response(closureRequest);
+        }
+        if (++writes === 1)
+          return firstWrite ? firstWrite() : response({}, 503);
+        return response(approval);
+      },
+      manager,
+      {
+        now: () => wall,
+        verify,
+        refresh: (turn) =>
+          turn === 2 ? transientRefresh(status) : refresh?.(turn),
+        beforeRequest,
+      },
+    );
+    const first = openClosure(bank.session);
+    await assign(bank.session, first);
+    return {
+      ...bank,
+      first,
+      async invalidate() {
+        invalidateRead = true;
+        await query(bank.session, first, detailPath);
+      },
+      setTime(value) {
+        wall = value;
+      },
+    };
+  }
+
+  it.each([429, 503])(
+    "preserves the exact closure attempt after recoverable refresh HTTP %s",
+    async (status) => {
+      const { session, store, adapter, first, invalidate, setTime } =
+        await quarantine({ status });
+      expect(await first.review(intent, signal()).confirm()).toMatchObject({
+        unknown: true,
+      });
+      await invalidate();
+      const originalKey = postCalls(adapter)[0].headers.get("Idempotency-Key");
+      expect(JSON.stringify(store.getState())).not.toContain(originalKey);
+      const { retryAt } = store.getState().auth;
+      expect(store.getState().auth).toMatchObject({
+        status: "unavailable",
+        recoverable: true,
+        audience: "employee",
+      });
+      expect(store.getState().auth).not.toHaveProperty("accessToken");
+      expect(retryAt).toBeGreaterThan(0);
+      expect(first.actions(ui(north, detailPath))).toEqual([]);
+      expect(openClosure(session)).toBeNull();
+      expect(first.review(intent, signal())).toBeNull();
+      expect(await first.recover(section, closureRef, signal())).toMatchObject({
+        notDispatched: true,
+      });
+      setTime(retryAt - 1);
+      await session.retry();
+      expect(
+        adapter.mock.calls.filter(([config]) =>
+          config.url.endsWith("/refresh"),
+        ),
+      ).toHaveLength(2);
+      setTime(retryAt);
+      await session.retry();
+      expect(store.getState().auth).toMatchObject({
+        status: "verified",
+        identity: manager,
+      });
+      const otherRoute = ui(south, detailPath);
+      const other = session.manager.open(south, () => otherRoute);
+      await assign(session, other);
+      expect(other.actions(otherRoute)).toEqual([]);
+      expect(await other.recover(section, closureRef, signal())).toMatchObject({
+        notDispatched: true,
+      });
+      const reopened = openClosure(session);
+      expect(reopened.actions(ui(north, detailPath))).toEqual([]);
+      expect(
+        await reopened.recover(section, closureRef, signal()),
+      ).toMatchObject({ notDispatched: true });
+      await assign(session, reopened);
+      expect(JSON.stringify(store.getState())).not.toContain(originalKey);
+      expect(reopened.review(intent, signal())).toBeNull();
+      expect(
+        reopened.review({ ...intent, body: { decision: "REJECT" } }, signal()),
+      ).toBeNull();
+      expect(postCalls(adapter)).toHaveLength(1);
+      expect(
+        await reopened.recover(section, closureRef, signal()),
+      ).toMatchObject({ data: approval });
+      const writes = postCalls(adapter);
+      expect(writes.map(writeShape)).toEqual([
+        writeShape(writes[0]),
+        writeShape(writes[0]),
+      ]);
+      expect(writes[0].headers.get("Authorization")).toBe(
+        "Bearer manager-token-1",
+      );
+      expect(writes[1].headers.get("Authorization")).toBe(
+        "Bearer manager-token-3",
+      );
+    },
+  );
+
+  function retryWhenReady({ session, store, setTime }) {
+    setTime(store.getState().auth.retryAt);
+    return session.retry();
+  }
+
+  it.each([false, true])(
+    "retains dispatch age across repeated refresh failures (expired: %s)",
+    async (expire) => {
+      const mono = vi.spyOn(performance, "now").mockReturnValue(1000);
+      try {
+        const bank = await quarantine({
+          refresh: (turn) => (turn === 3 ? transientRefresh(429) : undefined),
+        });
+        const { first, session, store, adapter } = bank;
+        expect(await first.review(intent, signal()).confirm()).toMatchObject({
+          unknown: true,
+        });
+        await bank.invalidate();
+        await retryWhenReady(bank);
+        expect(store.getState().auth).toMatchObject({
+          status: "unavailable",
+          recoverable: true,
+        });
+        expect(openClosure(session)).toBeNull();
+        mono.mockReturnValue(1000 + (expire ? 86400000 : 60000));
+        await retryWhenReady(bank);
+        const reopened = openClosure(session);
+        await assign(session, reopened);
+        expect(reopened.actions(ui(north, detailPath))).toMatchObject([
+          { pending: "unknown", expiresAt: 86401000 },
+        ]);
+        expect(reopened.review(intent, signal())).toBeNull();
+        const outcome = await reopened.recover(section, closureRef, signal());
+        if (expire) {
+          expect(outcome).toMatchObject({
+            unknown: true,
+            error: { code: "RECOVERY_EXPIRED" },
+          });
+          expect(reopened.review(intent, signal())).toBeNull();
+          expect(postCalls(adapter)).toHaveLength(1);
+        } else {
+          expect(outcome).toMatchObject({ data: approval });
+          const writes = postCalls(adapter);
+          expect(writes.map(writeShape)).toEqual([
+            writeShape(writes[0]),
+            writeShape(writes[0]),
+          ]);
+        }
+      } finally {
+        mono.mockRestore();
+      }
+    },
+  );
+
+  it("preserves a dispatched write through quarantine and publishes only its unsettled status after retry", async () => {
+    const sent = deferred();
+    const late = deferred();
+    const bank = await quarantine({
+      firstWrite: () => {
+        sent.resolve();
+        return late.promise;
+      },
+    });
+    const { first, session, adapter } = bank;
+    const inFlight = first.review(intent, signal()).confirm();
+    await sent.promise;
+    await bank.invalidate();
+    expect(first.actions(ui(north, detailPath))).toEqual([]);
+    await retryWhenReady(bank);
+    const reopened = openClosure(session);
+    await assign(session, reopened);
+    expect(reopened.actions(ui(north, detailPath))).toMatchObject([
+      { pending: "working" },
+    ]);
+    expect(reopened.review(intent, signal())).toBeNull();
+    expect(await reopened.recover(section, closureRef, signal())).toMatchObject(
+      { notDispatched: true },
+    );
+    expect(postCalls(adapter)).toHaveLength(1);
+    late.resolve(response(approval));
+    expect(await inFlight).toMatchObject({
+      error: { code: "CANCELLED" },
+      notDispatched: false,
+    });
+    expect(reopened.actions(ui(north, detailPath))).toMatchObject([
+      { pending: "unknown" },
+    ]);
+    expect(await reopened.recover(section, closureRef, signal())).toMatchObject(
+      { data: approval },
+    );
+    const writes = postCalls(adapter);
+    expect(writes.map(writeShape)).toEqual([
+      writeShape(writes[0]),
+      writeShape(writes[0]),
+    ]);
+  });
+
+  it("releases a confirmation that has not reached the transport permit when renewal fails", async () => {
+    const ready = deferred();
+    const late = deferred();
+    let paused = false;
+    const bank = await quarantine({
+      beforeRequest: async (request, ...args) => {
+        if (
+          !paused &&
+          args[0].method === "POST" &&
+          args[0].path.startsWith("/manager/")
+        ) {
+          paused = true;
+          ready.resolve();
+          await late.promise;
+        }
+        return request(...args);
+      },
+    });
+    const { first, session, adapter } = bank;
+    const abandoned = first.review(intent, signal()).confirm();
+    await ready.promise;
+    await bank.invalidate();
+    await retryWhenReady(bank);
+    const reopened = openClosure(session);
+    await assign(session, reopened);
+    expect(postCalls(adapter)).toHaveLength(0);
+    expect(reopened.actions(ui(north, detailPath))).toEqual([]);
+    expect(await reopened.review(intent, signal()).confirm()).toMatchObject({
+      unknown: true,
+    });
+    late.resolve();
+    expect(await abandoned).toMatchObject({ notDispatched: true });
+    expect(reopened.actions(ui(north, detailPath))).toMatchObject([
+      { pending: "unknown" },
+    ]);
+    expect(postCalls(adapter)).toHaveLength(1);
+  });
+
+  it.each([
+    [
+      "refresh 401",
+      () => response({ code: "INVALID_REFRESH_TOKEN" }, 401),
+      undefined,
+      "signed-out",
+    ],
+    [
+      "refresh 403",
+      () => response({ code: "ACCESS_DENIED" }, 403),
+      undefined,
+      "forbidden",
+    ],
+    [
+      "unrecoverable refresh",
+      () => response({}, 502),
+      undefined,
+      "unavailable",
+    ],
+    [
+      "identity check failure",
+      undefined,
+      () => response({ code: "SESSION_UNAVAILABLE" }, 503),
+      "unavailable",
+    ],
+    [
+      "different Manager",
+      undefined,
+      () => response({ ...manager, userId: employeeRef }),
+      "signed-out",
+    ],
+    ["wrong employee role", undefined, () => response(admin), "signed-out"],
+    ["wrong audience", undefined, () => response(customer), "signed-out"],
+  ])(
+    "discards the quarantined journal after %s",
+    async (_event, refreshFailure, verifyFailure, state) => {
+      const bank = await quarantine({
+        refresh: (turn) => (turn === 3 ? refreshFailure?.() : undefined),
+        verify: (_, request) =>
+          request.headers.get("Authorization") === "Bearer manager-token-3"
+            ? verifyFailure?.()
+            : undefined,
+      });
+      const { first, session, store, signIn, adapter } = bank;
+      await first.review(intent, signal()).confirm();
+      await bank.invalidate();
+      await retryWhenReady(bank);
+      expect(store.getState().auth.status).toBe(state);
+      expect(openClosure(session)).toBeNull();
+      expect(first.actions(ui(north, detailPath))).toEqual([]);
+      expect(await signIn(manager)).toBe(true);
+      const newLogin = openClosure(session);
+      await assign(session, newLogin);
+      expect(newLogin.actions(ui(north, detailPath))).toEqual([]);
+      expect(
+        await newLogin.recover(section, closureRef, signal()),
+      ).toMatchObject({ notDispatched: true });
+      expect(postCalls(adapter)).toHaveLength(1);
+      expect(await newLogin.review(intent, signal()).confirm()).toMatchObject({
+        data: approval,
+      });
+      const [original, replacement] = postCalls(adapter);
+      expect(replacement.headers.get("Idempotency-Key")).not.toBe(
+        original.headers.get("Idempotency-Key"),
+      );
+    },
+  );
+
+  it.each([
+    "replacement same Manager",
+    "replacement different Manager",
+    "cross-tab sign-out",
+    "logout",
+    "disposal",
+  ])(
+    "discards the quarantined journal when %s interrupts a pending retry",
+    async (event) => {
+      const retryEntered = deferred();
+      const lateRetry = deferred();
+      const bank = await quarantine({
+        refresh: (turn) => {
+          if (turn !== 3) return;
+          retryEntered.resolve();
+          return lateRetry.promise;
+        },
+      });
+      const { first, session, store, tabs, signIn, adapter } = bank;
+      await first.review(intent, signal()).confirm();
+      await bank.invalidate();
+      const pending = retryWhenReady(bank);
+      await retryEntered.promise;
+      expect(store.getState().auth.status).toBe("pending");
+      expect(openClosure(session)).toBeNull();
+      expect(first.actions(ui(north, detailPath))).toEqual([]);
+      let termination;
+      if (event === "cross-tab sign-out") tabs.invalidate(true);
+      else if (event === "logout") termination = session.signOut();
+      else if (event === "disposal") session.dispose();
+      else
+        termination = signIn(
+          event === "replacement same Manager"
+            ? manager
+            : { ...manager, userId: employeeRef },
+        );
+      lateRetry.resolve(response(access("late-credential")));
+      await pending;
+      await termination;
+      expect(
+        adapter.mock.calls.some(
+          ([config]) =>
+            config.headers.get("Authorization") === "Bearer late-credential",
+        ),
+      ).toBe(false);
+      expect(first.actions(ui(north, detailPath))).toEqual([]);
+      if (!event.startsWith("replacement")) {
+        expect(store.getState().auth.status).toBe("signed-out");
+        if (event === "disposal") return;
+        expect(await signIn(manager)).toBe(true);
+      }
+      const newLogin = openClosure(session);
+      await assign(session, newLogin);
+      expect(newLogin.actions(ui(north, detailPath))).toEqual([]);
+      expect(
+        await newLogin.recover(section, closureRef, signal()),
+      ).toMatchObject({ notDispatched: true });
+      expect(postCalls(adapter)).toHaveLength(1);
+    },
+  );
+
+  it("recovers an initial employee restore without authorizing any journal during the retry", async () => {
+    let wall = Date.now();
+    const { session, store, adapter } = await auth(
+      ({ url }) =>
+        url === assignedPath
+          ? response({ branches })
+          : response(closureRequest),
+      manager,
+      {
+        now: () => wall,
+        refresh: (turn) => (turn === 1 ? transientRefresh(503) : undefined),
+      },
+    );
+    expect(store.getState().auth).toMatchObject({
+      status: "unavailable",
+      recoverable: true,
+    });
+    expect(openClosure(session)).toBeNull();
+    wall = store.getState().auth.retryAt;
+    await session.retry();
+    const handle = openClosure(session);
+    await assign(session, handle);
+    expect(handle.actions(ui(north, detailPath))).toEqual([]);
+    expect(handle.review(intent, signal())).toBeTruthy();
+    expect(postCalls(adapter)).toHaveLength(0);
+  });
 
   it.each(["assignments", "detail", "permit"])(
     "releases an undispatched confirmation after leaving during %s",

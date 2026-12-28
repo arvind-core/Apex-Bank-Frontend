@@ -2,6 +2,7 @@ import { expect } from "@playwright/test";
 import {
   accessibility,
   employeeRefresh,
+  sessionToken,
   test,
   theme,
   verified,
@@ -753,5 +754,100 @@ test("shows generic account recovery when the bank temporarily hides the account
   expect(calls[1].headers["idempotency-key"]).toBe(
     calls[0].headers["idempotency-key"],
   );
+  await assertNarrow(page);
+});
+
+test("restores same-key closure recovery after a temporary employee session renewal failure", async ({
+  page,
+  backend,
+}) => {
+  setup(backend);
+  const section = "account-closure-requests";
+  const detail = section + "/" + closureRef;
+  const decision = scoped(north, detail + "/decision");
+  let refreshes = 0;
+  let writes = 0;
+  let expired = true;
+  backend.handlers.set(employeeRefresh, (route) => {
+    refreshes += 1;
+    return refreshes === 2
+      ? route.fulfill({
+          status: 503,
+          headers: { ...headers, "retry-after": "0" },
+          json: { code: "SESSION_UNAVAILABLE" },
+        })
+      : reply(route, sessionToken(refreshes));
+  });
+  backend.handlers.set(scoped(north, section), (route) => {
+    if (!expired) return reply(route, records([closureRequest]));
+    expired = false;
+    return route.fulfill({
+      status: 401,
+      headers: {
+        ...headers,
+        "www-authenticate": 'Bearer error="invalid_token"',
+      },
+      json: { code: "AUTHENTICATION_REQUIRED" },
+    });
+  });
+  mounted(backend, north, detail, closureRequest);
+  backend.handlers.set(decision, (route) =>
+    ++writes === 1
+      ? reply(route, { code: "SERVICE_UNAVAILABLE" }, 503)
+      : reply(route, {
+          ...closureRequest,
+          status: "APPROVED",
+          reviewedAt,
+          reviewedBy: employeeRef,
+        }),
+  );
+
+  await page.goto(ui(north, detail));
+  await review(page);
+  await page.getByRole("button", { name: "Confirm action" }).click();
+  const recovery = page.getByRole("button", {
+    name: "Check and recover original response",
+  });
+  await expect(recovery).toBeVisible();
+  await page.getByRole("link", { name: "Back to request list" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Session unavailable" }),
+  ).toBeVisible();
+  await expect(recovery).toHaveCount(0);
+  await expect(page.getByText(closureRequest.reason)).toHaveCount(0);
+  await page.getByRole("button", { name: "Try again" }).click();
+  await page.getByRole("link", { name: closureRef }).click();
+  await expect(recovery).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Review decision" }),
+  ).toHaveCount(0);
+  expect(writes).toBe(1);
+  await recovery.click();
+  await expect(
+    page.getByRole("heading", { name: "Bank response confirmed" }),
+  ).toBeVisible();
+  const operations = backend.calls.filter(({ path }) => path === decision);
+  expect(
+    operations.map(({ method, body, headers }) => [
+      method,
+      body,
+      headers["idempotency-key"],
+      headers.authorization,
+    ]),
+  ).toEqual([
+    [
+      "POST",
+      '{"decision":"APPROVE"}',
+      expect.stringMatching(/^[a-f0-9-]{36}$/),
+      "Bearer test-bearer-1",
+    ],
+    [
+      "POST",
+      '{"decision":"APPROVE"}',
+      operations[0].headers["idempotency-key"],
+      "Bearer test-bearer-3",
+    ],
+  ]);
+  expect(refreshes).toBe(3);
   await assertNarrow(page);
 });

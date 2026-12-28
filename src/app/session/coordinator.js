@@ -125,14 +125,18 @@ export function createSessionCoordinator({
   let signingIn = false;
   let logoutIntent;
   let recoveryIdentity;
+  // Only a deliberate cookie retry can resume a quarantined Manager journal.
+  let managerContinuation;
   let observed = tabs.read();
   const invalidations = new Set();
 
   const state = () => store.getState().auth;
   const publish = (value) => store.dispatch(updateSession(value));
 
-  function clear(value) {
-    manager.reset();
+  function clear(value, continuation) {
+    managerContinuation = continuation;
+    if (continuation) manager.close();
+    else manager.reset();
     passwords.clear();
     generation += 1;
     privateWork.abort();
@@ -167,15 +171,24 @@ export function createSessionCoordinator({
     return stamp === generation;
   };
 
-  function unavailable(audience, response, expected, recoverable) {
+  function unavailable(
+    audience,
+    response,
+    expected,
+    recoverable,
+    continuation,
+  ) {
     recoveryIdentity = recoverable ? expected : undefined;
     tabs.rememberRestorationBlock?.("uncertain");
-    clear({
-      status: "unavailable",
-      audience,
-      retryAt: response?.retryAt ?? 0,
-      recoverable,
-    });
+    clear(
+      {
+        status: "unavailable",
+        audience,
+        retryAt: response?.retryAt ?? 0,
+        recoverable,
+      },
+      recoverable ? continuation : undefined,
+    );
   }
 
   function deny(
@@ -221,15 +234,27 @@ export function createSessionCoordinator({
     return identity;
   }
 
-  function establish(candidate, identity, audience) {
+  function continuesManager(continuation, audience, identity) {
+    return (
+      continuation &&
+      continuation === managerContinuation &&
+      continuation.audience === audience &&
+      sameIdentity(continuation.identity, identity)
+    );
+  }
+
+  function establish(candidate, identity, audience, continuation) {
     const previous = state();
     if (
-      previous.status === "verified" &&
       previous.audience === audience &&
-      sameIdentity(previous.identity, identity)
+      ((previous.status === "verified" &&
+        sameIdentity(previous.identity, identity)) ||
+        (previous.status === "pending" &&
+          continuesManager(continuation, audience, identity)))
     )
       manager.close();
     else manager.reset();
+    managerContinuation = undefined;
     passwords.renewed();
     recoveryIdentity = undefined;
     tabs.rememberRestorationBlock?.(null);
@@ -243,9 +268,28 @@ export function createSessionCoordinator({
     });
   }
 
-  function renew(audience, expected) {
+  function renew(audience, expected, continuation) {
     if (renewal?.stamp === generation) return renewal.promise;
     if (!isAudience(audience)) return Promise.resolve();
+    const previous = state();
+    let managerLogin;
+    if (
+      audience === "employee" &&
+      expected?.role === "MANAGER" &&
+      previous.audience === audience
+    ) {
+      if (
+        previous.status === "verified" &&
+        sameIdentity(previous.identity, expected)
+      ) {
+        managerLogin = { audience, identity: expected };
+      } else if (
+        previous.status === "pending" &&
+        continuesManager(continuation, audience, expected)
+      ) {
+        managerLogin = continuation;
+      }
+    }
     const stamp = generation;
     const promise = tabs
       .lock(async () => {
@@ -275,12 +319,12 @@ export function createSessionCoordinator({
         if (!candidate) {
           const eligible =
             response.error?.status === 429 || response.error?.status === 503;
-          unavailable(audience, response, expected, eligible);
+          unavailable(audience, response, expected, eligible, managerLogin);
           return true;
         }
         const identity = await verify(candidate, audience, expected, stamp);
         if (identity && current(stamp))
-          establish(candidate, identity, audience);
+          establish(candidate, identity, audience, managerLogin);
         return true;
       })
       .then((worked) => {
@@ -325,7 +369,7 @@ export function createSessionCoordinator({
     )
       return;
     publish({ status: "pending", audience: snapshot.audience });
-    return renew(snapshot.audience, recoveryIdentity);
+    return renew(snapshot.audience, recoveryIdentity, managerContinuation);
   }
 
   async function acceptSignIn(audience, exchange, signal) {
@@ -747,8 +791,16 @@ export function createSessionCoordinator({
   function signOut() {
     synchronize();
     const snapshot = state();
-    if (snapshot.status !== "verified" || !isAudience(snapshot.audience))
+    const quarantinedManager =
+      managerContinuation &&
+      managerContinuation.audience === snapshot.audience &&
+      ["unavailable", "pending"].includes(snapshot.status);
+    if (
+      (snapshot.status !== "verified" && !quarantinedManager) ||
+      !isAudience(snapshot.audience)
+    )
       return;
+    recoveryIdentity = undefined;
     returnTarget.clear();
     const marker = tabs.write(true);
     observed = marker;
