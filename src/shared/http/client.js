@@ -1,7 +1,7 @@
 import {
   isLoanApi,
   isLoanRead,
-  loanWriteSpec,
+  loanRequestSpec,
   loanFields,
   loanIntegers,
   principal,
@@ -208,11 +208,16 @@ export function createTransport(
     timeout: 12_000,
   }),
 ) {
-  return async function request(
-    { path, method = "GET", params, body, headers, signal, responseMedia },
-    credential,
-    role,
-  ) {
+  return async function request(input, credential, role) {
+    const {
+      path,
+      method = "GET",
+      params,
+      body,
+      headers,
+      signal,
+      responseMedia,
+    } = input;
     validatePath(path);
     const jpeg = responseMedia === "jpeg";
     const history = isHistoryApi(path);
@@ -236,7 +241,7 @@ export function createTransport(
     const payment = isPaymentApi(path);
     const args = { path, method, body, params, headers, responseMedia };
     const loan = isLoanApi(path);
-    const loanWrite = loan ? loanWriteSpec(args) : null;
+    const loanWrite = loan ? loanRequestSpec(input) : null;
     if (
       loan &&
       (!credential || role !== "CUSTOMER" || !(isLoanRead(args) || loanWrite))

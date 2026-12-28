@@ -1,6 +1,7 @@
 import { it, expect, vi, afterEach } from "vitest";
 import { createBankStore } from "@/app/store";
 import { createTransport } from "@/shared/http/client";
+import { loanWriteSpec, loanRequestSpec } from "@/shared/http/loan-paths";
 import {
   access,
   customer,
@@ -145,7 +146,14 @@ async function setup() {
         : { application: data }),
     });
   };
-  const run = (intent, stage = "final", proof, code, recovery = false) =>
+  const run = (
+    intent,
+    stage = "final",
+    proof,
+    code,
+    recovery = false,
+    overrides = {},
+  ) =>
     executeLoan({
       session,
       identity: customer,
@@ -158,6 +166,7 @@ async function setup() {
       signal,
       guard: () => !signal.aborted,
       recovery,
+      ...overrides,
     });
   const start = async (intent) => {
     bank.responses.push({ status: 202, data: challenge() });
@@ -227,7 +236,7 @@ it("requires a matching, live challenge and keeps code and consumption windows s
   expect(bank.writes).toHaveLength(4);
 });
 it("handles a retained verified stage and honors retry delays", async () => {
-  const { read, run, bank } = await setup();
+  const { read, run, bank, store, signal } = await setup();
   const intent = await read();
   bank.responses.push({ status: 202, data: verifiedProof() });
   const { proof } = await run(intent, "start");
@@ -239,6 +248,7 @@ it("handles a retained verified stage and honors retry delays", async () => {
   });
   const denied = await run(intent, "final", proof);
   expect(denied.unknown).toBeTruthy();
+  await checkLoan(store, denied.unknown, signal);
   expect((await run(intent, "final", proof, undefined, true)).keep).toBe(true);
   expect(bank.writes).toHaveLength(2);
 });
@@ -427,7 +437,7 @@ it("keeps product scopes independent and recognizes an active application refusa
   expect(second.scope).not.toBe(first.scope);
   expect(second.key).not.toBe(first.key);
   expect(await checkLoan(store, { intent: first }, signal)).toEqual({
-    checked: true,
+    error: true,
   });
 });
 
@@ -498,4 +508,245 @@ it("distinguishes lost ownership and authentication from a verification refusal"
     "STRONG_AUTHENTICATION_REQUIRED",
   );
   expect(session.verifiedWorkSignal(customer)).toBeTruthy();
+});
+
+async function lostAcceptance() {
+  const ctx = await setup();
+  const { read, run, verify, bank, controller } = ctx;
+  const intent = await read();
+  const proof = await verify(intent);
+  bank.responses.push({ status: 500, data: {} });
+  const { unknown } = await run(intent, "final", proof);
+  controller.abort();
+  const signal = new AbortController().signal;
+  const recover = (extra = {}) =>
+    run(intent, "lookup", undefined, undefined, true, {
+      signal,
+      guard: () => !signal.aborted,
+      ...extra,
+    });
+  return { ...ctx, intent, proof, unknown, recover, signal };
+}
+
+it("rejects proofless first use even with forged flags at both transport boundaries", async () => {
+  const { session, transport, service, bank } = await setup();
+  const headers = Object.freeze({ "Idempotency-Key": loanId });
+  const mandate = { accountId: accountId(1), automaticEmiConsent: true };
+  for (const request of [
+    {
+      path: detail + "/offer-acceptance",
+      method: "POST",
+      body: { ...mandate, decision: "ACCEPT", offerId },
+    },
+    { path: detail + "/disbursement-account", method: "PUT", body: mandate },
+    {
+      path: "/loan-applications",
+      method: "POST",
+      body: {
+        loanProductId: productId,
+        branchId,
+        requestedAmount: "1200",
+        requestedTenureMonths: 12,
+        previewedProductVersion: 1,
+        disbursementAccountId: accountId(1),
+        automaticEmiConsent: true,
+      },
+    },
+  ]) {
+    const args = { ...request, headers, recovery: true, lookup: true };
+    expect(loanWriteSpec(args)).toBeNull();
+    expect(loanRequestSpec(args, customer, service.signal)).toBeNull();
+    await expect(transport(args, "token", "CUSTOMER")).rejects.toThrow();
+    expect(
+      (
+        await session.protectedWriteRequest(
+          {
+            identity: customer,
+            audience: "customer",
+            prepareDispatch: () => true,
+            beforeDispatch: () => true,
+          },
+          args,
+          service.signal,
+        )
+      ).notDispatched,
+    ).toBe(true);
+  }
+  expect(bank.writes).toHaveLength(0);
+});
+
+it("requires a fresh check in this dialog and rejects a copied, modified or competing recovery", async () => {
+  const {
+    bank,
+    service,
+    unknown,
+    read,
+    recover,
+    run,
+    store,
+    signal,
+    controller,
+    intent,
+    proof,
+    request,
+    transport,
+  } = await lostAcceptance();
+  expect((await recover()).stale).toBe(true);
+  expect((await run(intent, "final", proof, undefined, true)).stale).toBe(true);
+  expect(
+    (await checkLoan(store, unknown, controller.signal)).error,
+  ).toBeTruthy();
+  expect((await checkLoan(store, { ...unknown }, signal)).error).toBeTruthy();
+  await checkLoan(store, unknown, signal);
+  for (const changes of [
+    { key: loanId },
+    { body: { ...intent.body, accountId: loanId } },
+    { operation: "decline" },
+    { userId: loanId },
+    { id: loanId },
+  ]) {
+    expect((await recover({ intent: { ...intent, ...changes } })).stale).toBe(
+      true,
+    );
+  }
+  expect(
+    (await recover({ identity: { ...customer, userId: loanId } })).stale,
+  ).toBe(true);
+  expect((await recover({ signal: new AbortController().signal })).stale).toBe(
+    true,
+  );
+  const decline = await read("decline");
+  const pendingReply = deferred();
+  bank.responses.push(pendingReply.promise);
+  const active = recover();
+  expect((await recover()).stale).toBe(true);
+  expect(
+    (
+      await run(decline, "final", undefined, undefined, false, {
+        signal,
+        guard: () => true,
+      })
+    ).stale,
+  ).toBe(true);
+  await vi.waitFor(() => expect(bank.writes).toHaveLength(4));
+  const [wire] = request.mock.calls.at(-1);
+  expect(loanWriteSpec(wire)).toBeNull();
+  expect(
+    loanRequestSpec(wire, { ...customer, userId: loanId }, service.signal),
+  ).toBeNull();
+  expect(Object.isFrozen(wire.body)).toBe(true);
+  expect(Object.isFrozen(wire.headers)).toBe(true);
+  expect(wire.body).toEqual({ ...intent.body, decision: "ACCEPT" });
+  expect(wire.headers["Idempotency-Key"]).toBe(intent.key);
+  for (const modified of [
+    {},
+    { body: { ...wire.body, accountId: loanId } },
+    { headers: { "Idempotency-Key": loanId } },
+    { path: detail + "/disbursement-account" },
+    { method: "PUT" },
+  ]) {
+    await expect(
+      transport({ ...wire, ...modified }, "token", "CUSTOMER"),
+    ).rejects.toThrow();
+  }
+  expect(JSON.stringify(unknown)).not.toContain(proofId);
+  expect(JSON.stringify(unknown)).not.toContain(otpCode);
+  expect(JSON.stringify(store.getState().bankApi)).not.toContain(intent.key);
+  pendingReply.resolve({ data: answered("ACCEPTED_AWAITING_FUNDS") });
+  expect((await active).receipt.status).toBe("ACCEPTED_AWAITING_FUNDS");
+  expect(service.records.size).toBe(0);
+  expect(loanRequestSpec(wire)).toBeNull();
+  expect((await recover()).stale).toBe(true);
+  expect(bank.writes).toHaveLength(4);
+});
+
+it.each([
+  { status: 409, data: { code: "IDEMPOTENCY_CONFLICT" } },
+  { status: 503, data: {} },
+  { status: 200, data: answered("DISBURSED", { loanId: null }) },
+  { status: 200, data: answered("DISBURSED", { applicationId: loanId }) },
+  {
+    status: 200,
+    data: answered("DISBURSED", {
+      disbursementAccountId: loanId,
+      proposedEmiAccountId: loanId,
+    }),
+  },
+  {
+    status: 200,
+    data: answered("DISBURSED", {
+      review: { ...answered("DISBURSED").review, offerId: loanId },
+    }),
+  },
+  {
+    status: 200,
+    data: answered("DISBURSED", {
+      terms: { ...offer.terms, earlyClosureFeeRate: 1 },
+    }),
+  },
+  {
+    status: 200,
+    data: answered("DISBURSED"),
+    headers: { "cache-control": "private" },
+  },
+])(
+  "keeps the same lock after an invalid lookup response %#",
+  async (response) => {
+    const { unknown, bank, service, store, signal, recover, intent } =
+      await lostAcceptance();
+    const prior = { receipt: pending };
+    service.receipts.set(intent.scope, prior);
+    await checkLoan(store, unknown, signal);
+    bank.responses.push(response);
+    expect((await recover()).unknown).toBe(unknown);
+    expect(service.records.get(intent.scope)).toBe(unknown);
+    expect(service.receipts.get(intent.scope)).toBe(prior);
+    expect((await recover()).stale).toBe(true);
+    expect(bank.writes).toHaveLength(4);
+  },
+);
+
+it("enforces Retry-After and the first dispatch retention at the lookup boundary", async () => {
+  const { unknown, store, signal, recover, bank, service, intent } =
+    await lostAcceptance();
+  await checkLoan(store, unknown, signal);
+  bank.responses.push({
+    status: 429,
+    data: { code: "RATE_LIMITED" },
+    headers: { "retry-after": "60" },
+  });
+  expect((await recover()).unknown).toBe(unknown);
+  await checkLoan(store, unknown, signal);
+  expect((await recover()).keep).toBe(true);
+  vi.spyOn(Date, "now").mockReturnValue(unknown.started.wall + 91 * 86400000);
+  expect((await recover()).stale).toBe(true);
+  expect(service.records.get(intent.scope)).toBe(unknown);
+  expect(bank.writes).toHaveLength(4);
+});
+
+it("clears lookup authority on sign-out even if the response arrives later", async () => {
+  const { bank, service, unknown, store, signal, recover, session, request } =
+    await lostAcceptance();
+  await checkLoan(store, unknown, signal);
+  const gate = deferred();
+  bank.responses.push(gate.promise);
+  const active = recover();
+  await vi.waitFor(() => expect(bank.writes).toHaveLength(4));
+  const [wire] = request.mock.calls.at(-1);
+  await session.signOut();
+  expect(loanRequestSpec(wire)).toBeNull();
+  gate.resolve({ data: answered("DISBURSED") });
+  expect((await active).receipt).toBeUndefined();
+  expect(service.receipts.size).toBe(0);
+  expect(service.records.size).toBe(0);
+});
+
+it("keeps an uncertain request blocked when a fresh read loses ownership", async () => {
+  const { bank, service, unknown, store, signal, recover, intent } =
+    await lostAcceptance();
+  bank.application = { ...offer, applicationId: loanId };
+  expect((await checkLoan(store, unknown, signal)).error).toBeTruthy();
+  expect((await recover()).stale).toBe(true);
+  expect(service.records.get(intent.scope)).toBe(unknown);
+  expect(bank.writes).toHaveLength(3);
 });

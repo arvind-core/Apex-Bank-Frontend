@@ -1,4 +1,9 @@
-import { isLoanApi, isLoanRead, loanWriteSpec } from "@/shared/http/loan-paths";
+import {
+  isLoanApi,
+  isLoanRead,
+  loanRequestSpec,
+  loanRequestWithSignal,
+} from "@/shared/http/loan-paths";
 import { isCardApi, isCardRead, cardWriteSpec } from "@/shared/http/card-paths";
 import {
   isHistoryApi,
@@ -441,6 +446,7 @@ export function createSessionCoordinator({
       returnPath,
       prepareDispatch,
       beforeDispatch,
+      onLoanDispatch,
     },
     args,
     signal,
@@ -458,7 +464,7 @@ export function createSessionCoordinator({
     const allowed = loan
       ? audience === "customer" &&
         identity?.role === "CUSTOMER" &&
-        loanWriteSpec(args) &&
+        loanRequestSpec(args, identity, signal) &&
         typeof beforeDispatch === "function" &&
         typeof prepareDispatch === "function"
       : history
@@ -490,7 +496,15 @@ export function createSessionCoordinator({
       return skipped;
 
     const response = await request(
-      { ...args, signal: scope.combined },
+      loan
+        ? loanRequestWithSignal(
+            args,
+            scope.combined,
+            identity,
+            scope.sessionSignal,
+            onLoanDispatch,
+          )
+        : { ...args, signal: scope.combined },
       credential.accessToken,
       ...(loan ? ["CUSTOMER"] : []),
     );

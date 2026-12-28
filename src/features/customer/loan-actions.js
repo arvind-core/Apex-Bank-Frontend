@@ -19,6 +19,8 @@ import { clockSample, beforeEnd } from "./upi-operation";
 
 const sessions = new WeakMap();
 const bindings = new WeakMap();
+const dispatchedLoans = new WeakMap();
+const checks = new WeakMap();
 const day = 86400000;
 export function loanSession(session, identity) {
   const signal = session.verifiedWorkSignal(identity);
@@ -50,13 +52,16 @@ export function publish(service, scope, record) {
   else service.records.delete(scope);
   for (const notify of service.listeners) notify();
 }
-export function withinRetention({ started, intent }, now = clockSample()) {
+export function retentionEnd({ started, intent }) {
   const window = (intent.operation === "cancel" ? 1 : 91) * day;
+  return { mono: started.mono + window, wall: started.wall + window };
+}
+export function withinRetention(record, now = clockSample()) {
+  const { started } = record;
   return (
     now.wall >= started.wall &&
     now.mono >= started.mono &&
-    now.wall - started.wall < window &&
-    now.mono - started.mono < window
+    beforeEnd(retentionEnd(record), now)
   );
 }
 export function loanIntent({
@@ -126,6 +131,7 @@ export function loanIntent({
             offerId: application.review.offerId,
             ...(operation === "accept" ? mandate : { decision: "DECLINE" }),
           };
+  const key = crypto.randomUUID();
   return Object.freeze({
     scope,
     operation,
@@ -137,7 +143,7 @@ export function loanIntent({
     account,
     verify,
     body: Object.freeze(body),
-    key: crypto.randomUUID(),
+    key,
   });
 }
 
@@ -148,7 +154,7 @@ function command(intent, stage, proof, code) {
   return {
     path,
     method: operation === "change" && final ? "PUT" : "POST",
-    headers: { "Idempotency-Key": key },
+    headers: Object.freeze({ "Idempotency-Key": key }),
     body:
       stage === "verify"
         ? { ...body, code }
@@ -424,7 +430,7 @@ async function preflight(store, intent, signal) {
   };
 }
 
-export async function checkLoan(store, record, signal) {
+async function readStatus(store, record, signal) {
   const { intent } = record;
   if (intent.id) {
     const result = await freshLoan(
@@ -447,6 +453,23 @@ export async function checkLoan(store, record, signal) {
   return result.data ? { checked: true } : { error: result.error };
 }
 
+// The status check belongs to this dialog and this outstanding dispatch.
+// A list entry or current status is never used as the original receipt.
+export async function checkLoan(store, record, signal) {
+  const service = dispatchedLoans.get(record)?.service;
+  const current = () =>
+    service?.records.get(record.intent.scope) === record &&
+    !service.signal.aborted &&
+    !signal.aborted;
+  if (!current()) return { error: true };
+  checks.delete(signal);
+  const result = await readStatus(store, record, signal);
+  if (!current() || (!result.status && !result.checked))
+    return { error: result.error ?? true };
+  checks.set(signal, { record, store });
+  return result;
+}
+
 export async function executeLoan({
   store,
   session,
@@ -463,8 +486,16 @@ export async function executeLoan({
   if (!intent) return staleReview;
   const { scope, operation, id, userId, verify } = intent;
   const previous = service?.records.get(scope);
+  const origin = dispatchedLoans.get(previous);
   const final = stage === "final";
+  const lookup = stage === "lookup";
+  const review = stage === "review";
+  const check = checks.get(signal);
   const binding = bindings.get(proof);
+  const reverify =
+    recovery && (review || (!final && !lookup) || binding?.reverify);
+  const replay = recovery && !reverify;
+  const commandFinal = final || lookup;
   const revision = store.getState().auth.revision;
   const live = () =>
     guard() &&
@@ -475,15 +506,20 @@ export async function executeLoan({
   if (
     !service ||
     !live() ||
-    !["start", "verify", "final"].includes(stage) ||
+    !["start", "verify", "final", "lookup", "review"].includes(stage) ||
     (recovery
-      ? !final ||
+      ? origin?.service !== service ||
+        check?.record !== previous ||
+        check.store !== store ||
         previous?.stage !== "unknown" ||
         previous.intent !== intent ||
         !withinRetention(previous)
       : !!previous) ||
     (!verify && !final) ||
-    (verify && stage !== "start" && !proof) ||
+    ((lookup || review) && (!recovery || proof || code)) ||
+    (reverify && (!check.refused || (!review && !check.reviewed))) ||
+    (lookup && check.refused) ||
+    (verify && (final || stage === "verify") && !proof) ||
     (proof &&
       (binding?.intent !== intent ||
         binding.signal !== signal ||
@@ -491,7 +527,9 @@ export async function executeLoan({
         proof.verified !== final ||
         !beforeEnd(proof.end))) ||
     (stage === "verify" &&
-      (!/^\d+$/.test(code) || code.length !== proof.codeLength)) ||
+      (typeof code !== "string" ||
+        !/^\d+$/.test(code) ||
+        code.length !== proof.codeLength)) ||
     (stage === "start" && proof && waitingFor(proof.resend))
   )
     return denied;
@@ -500,15 +538,26 @@ export async function executeLoan({
   const lock = { stage: "sending", intent };
   publish(service, scope, lock);
   let dispatched = false,
-    started = previous?.started,
-    latest;
+    dispatchTime,
+    latest,
+    factory;
   const valid = () =>
     live() &&
+    (!recovery ||
+      (check === checks.get(signal) && withinRetention(previous))) &&
     service.records.get(scope) === lock &&
     (!proof ||
       (beforeEnd(proof.end) && revision === store.getState().auth.revision));
   const unknown = () => {
-    const record = { stage: "unknown", intent, started };
+    const record =
+      previous ??
+      Object.freeze({
+        stage: "unknown",
+        intent,
+        started: Object.freeze(dispatchTime),
+      });
+    if (!previous) dispatchedLoans.set(record, { service, factory });
+    checks.delete(signal);
     publish(service, scope, record);
     refreshLoanReads(
       store,
@@ -519,32 +568,47 @@ export async function executeLoan({
     return { unknown: record };
   };
   try {
+    if (review) {
+      const evidence = await preflight(store, intent, signal);
+      if (!valid() || !evidence?.()) return denied;
+      check.reviewed = true;
+      return { reviewed: true };
+    }
+    const args = lookup
+      ? origin.factory?.(valid)
+      : command(intent, stage, proof, code);
+    if (!args) return denied;
     const response = await session.protectedWriteRequest(
       {
         audience: "customer",
         identity,
         returnPath: location.pathname,
+        onLoanDispatch:
+          !recovery && final && verify
+            ? (create) => {
+                factory = create;
+              }
+            : undefined,
         prepareDispatch: async () => {
           if (!valid()) return false;
-          if (recovery) return withinRetention(previous);
+          if (replay) return true;
           latest = await preflight(store, intent, signal);
           return !!latest;
         },
         beforeDispatch: () => {
-          if (!valid() || (recovery ? !withinRetention(previous) : !latest?.()))
-            return false;
+          if (!valid() || (!replay && !latest?.())) return false;
           dispatched = true;
-          if (!started) started = clockSample();
+          dispatchTime = clockSample();
           return true;
         },
       },
-      command(intent, stage, proof, code),
-      final ? service.signal : signal,
+      args,
+      commandFinal ? service.signal : signal,
     );
     if (service.signal.aborted) return {};
     if (!dispatched || response.notDispatched) return denied;
     wait(service, scope, response);
-    if (!final) {
+    if (!commandFinal) {
       if (!valid() || !latest?.()) return denied;
       if (response.error)
         return {
@@ -560,14 +624,29 @@ export async function executeLoan({
               response.error.code,
             ),
         };
-      const next = parseCardChallenge(response, stage, started, proof, false);
+      const next = parseCardChallenge(
+        response,
+        stage,
+        dispatchTime,
+        proof,
+        false,
+      );
       if (!next || store.getState().auth.revision !== revision) return denied;
       if (proof) bindings.delete(proof);
-      bindings.set(next, { intent, signal, revision });
+      bindings.set(next, { intent, signal, revision, reverify });
       return { proof: next };
     }
     if (response.error) {
-      if (recovery || !definitive(response.error)) return unknown();
+      if (recovery) {
+        const result = unknown();
+        const refused =
+          lookup &&
+          pair(response.error) === "403 STRONG_AUTHENTICATION_REQUIRED";
+        if (refused && live())
+          checks.set(signal, { record: previous, store, refused: true });
+        return { ...result, refused, message: loanMessage(response.error) };
+      }
+      if (!definitive(response.error)) return unknown();
       refreshLoanReads(store, userId, id);
       return {
         message: loanMessage(response.error),
@@ -577,7 +656,19 @@ export async function executeLoan({
     }
     const receipt = loanReceipt(response, intent);
     if (!receipt) return unknown();
+    checks.delete(signal);
+    if (previous) dispatchedLoans.delete(previous);
     const result = { receipt, operation, replay: recovery };
+    if (recovery && id) {
+      // An earlier detail can still be cached while RTK defers invalidation.
+      // Never enable controls from the detail that preceded this receipt.
+      const detail = customerApi.endpoints.loanDetail.select({
+        userId,
+        id,
+        products: false,
+      })(store.getState());
+      result.previousRead = detail.requestId;
+    }
     service.receipts.set(scope, result);
     refreshLoanReads(
       store,
@@ -587,9 +678,11 @@ export async function executeLoan({
     );
     return result;
   } catch {
-    return dispatched && final && !service.signal.aborted ? unknown() : denied;
+    return dispatched && commandFinal && !service.signal.aborted
+      ? unknown()
+      : denied;
   } finally {
     if (service.records.get(scope) === lock)
-      publish(service, scope, dispatched && final ? null : previous);
+      publish(service, scope, dispatched && commandFinal ? null : previous);
   }
 }

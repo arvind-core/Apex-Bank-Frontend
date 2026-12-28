@@ -38,7 +38,15 @@ function useActions(scope, query) {
       queueMicrotask(() => setIntent(null));
     }
   }, [denied, service, scope]);
-  const blocked = !service || !!record || query.isFetching || !!query.error;
+  const receipt = service?.receipts.get(scope);
+  const awaitingRefresh =
+    !!receipt?.previousRead && receipt.previousRead === query.requestId;
+  const blocked =
+    !service ||
+    !!record ||
+    query.isFetching ||
+    !!query.error ||
+    awaitingRefresh;
   function open(event, values) {
     if (blocked && !values.recovery) return;
     trigger.current = event.currentTarget;
@@ -68,9 +76,7 @@ function useActions(scope, query) {
             </Button>
           </section>
         )}
-        {!denied && service?.receipts.get(scope) && (
-          <Receipt result={service.receipts.get(scope)} />
-        )}
+        {!denied && receipt && <Receipt result={receipt} />}
       </div>
     ),
     dialog: intent && service && !denied && (
@@ -103,7 +109,11 @@ function Receipt({ result }) {
       </p>
       {receipt.loanId && <p>Loan reference {receipt.loanId}</p>}
       {receipt.status === "ACCEPTED_AWAITING_FUNDS" && (
-        <p>Funds have yet to be disbursed.</p>
+        <p>
+          {replay
+            ? "The bank was awaiting funds at the time of this response."
+            : "Funds have yet to be disbursed."}
+        </p>
       )}
       <Link
         className="customer-link"

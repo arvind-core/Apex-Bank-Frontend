@@ -16,7 +16,12 @@ import { Money } from "./account-presentation";
 import { upiAccountLabel } from "./labels";
 import { dateTime, statusLabel } from "./loan-display";
 import { Facts, Figures } from "./loan-views";
-import { executeLoan, checkLoan, withinRetention } from "./loan-actions";
+import {
+  executeLoan,
+  checkLoan,
+  withinRetention,
+  retentionEnd,
+} from "./loan-actions";
 import { beforeEnd } from "./upi-operation";
 import { formatBankDate } from "@/shared/format";
 
@@ -106,8 +111,19 @@ function Review({ intent }) {
     </div>
   );
 }
-function Recovery({ record, checked, onCheck, onRetry, proof, busy, wait }) {
-  const allowed = withinRetention(record) && (!record.intent.verify || proof);
+function Recovery({
+  record,
+  checked,
+  run,
+  proof,
+  busy,
+  wait,
+  refused,
+  error,
+  focus,
+}) {
+  const allowed = withinRetention(record);
+  const lookup = record.intent.verify && !proof;
   return (
     <>
       <p role="alert">
@@ -123,20 +139,52 @@ function Recovery({ record, checked, onCheck, onRetry, proof, busy, wait }) {
         </p>
       )}
       <div className="dialog-actions">
-        <Button variant="secondary" disabled={busy} onClick={onCheck}>
+        <Button
+          variant="secondary"
+          disabled={busy}
+          onClick={() => run("check")}
+        >
           Check bank status
         </Button>
-        {checked && !checked.error && allowed && (
-          <Button disabled={busy || wait} onClick={onRetry}>
-            Retry original request
+        {allowed && refused && (
+          <Button
+            ref={focus}
+            disabled={busy || wait}
+            onClick={() => run("review")}
+          >
+            Review original request
+          </Button>
+        )}
+        {checked && !checked.error && allowed && !refused && (
+          <Button
+            ref={error ? undefined : focus}
+            disabled={busy || wait}
+            onClick={() => run(lookup ? "lookup" : "final")}
+          >
+            {lookup ? "Recover original response" : "Retry original request"}
           </Button>
         )}
       </div>
       {!allowed && (
         <p className="muted">
-          {withinRetention(record)
-            ? "The verification is no longer available. Check the latest status."
-            : "The retry window has ended. Check the latest status."}
+          The retry window has ended. Check the latest status.
+        </p>
+      )}
+      {allowed && lookup && !refused && (
+        <p className="muted">
+          Ask the bank for its earlier response using the original request and
+          key. A new action requires verification.
+        </p>
+      )}
+      {refused && (
+        <p>
+          The bank requires verification. Review the same request to check
+          whether it is still eligible.
+        </p>
+      )}
+      {error && (
+        <p role="alert" tabIndex={-1} ref={focus} className="feedback-error">
+          {error}
         </p>
       )}
     </>
@@ -163,9 +211,16 @@ export function LoanDialog({
   const sending = useRef(false);
   const controller = useRef(null);
   const focus = useRef(null);
-  const recovery = record?.stage === "unknown";
+  const [outstanding, setOutstanding] = useState(
+    record?.stage === "unknown" ? record : null,
+  );
+  const [refused, setRefused] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
+  const recovery = !!outstanding;
+  const recovering = recovery && !reviewing;
   const wait = service.waits.get(intent.scope);
   const end = proof?.end;
+  const retention = outstanding && retentionEnd(outstanding);
   const deadline =
     intent.application?.validTill ??
     istStart(nextDay(intent.preview.assumedDisbursementDate));
@@ -174,24 +229,28 @@ export function LoanDialog({
   const time = useClock(
     Math.max(
       end?.mono ?? 0,
+      retention?.mono ?? 0,
       wait?.mono ?? 0,
       clock ? clock.mono + remaining : 0,
     ),
     Math.max(
       end?.wall ?? 0,
+      retention?.wall ?? 0,
       wait?.wall ?? 0,
       clock ? clock.wall + remaining : 0,
     ),
     proof || wait ? 500 : 30000,
   );
   const expired = proof && !beforeEnd(end, time);
+  const elapsed = !!retention && !beforeEnd(retention, time);
   const passed = !!clock && bankNow(clock, time) >= instantMs(deadline);
   const stale =
-    !recovery &&
+    !recovering &&
     !receipt &&
     !busy &&
     !blocked &&
-    (passed ||
+    (elapsed ||
+      passed ||
       !clock ||
       latest?.updatedAt !== (intent.application ?? intent.product).updatedAt ||
       latest?.status !== intent.application?.status ||
@@ -211,17 +270,24 @@ export function LoanDialog({
       queueMicrotask(() => {
         setProof(null);
         if (!recovery) setBlocked(true);
+        if (recovery && reviewing) {
+          setReviewing(false);
+          setRefused(false);
+          setChecked(null);
+        }
         setError(
           stale
             ? "Review the current details before continuing."
-            : "Verification expired. Start a new review.",
+            : recovery
+              ? "Verification expired. Check bank status to recover the earlier response."
+              : "Verification expired. Start a new review.",
         );
       });
     }
-  }, [expired, stale, recovery]);
+  }, [expired, stale, recovery, reviewing]);
   useLayoutEffect(() => {
     if (!busy) focus.current?.focus();
-  }, [busy, proof, error, receipt, checked]);
+  }, [busy, proof, error, receipt, checked, refused, reviewing]);
   async function run(stage, secret) {
     if (
       sending.current ||
@@ -235,7 +301,7 @@ export function LoanDialog({
     setError("");
     const result =
       stage === "check"
-        ? await checkLoan(store, record, signal)
+        ? await checkLoan(store, outstanding, signal)
         : await executeLoan({
             session,
             identity,
@@ -253,7 +319,26 @@ export function LoanDialog({
     sending.current = false;
     setBusy(false);
     if (stage === "check") {
+      setRefused(false);
       setChecked(result);
+      return;
+    }
+    if (result.reviewed) {
+      setReviewing(true);
+      setRefused(false);
+      return;
+    }
+    if (result.unknown) {
+      setOutstanding(result.unknown);
+      setChecked(null);
+      setRefused(!!result.refused);
+      setReviewing(false);
+      if (result.refused || reviewing) setProof(null);
+      if (!result.refused && recovery)
+        setError(
+          "The bank could not confirm the original response. " +
+            (result.message ?? "Check bank status again."),
+        );
       return;
     }
     if (result.proof) setProof(result.proof);
@@ -261,12 +346,18 @@ export function LoanDialog({
       setError(result.message);
       if (!result.keep) {
         setProof(null);
-        setBlocked(true);
+        if (recovery) {
+          setReviewing(false);
+          setRefused(false);
+          setChecked(null);
+          setError(
+            "The original request could not be verified. Check the current details before trying again.",
+          );
+        } else setBlocked(true);
       }
       if (result.stale) finish(result);
       if (result.code) setCode(result.code);
     }
-    if (result.unknown) setChecked(null);
     if (result.receipt) {
       setReceipt(result.receipt);
       setProof(null);
@@ -279,11 +370,13 @@ export function LoanDialog({
       onOpenChange={(open) => {
         if (!open) close();
       }}
-      title={receipt ? "Bank response" : recovery ? "Check bank status" : title}
+      title={
+        receipt ? "Bank response" : recovering ? "Check bank status" : title
+      }
       description={
         receipt
           ? statusLabel(receipt.status)
-          : recovery
+          : recovering
             ? "A retry uses the same request and key."
             : description
       }
@@ -301,10 +394,12 @@ export function LoanDialog({
       <div className="loan-review">
         {receipt ? (
           <div role="status" tabIndex={-1} ref={focus}>
+            {recovery && <p>Original bank response</p>}
             {receipt.status === "ACCEPTED_AWAITING_FUNDS" && (
               <p>
-                Funds have yet to be disbursed. The bank can process the offer
-                before its deadline.
+                {recovery
+                  ? "The bank was awaiting funds at the time of this response."
+                  : "Funds have yet to be disbursed. The bank can process the offer before its deadline."}
               </p>
             )}
             {receipt.loanId && <p>Loan reference {receipt.loanId}</p>}
@@ -317,18 +412,26 @@ export function LoanDialog({
         ) : (
           <>
             <Review intent={intent} />
-            {recovery ? (
+            {recovering ? (
               <Recovery
-                record={record}
+                record={outstanding}
                 checked={checked}
-                onCheck={() => run("check")}
-                onRetry={() => run("final")}
+                run={run}
+                refused={refused}
+                error={error}
+                focus={focus}
                 proof={expired ? null : proof}
                 busy={busy}
                 wait={waiting}
               />
             ) : (
               <>
+                {reviewing && (
+                  <p role="status">
+                    Result not confirmed. Review the unchanged request and
+                    verify again before confirming.
+                  </p>
+                )}
                 {proof && !expired && (
                   <p role="status">
                     {proof.verified

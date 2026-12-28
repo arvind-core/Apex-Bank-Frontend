@@ -115,7 +115,7 @@ function setup(backend, application = pending) {
   });
   return bank;
 }
-function command(backend, bank, path, body, response, method = "POST") {
+function command(backend, bank, path, body, response, method = "POST", lookup) {
   const read = backend.handlers.get(path);
   backend.privatePaths.add(path);
   backend.handlers.set(path, async (r) => {
@@ -134,22 +134,26 @@ function command(backend, bank, path, body, response, method = "POST") {
     expect(keys[0].value).toMatch(/^[0-9a-f-]{36}$/);
     if (body) {
       expect(headers["content-type"]).toBe("application/json");
-      expect(sent.postDataJSON()).toEqual(body);
+      const expected =
+        lookup && bank.writes.some((w) => w.path === path) ? lookup : body;
+      expect(sent.postDataJSON()).toEqual(expected);
+      if (expected.requestedAmount)
+        expect(sent.postData()).toContain('"requestedAmount":1200');
     } else expect(sent.postData()).toBeNull();
     bank.writes.push({ key: keys[0].value, path });
     return response(r);
   });
 }
-function proof(backend, bank, start, body) {
+function proof(backend, bank, start, body, id = proofId) {
   command(backend, bank, start, body, (r) =>
-    reply(r, challenge(Date.now(), 60000), 202),
+    reply(r, { ...challenge(Date.now(), 60000), challengeId: id }, 202),
   );
   command(
     backend,
     bank,
-    start + "/" + proofId + "/verify",
+    start + "/" + id + "/verify",
     { ...body, code: otpCode },
-    (r) => reply(r, verifiedProof()),
+    (r) => reply(r, { ...verifiedProof(), challengeId: id }),
   );
 }
 async function verify(page) {
@@ -1006,4 +1010,420 @@ test("displays a direct approval and hides resolved actions", async ({
   await expect(button(page, "Cancel application")).toHaveCount(0);
   await expect(button(page, "Review account change")).toHaveCount(0);
   await layout(page);
+});
+
+const recoveryButton = "Recover original response";
+const acceptFields = { ...acceptanceBody, decision: "ACCEPT" };
+async function reopenApplication(page) {
+  await click(page, "Close review");
+  await link(page, "Back to applications").click();
+  await link(page, "View application").click();
+  await click(page, "Check bank status");
+}
+async function checkRecovery(page) {
+  await expect(button(page, recoveryButton)).toHaveCount(0);
+  await click(page, "Check bank status");
+  await expect(button(page, recoveryButton)).toBeEnabled();
+}
+
+for (const suspended of [false, true]) {
+  test(
+    "recovers a dismissed acceptance before replacing the destination" +
+      (suspended ? " after suspension" : ""),
+    async ({ page, backend }) => {
+      const bank = setup(backend, offer);
+      const original = answered("ACCEPTED_AWAITING_FUNDS");
+      const replacement = { accountId: accountId(2), ...consent };
+      const newProof = accountId(900);
+      let effects = 0;
+      proof(backend, bank, acceptance + "/challenges", acceptanceBody);
+      command(
+        backend,
+        bank,
+        acceptance,
+        { ...acceptFields, verificationChallengeId: proofId },
+        (r) => {
+          if (effects) return reply(r, original);
+          effects++;
+          bank.application = {
+            ...original,
+            replacementRequired: true,
+            updatedAt: "2024-01-31T00:00:31Z",
+          };
+          if (suspended) {
+            bank.account = {
+              ...bank.account,
+              status: "SUSPENDED",
+              suspendedUntil: "2024-02-01T00:00:00Z",
+            };
+            bank.date = "Wed, 31 Jan 2024 00:00:31 GMT";
+          }
+          return r.abort();
+        },
+        "POST",
+        acceptFields,
+      );
+      proof(backend, bank, change + "/challenges", replacement, newProof);
+      command(
+        backend,
+        bank,
+        change,
+        { ...replacement, verificationChallengeId: newProof },
+        (r) => {
+          bank.application = {
+            ...bank.application,
+            disbursementAccountId: accountId(2),
+            proposedEmiAccountId: accountId(2),
+            replacementRequired: false,
+            mandateVerifiedAt: "2024-01-31T00:00:32Z",
+            updatedAt: "2024-01-31T00:00:32Z",
+          };
+          return reply(r, bank.application);
+        },
+        "PUT",
+      );
+      await accept(page);
+      await click(page, "Accept offer");
+      await expect(
+        dialog(page).getByText(/Result not confirmed/),
+      ).toBeVisible();
+      await reopenApplication(page);
+      await click(page, "Check bank status");
+      await expect(
+        dialog(page).getByText(
+          "Current bank status · Accepted, awaiting funds",
+        ),
+      ).toBeVisible();
+      expect(bank.writes).toHaveLength(3);
+      await expect(button(page, recoveryButton)).toBeFocused();
+      await layout(page);
+      await page.keyboard.press("Enter");
+      await expect(
+        dialog(page).getByText("Original bank response"),
+      ).toBeVisible();
+      await expect(dialog(page).getByRole("status")).toBeFocused();
+      await click(page, "Close review");
+      await expect(page.locator("#loan-status")).toBeFocused();
+      await expect(
+        page.getByText(/Choose another eligible account/),
+      ).toBeVisible();
+      await expect(page.getByText("Original bank response")).toBeVisible();
+      await expect(button(page, "Review acceptance")).toHaveCount(0);
+      await field(page, "Disbursement account").selectOption(accountId(2));
+      await page.getByRole("checkbox").check();
+      await click(page, "Review account change");
+      await verify(page);
+      expect(bank.writes).toHaveLength(6);
+      await click(page, "Confirm account change");
+      await expect(
+        dialog(page).getByRole("heading", { name: "Bank response" }),
+      ).toBeVisible();
+      await click(page, "Close review");
+      await expect(page.getByText(accountId(2), { exact: true })).toBeVisible();
+      expect(effects).toBe(1);
+      expect(bank.writes.map((w) => w.path)).toEqual([
+        acceptance + "/challenges",
+        acceptance + "/challenges/" + proofId + "/verify",
+        acceptance,
+        acceptance,
+        change + "/challenges",
+        change + "/challenges/" + newProof + "/verify",
+        change,
+      ]);
+      const keys = bank.writes.map((w) => w.key);
+      expect(keys.slice(0, 4)).toEqual(Array(4).fill(keys[0]));
+      expect(keys.slice(4)).toEqual(Array(3).fill(keys[4]));
+      expect(keys[4]).not.toBe(keys[0]);
+    },
+  );
+}
+
+test("recovers a verified creation after returning to its product", async ({
+  page,
+  backend,
+}) => {
+  const bank = setup(backend, null);
+  const body = { ...request, disbursementAccountId: accountId(1), ...consent };
+  const original = { ...pending, ...mandate };
+  proof(backend, bank, applications + "/disbursement-account-challenges", body);
+  command(
+    backend,
+    bank,
+    applications,
+    { ...body, verificationChallengeId: proofId },
+    (r) => {
+      if (bank.application)
+        return reply(r, original, 201, { location: detail });
+      bank.application = original;
+      return r.abort();
+    },
+    "POST",
+    body,
+  );
+  await quote(page);
+  await field(page, "Disbursement account").selectOption(accountId(1));
+  await page.getByRole("checkbox").check();
+  await click(page, "Review application");
+  await verify(page);
+  await click(page, "Submit application");
+  await expect(dialog(page).getByText(/Result not confirmed/)).toBeVisible();
+  await click(page, "Close review");
+  await link(page, "Back to products").click();
+  await link(page, "View product").click();
+  await click(page, "Check bank status");
+  await checkRecovery(page);
+  await click(page, recoveryButton);
+  await expect(dialog(page).getByText("Original bank response")).toBeVisible();
+  await dialog(page)
+    .getByRole("link", { name: "View current application" })
+    .click();
+  await expect(page).toHaveURL(detailRoute);
+  await expect(page.getByText(accountId(1), { exact: true })).toBeVisible();
+  expect(bank.writes).toHaveLength(4);
+  expect(new Set(bank.writes.map((w) => w.key)).size).toBe(1);
+});
+
+test("recovers a verified account change after dismissal without accepting the offer", async ({
+  page,
+  backend,
+}) => {
+  const bank = setup(backend, offer);
+  const body = { accountId: accountId(2), ...consent };
+  proof(backend, bank, change + "/challenges", body);
+  command(
+    backend,
+    bank,
+    change,
+    { ...body, verificationChallengeId: proofId },
+    (r) => {
+      if (bank.application.disbursementAccountId === accountId(2))
+        return reply(r, bank.application);
+      bank.application = {
+        ...offer,
+        disbursementAccountId: accountId(2),
+        proposedEmiAccountId: accountId(2),
+        mandateVerifiedAt: "2024-01-31T00:00:01Z",
+        updatedAt: "2024-01-31T00:00:01Z",
+      };
+      return r.abort();
+    },
+    "PUT",
+    body,
+  );
+  await page.goto(detailRoute);
+  await field(page, "Disbursement account").selectOption(accountId(2));
+  await page.getByRole("checkbox").check();
+  await click(page, "Review account change");
+  await verify(page);
+  await click(page, "Confirm account change");
+  await expect(dialog(page).getByText(/Result not confirmed/)).toBeVisible();
+  await reopenApplication(page);
+  await checkRecovery(page);
+  await click(page, recoveryButton);
+  await expect(dialog(page).getByText("Original bank response")).toBeVisible();
+  await click(page, "Close review");
+  await expect(page.getByText(accountId(2), { exact: true })).toBeVisible();
+  await expect(button(page, "Check account for acceptance")).toBeEnabled();
+  expect(bank.writes).toHaveLength(4);
+  expect(new Set(bank.writes.map((w) => w.key)).size).toBe(1);
+});
+
+for (const expired of [false, true]) {
+  test(
+    "recovers a historical waiting response after " +
+      (expired ? "proof expiry" : "navigation") +
+      " and preserves the issued loan",
+    async ({ page, backend }) => {
+      const bank = setup(backend, offer);
+      proof(backend, bank, acceptance + "/challenges", acceptanceBody);
+      command(
+        backend,
+        bank,
+        acceptance,
+        { ...acceptFields, verificationChallengeId: proofId },
+        (r) => {
+          if (bank.application.status === "DISBURSED")
+            return reply(r, answered("ACCEPTED_AWAITING_FUNDS"));
+          bank.application = answered("DISBURSED");
+          return r.abort();
+        },
+        "POST",
+        acceptFields,
+      );
+      await accept(page);
+      await click(page, "Accept offer");
+      await expect(
+        dialog(page).getByText(/Result not confirmed/),
+      ).toBeVisible();
+      if (expired) {
+        await page.clock.setFixedTime(Date.now() + 130000);
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+        await expect(
+          dialog(page).getByText(/Verification expired/),
+        ).toBeVisible();
+      } else await reopenApplication(page);
+      await checkRecovery(page);
+      await click(page, recoveryButton);
+      await expect(
+        dialog(page).getByText("Original bank response"),
+      ).toBeVisible();
+      await expect(dialog(page).getByRole("status")).toBeFocused();
+      await click(page, "Close review");
+      await expect(page.locator("#loan-status")).toBeFocused();
+      await expect(page.getByText(loanId, { exact: true })).toBeVisible();
+      await expect(button(page, "Decline offer")).toHaveCount(0);
+      await expect(button(page, "Review acceptance")).toHaveCount(0);
+      await expect(button(page, "Review account change")).toHaveCount(0);
+      expect(bank.writes).toHaveLength(4);
+      expect(new Set(bank.writes.map((w) => w.key)).size).toBe(1);
+    },
+  );
+}
+
+test("a missing receipt requires a fresh review, verification and final click with the original key", async ({
+  page,
+  backend,
+}) => {
+  const bank = setup(backend, offer);
+  const newProof = accountId(910);
+  const start = acceptance + "/challenges";
+  proof(backend, bank, start, acceptanceBody);
+  let attempts = 0;
+  command(
+    backend,
+    bank,
+    acceptance,
+    { ...acceptFields, verificationChallengeId: proofId },
+    (r) => {
+      if (++attempts === 1) return r.abort();
+      if (attempts === 2)
+        return reply(r, { code: "STRONG_AUTHENTICATION_REQUIRED" }, 403);
+      bank.application = answered("DISBURSED");
+      return reply(r, bank.application);
+    },
+    "POST",
+    acceptFields,
+  );
+  await accept(page);
+  await click(page, "Accept offer");
+  await expect(dialog(page).getByText(/Result not confirmed/)).toBeVisible();
+  await reopenApplication(page);
+  await checkRecovery(page);
+  await click(page, recoveryButton);
+  await expect(button(page, "Review original request")).toBeVisible();
+  expect(bank.writes).toHaveLength(4);
+  await click(page, "Review original request");
+  await expect(button(page, "Send code")).toBeEnabled();
+  expect(bank.writes).toHaveLength(4);
+  proof(backend, bank, start, acceptanceBody, newProof);
+  command(
+    backend,
+    bank,
+    acceptance,
+    { ...acceptFields, verificationChallengeId: newProof },
+    (r) => {
+      bank.application = answered("DISBURSED");
+      return reply(r, bank.application);
+    },
+  );
+  await verify(page);
+  expect(bank.writes).toHaveLength(6);
+  await click(page, "Accept offer");
+  await expect(dialog(page).getByText(new RegExp(loanId))).toBeVisible();
+  expect(bank.writes).toHaveLength(7);
+  expect(new Set(bank.writes.map((w) => w.key)).size).toBe(1);
+});
+
+test("keeps a refused lookup locked when the original account moves", async ({
+  page,
+  backend,
+}) => {
+  const bank = setup(backend, offer);
+  proof(backend, bank, acceptance + "/challenges", acceptanceBody);
+  command(
+    backend,
+    bank,
+    acceptance,
+    { ...acceptFields, verificationChallengeId: proofId },
+    (r) =>
+      bank.writes.length === 3
+        ? r.abort()
+        : reply(r, { code: "STRONG_AUTHENTICATION_REQUIRED" }, 403),
+    "POST",
+    acceptFields,
+  );
+  await accept(page);
+  await click(page, "Accept offer");
+  await expect(dialog(page).getByText(/Result not confirmed/)).toBeVisible();
+  await reopenApplication(page);
+  await checkRecovery(page);
+  await click(page, recoveryButton);
+  await expect(button(page, "Review original request")).toBeVisible();
+  bank.account = { ...bank.account, branch: accountRow(1).branch };
+  await click(page, "Review original request");
+  await expect(
+    dialog(page).getByText(/original request could not be verified/),
+  ).toBeVisible();
+  await expect(button(page, "Send code")).toHaveCount(0);
+  await click(page, "Close review");
+  await expect(button(page, "Decline offer")).toBeDisabled();
+  expect(bank.writes).toHaveLength(4);
+});
+
+test("keeps the recovered receipt through a failed refresh and hides it after access loss", async ({
+  page,
+  backend,
+}) => {
+  const bank = setup(backend, offer);
+  const logs = [];
+  page.on("console", (message) => logs.push(message.text()));
+  proof(backend, bank, acceptance + "/challenges", acceptanceBody);
+  command(
+    backend,
+    bank,
+    acceptance,
+    { ...acceptFields, verificationChallengeId: proofId },
+    (r) => {
+      if (bank.writes.length === 3) {
+        bank.application = answered("ACCEPTED_AWAITING_FUNDS", {
+          replacementRequired: true,
+        });
+        return r.abort();
+      }
+      backend.handlers.set(detail, (read) => reply(read, {}, 503));
+      return reply(r, answered("ACCEPTED_AWAITING_FUNDS"));
+    },
+    "POST",
+    acceptFields,
+  );
+  await accept(page);
+  await click(page, "Accept offer");
+  await expect(dialog(page).getByText(/Result not confirmed/)).toBeVisible();
+  await reopenApplication(page);
+  await checkRecovery(page);
+  await click(page, recoveryButton);
+  await expect(dialog(page).getByText("Original bank response")).toBeVisible();
+  await click(page, "Close review");
+  await expect(page.getByText("Application unavailable")).toBeVisible();
+  await expect(page.getByText("Original bank response")).toBeVisible();
+  await expect(button(page, "Review account change")).toHaveCount(0);
+  backend.handlers.set(detail, (r) =>
+    reply(r, { code: "LOAN_APPLICATION_NOT_FOUND" }, 404),
+  );
+  await click(page, "Refresh application");
+  await expect(page.getByText("Original bank response")).toHaveCount(0);
+  await expect(page.getByText(/Lower limit/)).toHaveCount(0);
+  expect(bank.writes).toHaveLength(4);
+  const privateState = await page.evaluate(() =>
+    JSON.stringify([
+      location.href,
+      history.state,
+      localStorage,
+      sessionStorage,
+    ]),
+  );
+  for (const value of [proofId, otpCode, bank.writes[0].key]) {
+    expect(privateState).not.toContain(value);
+    expect(logs.join(" ")).not.toContain(value);
+  }
 });

@@ -189,6 +189,78 @@ export function loanWriteSpec({
   return null;
 }
 
+// The coordinator hands the originating operation a factory only at
+// dispatch. Its closure retains the business fields, never the proof,
+// the original dialog signal, or the access token.
+const lookups = new WeakMap();
+function lookupFactory(args, identity, sessionSignal) {
+  const spec = loanWriteSpec(args);
+  if (
+    spec?.stage !== "final" ||
+    !args.body.verificationChallengeId ||
+    !Object.isFrozen(args.headers)
+  )
+    return null;
+  const { verificationChallengeId: Proof, ...business } = args.body;
+  const original = Object.freeze({
+    method: args.method,
+    path: args.path,
+    headers: args.headers,
+    body: Object.freeze(business),
+  });
+  return makeLookup(original, identity.userId, spec, sessionSignal);
+}
+function makeLookup(original, owner, spec, sessionSignal) {
+  return (isCurrent) => {
+    if (sessionSignal.aborted || !isCurrent()) return null;
+    const request = Object.freeze({ ...original });
+    lookups.set(request, { spec, owner, sessionSignal, isCurrent });
+    return request;
+  };
+}
+
+export function loanRequestSpec(args, identity, signal) {
+  const lookup = lookups.get(args);
+  if (!lookup) return loanWriteSpec(args);
+  if (
+    lookup.sessionSignal.aborted ||
+    args.signal?.aborted ||
+    !lookup.isCurrent() ||
+    (identity &&
+      (identity.userId !== lookup.owner ||
+        identity.role !== "CUSTOMER" ||
+        signal !== lookup.sessionSignal))
+  )
+    return null;
+  return lookup.spec;
+}
+
+// Preserve the exact capability only on the coordinator's signal copy.
+export function loanRequestWithSignal(
+  args,
+  signal,
+  identity,
+  sessionSignal,
+  onDispatch,
+) {
+  const lookup = lookups.get(args);
+  if (!lookup) {
+    if (
+      onDispatch &&
+      identity?.role === "CUSTOMER" &&
+      sessionSignal &&
+      !sessionSignal.aborted
+    ) {
+      const factory = lookupFactory(args, identity, sessionSignal);
+      if (factory) onDispatch(factory);
+    }
+    return { ...args, signal };
+  }
+  const request = Object.freeze({ ...args, signal });
+  lookups.set(request, lookup);
+  return request;
+}
+
 const terms = [
   "minimumAmount",
   "maximumAmount",
