@@ -34,6 +34,7 @@ const source = accountDetail(2, { balance: 1600, accountType: "CURRENT" });
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 const link = (page, name) => page.getByRole("link", { name, exact: true });
 const dialog = (page) => page.getByRole("dialog");
+const nextProofId = accountId(832);
 const cases = {
   mandate: [
     "Change automatic EMI account",
@@ -73,6 +74,7 @@ function bankFixture(backend, kind = "due") {
     challenges: 0,
     verifies: 0,
     effects: 0,
+    challengeId: proofId,
     closedQuoteReads: 0,
     source,
     outlet: "drop",
@@ -206,7 +208,10 @@ function bankFixture(backend, kind = "due") {
       "challenges",
       endpoint + "/challenges",
       initial,
-      () => challenge(Date.now(), 60_000),
+      () => ({
+        ...challenge(Date.now(), 60_000),
+        challengeId: bank.challengeId,
+      }),
       202,
     ],
     [
@@ -216,12 +221,24 @@ function bankFixture(backend, kind = "due") {
       () => verifiedProof(),
       200,
     ],
+    [
+      "verifies",
+      endpoint + "/challenges/" + nextProofId + "/verify",
+      { ...initial, code: otpCode },
+      () => ({ ...verifiedProof(), challengeId: nextProofId }),
+      200,
+    ],
   ]) {
     backend.privatePaths.add(endpointPath);
     backend.handlers.set(endpointPath, (r) => {
       const key = remember(r, body, "POST");
       if (operation === "challenges") bank.challengeKey = key;
-      else expect(key).toBe(bank.challengeKey);
+      else {
+        expect(key).toBe(bank.challengeKey);
+        expect(endpointPath).toBe(
+          endpoint + "/challenges/" + bank.challengeId + "/verify",
+        );
+      }
       bank[operation]++;
       return reply(r, response(), status);
     });
@@ -231,7 +248,9 @@ function bankFixture(backend, kind = "due") {
     const sentProof = r.request().postDataJSON().verificationChallengeId;
     const key = remember(
       r,
-      sentProof ? { ...initial, verificationChallengeId: proofId } : initial,
+      sentProof
+        ? { ...initial, verificationChallengeId: bank.challengeId }
+        : initial,
       kind === "mandate" ? "PUT" : "POST",
     );
     expect(key).toBe(bank.challengeKey);
@@ -240,6 +259,10 @@ function bankFixture(backend, kind = "due") {
     if (!sentProof)
       return reply(r, { code: "STRONG_AUTHENTICATION_REQUIRED" }, 403);
     if (bank.outlet === "uncommitted") return r.abort("failed");
+    if (bank.outlet === "date-conflict") {
+      bank.date = "2024-03-01";
+      return reply(r, { code: "CONCURRENT_LOAN_OPERATION" }, 409);
+    }
     const current = model();
     if (kind === "mandate") {
       bank.mandate = sourceId;
@@ -597,4 +620,53 @@ test("recovery stops at the original retention deadline", async ({
   ).toBeVisible();
   await expect(button(page, "Check bank status")).toHaveCount(0);
   expect(bank.finals).toHaveLength(1);
+});
+
+test("a first-final date conflict requires fresh review and a new verification", async ({
+  page,
+  backend,
+}) => {
+  const bank = bankFixture(backend);
+  bank.outlet = "date-conflict";
+  await begin(page, "due");
+  await verify(page);
+  const originalKey = bank.challengeKey;
+  await button(page, "Confirm EMI payment").click();
+  const alert = dialog(page).getByRole("alert");
+  await expect(alert).toHaveText(
+    /bank business date changed.*Refresh.*review again/,
+  );
+  await expect(alert).toBeFocused();
+  await expect(
+    dialog(page).getByText(/original result is unconfirmed/i),
+  ).toHaveCount(0);
+  await expect(button(page, "Confirm EMI payment")).toHaveCount(0);
+  await expect(button(page, "Send email code")).toHaveCount(0);
+  await expect(page.getByText("Latest bank response")).toHaveCount(0);
+  await expect(
+    page.locator("dd").filter({ hasText: / · Overdue/ }),
+  ).toBeVisible();
+  expect(bank.finals).toEqual([{ key: originalKey, proof: true }]);
+  expect([bank.effects, bank.paid, bank.challenges, bank.verifies]).toEqual([
+    0, 0, 1, 1,
+  ]);
+
+  await dialog(page)
+    .getByRole("button", { name: "Cancel", exact: true })
+    .click();
+  await expect(button(page, "Check or recover operation")).toHaveCount(0);
+  await button(page, "Pay due EMI").click();
+  await button(page, "Load more accounts").click();
+  await dialog(page).getByLabel("Source account").selectOption(sourceId);
+  await button(page, "Review request").click();
+  await expect(button(page, "Send email code")).toBeFocused();
+  await expect(button(page, "Confirm EMI payment")).toHaveCount(0);
+  expect(bank.challenges).toBe(1);
+  bank.challengeId = nextProofId;
+  await verify(page);
+  expect(bank.challengeKey).not.toBe(originalKey);
+  expect(bank.finals).toEqual([{ key: originalKey, proof: true }]);
+  expect([bank.effects, bank.paid, bank.challenges, bank.verifies]).toEqual([
+    0, 0, 2, 2,
+  ]);
 });

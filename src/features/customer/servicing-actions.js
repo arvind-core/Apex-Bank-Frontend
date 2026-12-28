@@ -41,6 +41,8 @@ const stateRefusals = {
   "409 INVALID_PAYMENT_ACCOUNT":
     "Choose an eligible account for automatic debits.",
   "409 ACCOUNT_NOT_ACTIVE": "Choose an active account.",
+  "409 CONCURRENT_LOAN_OPERATION":
+    "The loan, account, or bank business date changed. Refresh the loan details and review again.",
   "409 STALE_LOAN_QUOTE":
     "The bank’s quote has changed. Get a fresh quote and review again.",
 };
@@ -402,6 +404,7 @@ export async function executeServicing(
     }
     if (error) {
       if (!recovery && Object.hasOwn(stateRefusals, pair(error))) {
+        proofs.delete(proof);
         refreshServicing(store, intent);
         return { message: servicingMessage(error), stale: true, settled: true };
       }

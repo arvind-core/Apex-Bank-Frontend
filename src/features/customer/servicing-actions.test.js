@@ -550,3 +550,208 @@ it("recovers the historical mandate version even after a later change and uses a
   ).toBe(3);
   expect(bank.writes.at(-1).key).not.toBe(bank.writes[0].key);
 });
+
+const concurrent = {
+  status: 409,
+  data: { code: "CONCURRENT_LOAN_OPERATION" },
+};
+const dueBody = { sourceAccountId: sourceId, paymentMode: "DUE" };
+
+it.each([
+  ["mandate", {}, "emi-payment-account", "PUT", { accountId: sourceId }],
+  ["payment", { mode: "DUE", count: 1 }, "emi-payments", "POST", dueBody],
+  [
+    "payment",
+    { mode: "ADVANCE", count: 3 },
+    "emi-payments",
+    "POST",
+    { ...dueBody, paymentMode: "ADVANCE", numberOfEmis: 3 },
+  ],
+  [
+    "closure",
+    {},
+    "early-closure",
+    "POST",
+    { sourceAccountId: sourceId, asOf: dayDue, servicingVersion: 0 },
+  ],
+])(
+  "releases a first-final %s conflict for %j",
+  async (operation, options, suffix, method, body) => {
+    const advancing = options.mode === "ADVANCE";
+    const { bank, adapter, context, service, secondLoan } = await setup({
+      day: advancing ? advanceDay : dayDue,
+    });
+    if (advancing) {
+      bank.customRead = (path, { params }) =>
+        path === servicingRoot + "/emis"
+          ? {
+              data: servicingPage(
+                Array.from({ length: 3 }, (_, i) =>
+                  installment(i + 1, bank.day),
+                ),
+                0,
+                params.pageSize,
+                true,
+              ),
+            }
+          : undefined;
+    }
+    const selection = {
+      userId: customer.userId,
+      id: loanId,
+      operation,
+      accountId: sourceId,
+      ...options,
+    };
+    const otherScope = servicingScope(secondLoan);
+    const independent = await reviewNewServicing(context(), {
+      ...selection,
+      id: secondLoan,
+      operation: "mandate",
+    });
+    expect(independent.intent).toBeTruthy();
+    const other = service.records.get(otherScope);
+    const work = context();
+    const { intent, proof } = await prepare(bank, work, selection);
+    const final = { intent, proof, stage: "final" };
+    const path = servicingRoot + "/" + suffix;
+    const key = bank.writes[0].key;
+    bank.responses.push(concurrent);
+    const result = await executeServicing(work, final);
+    expect(result).toEqual({
+      stale: true,
+      settled: true,
+      message: expect.stringMatching(/changed.*Refresh.*review again/i),
+    });
+    expect(bank.writes).toEqual([
+      { method: "POST", path: path + "/challenges", body, key },
+      {
+        method: "POST",
+        path: path + "/challenges/" + proofId + "/verify",
+        body: { ...body, code: otpCode },
+        key,
+      },
+      {
+        method,
+        path,
+        body: { ...body, verificationChallengeId: proofId },
+        key,
+      },
+    ]);
+    expect(service.records.has(servicingScope(loanId))).toBe(false);
+    expect(service.receipts.has(servicingScope(loanId))).toBe(false);
+    expect(service.records.get(otherScope)).toBe(other);
+    expect(bank.paid).toBe(0);
+    expect(bank.mandate).toBe(accountId(1));
+    expect((await executeServicing(work, final)).stale).toBe(true);
+    expect(bank.writes).toHaveLength(3);
+
+    bank.version++;
+    const next = context();
+    if (operation === "mandate") {
+      bank.mandate = sourceId;
+      const rejected = await reviewNewServicing(next, selection);
+      expect(rejected.intent).toBeUndefined();
+      expect(rejected.message).toMatch(/different account/);
+      expect(bank.writes).toHaveLength(3);
+      expect(
+        adapter.mock.calls.some(([arg]) => arg.url.endsWith(servicingRoot)),
+      ).toBe(true);
+      bank.mandate = accountId(3);
+      bank.version++;
+    }
+    const review = await reviewNewServicing(next, selection);
+    expect(review.intent?.price.servicingVersion).toBe(bank.version);
+    expect(bank.writes).toHaveLength(3);
+    expect(
+      (await executeServicing(next, { ...final, intent: review.intent })).stale,
+    ).toBe(true);
+    const newProofId = accountId(712);
+    bank.responses.push(
+      { status: 202, data: { ...challenge(), challengeId: newProofId } },
+      { data: { ...verifiedProof(), challengeId: newProofId } },
+    );
+    const started = await executeServicing(next, {
+      intent: review.intent,
+      stage: "start",
+    });
+    const verifiedAgain = await executeServicing(next, {
+      intent: review.intent,
+      stage: "verify",
+      proof: started.proof,
+      code: otpCode,
+    });
+    expect(verifiedAgain.proof?.id).toBe(newProofId);
+    expect(verifiedAgain.proof?.verified).toBe(true);
+    expect(bank.writes).toHaveLength(5);
+    expect(bank.writes[3].key).not.toBe(key);
+    expect(bank.writes[4].key).toBe(bank.writes[3].key);
+    expect(bank.writes[4].path).toBe(
+      path + "/challenges/" + newProofId + "/verify",
+    );
+  },
+);
+
+it("keeps a network-ambiguous final locked through live-proof and proofless concurrent refusals", async () => {
+  const { bank, context, choose, service } = await setup();
+  const work = context();
+  const { intent, proof } = await prepare(bank, work, choose());
+  bank.responses.push("drop", concurrent, concurrent, { data: dueReceipt });
+  const { unknown } = await executeServicing(work, {
+    intent,
+    proof,
+    stage: "final",
+  });
+  expect(unknown?.stage).toBe("unknown");
+  for (const retry of [{ stage: "final", proof }, { stage: "lookup" }]) {
+    expect((await checkServicing(work, unknown)).checked).toBe(true);
+    const result = await executeServicing(work, {
+      intent,
+      recovery: true,
+      ...retry,
+    });
+    expect(result.unknown).toBe(unknown);
+    expect(result.settled).toBeUndefined();
+    expect(service.records.get(servicingScope(loanId))).toBe(unknown);
+    expect((await reviewNewServicing(context(), choose())).stale).toBe(true);
+  }
+  bank.paid = 1;
+  bank.version++;
+  expect((await checkServicing(work, unknown)).checked).toBe(true);
+  const result = await executeServicing(work, {
+    intent,
+    stage: "lookup",
+    recovery: true,
+  });
+  expect(result.receipt?.paymentReference).toBe(reference);
+  const key = bank.writes[0].key;
+  expect(bank.writes.slice(2)).toEqual(
+    [true, true, false, false].map((includeProof) => ({
+      method: "POST",
+      path: servicingRoot + "/emi-payments",
+      key,
+      body: {
+        ...dueBody,
+        ...(includeProof && { verificationChallengeId: proofId }),
+      },
+    })),
+  );
+});
+
+it.each([
+  [422, "CONCURRENT_LOAN_OPERATION"],
+  [409, "IDEMPOTENCY_CONFLICT"],
+])("keeps a first final unknown for %i %s", async (status, code) => {
+  const { bank, context, choose, service } = await setup();
+  const work = context();
+  const { intent, proof } = await prepare(bank, work, choose());
+  bank.responses.push({ status, data: { code } });
+  const result = await executeServicing(work, {
+    intent,
+    proof,
+    stage: "final",
+  });
+  expect(result.unknown?.stage).toBe("unknown");
+  expect(service.records.get(servicingScope(loanId))).toBe(result.unknown);
+  expect(bank.writes).toHaveLength(3);
+});
