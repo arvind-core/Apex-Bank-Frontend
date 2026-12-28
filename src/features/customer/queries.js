@@ -1,3 +1,4 @@
+import { isLoanApi } from "@/shared/http/loan-paths";
 import { isCardApi } from "@/shared/http/card-paths";
 import { isHistoryApi } from "@/shared/http/history-paths";
 import { bankApi } from "@/shared/http/api";
@@ -48,6 +49,7 @@ export async function readCustomer(
 
   const scoped =
     isHistoryApi(path) ||
+    isLoanApi(path) ||
     isCardApi(path) ||
     [
       "customerInstructions",
@@ -150,7 +152,8 @@ export async function readCustomer(
   const error = {
     ...apiError(
       status,
-      ["customerInstructions", "customerInstruction"].includes(api.endpoint)
+      isLoanApi(path) ||
+        ["customerInstructions", "customerInstruction"].includes(api.endpoint)
         ? { code: result.error?.code }
         : undefined,
     ),
@@ -161,7 +164,7 @@ export async function readCustomer(
     if (previous?.retryAt > error.retryAt) return { error: previous };
     waits.set(
       path,
-      isHistoryApi(path) || isCardApi(path)
+      isHistoryApi(path) || isLoanApi(path) || isCardApi(path)
         ? { ...error, retryMono: monotonic() + retryAt - Date.now() }
         : error,
     );

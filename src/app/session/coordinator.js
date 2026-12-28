@@ -1,3 +1,9 @@
+import {
+  isLoanApi,
+  isLoanRead,
+  loanRequestSpec,
+  loanRequestWithSignal,
+} from "@/shared/http/loan-paths";
 import { isCardApi, isCardRead, cardWriteSpec } from "@/shared/http/card-paths";
 import {
   isHistoryApi,
@@ -440,6 +446,7 @@ export function createSessionCoordinator({
       returnPath,
       prepareDispatch,
       beforeDispatch,
+      onLoanDispatch,
     },
     args,
     signal,
@@ -453,17 +460,24 @@ export function createSessionCoordinator({
     const payment = isPaymentApi(args.path);
     const history = isHistoryApi(args.path);
     if (isCardApi(args.path)) return skipped;
-    const allowed = history
+    const loan = isLoanApi(args.path);
+    const allowed = loan
       ? audience === "customer" &&
-        isStatementWrite(args) &&
+        identity?.role === "CUSTOMER" &&
+        loanRequestSpec(args, identity, signal) &&
         typeof beforeDispatch === "function" &&
         typeof prepareDispatch === "function"
-      : payment
-        ? audience === "customer" && isPaymentWrite(args)
-        : upi
-          ? audience === "customer" && isCustomerUpiWrite(args)
-          : cancellation ||
-            (args.method === "POST" && !/^\/auth(?:\/|$)/.test(args.path));
+      : history
+        ? audience === "customer" &&
+          isStatementWrite(args) &&
+          typeof beforeDispatch === "function" &&
+          typeof prepareDispatch === "function"
+        : payment
+          ? audience === "customer" && isPaymentWrite(args)
+          : upi
+            ? audience === "customer" && isCustomerUpiWrite(args)
+            : cancellation ||
+              (args.method === "POST" && !/^\/auth(?:\/|$)/.test(args.path));
     if (!identity || roleAudience[identity.role] !== audience || !allowed)
       return skipped;
     const scope = writeScope(audience, signal, identity);
@@ -474,7 +488,7 @@ export function createSessionCoordinator({
     // guard below checks their versions immediately before sending the write.
     if (prepareDispatch && !(await prepareDispatch())) return skipped;
     const credential = scope.credential(() => {
-      if (!upi && !payment && !history) return deny(audience);
+      if (!upi && !payment && !history && !loan) return deny(audience);
       deny(audience, false, reauthenticate);
       if (returnPath) returnTarget.remember(returnPath, identity.role);
     });
@@ -482,8 +496,17 @@ export function createSessionCoordinator({
       return skipped;
 
     const response = await request(
-      { ...args, signal: scope.combined },
+      loan
+        ? loanRequestWithSignal(
+            args,
+            scope.combined,
+            identity,
+            scope.sessionSignal,
+            onLoanDispatch,
+          )
+        : { ...args, signal: scope.combined },
       credential.accessToken,
+      ...(loan ? ["CUSTOMER"] : []),
     );
     if (!current(scope.stamp) || scope.combined.aborted) return cancelled();
     const { status, code } = response.error ?? {};
@@ -491,6 +514,7 @@ export function createSessionCoordinator({
       (response.invalidBearer ||
         (status === 401 &&
           (code === "AUTHENTICATION_FAILED" ||
+            loan ||
             payment ||
             history ||
             reauthenticate === "check-account-closure" ||
@@ -717,6 +741,9 @@ export function createSessionCoordinator({
     if (initial.status !== "verified") return { error: apiError(401) };
     const history = isHistoryApi(args.path);
     const card = isCardApi(args.path);
+    const loan = isLoanApi(args.path);
+    if (loan && (initial.identity.role !== "CUSTOMER" || !isLoanRead(args)))
+      return { error: apiError(403) };
     if (card && (initial.identity.role !== "CUSTOMER" || !isCardRead(args)))
       return { error: apiError(403) };
     if (
@@ -754,7 +781,7 @@ export function createSessionCoordinator({
       await request(
         requestArgs,
         initial.accessToken,
-        ...(card ? [initial.identity.role] : []),
+        ...(card || loan ? [initial.identity.role] : []),
       ),
       initial,
       stamp,
@@ -767,7 +794,7 @@ export function createSessionCoordinator({
     const finishRead = (result, credential) => {
       if (
         result.error?.status === 401 &&
-        (history || card || isInstructionPath(args.path)) &&
+        (history || card || loan || isInstructionPath(args.path)) &&
         current(stamp) &&
         state().revision === credential.revision
       )
@@ -801,7 +828,7 @@ export function createSessionCoordinator({
       await request(
         requestArgs,
         renewed.accessToken,
-        ...(card ? [renewed.identity.role] : []),
+        ...(card || loan ? [renewed.identity.role] : []),
       ),
       renewed,
       stamp,

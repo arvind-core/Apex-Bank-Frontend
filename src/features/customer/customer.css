@@ -934,3 +934,64 @@
     display: none;
   }
 }
+
+.loan-page,
+.loan-review,
+.loan-notice {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.loan-notice:empty {
+  display: none;
+}
+.loan-notice,
+.loan-review,
+.loan-grid {
+  display: grid;
+  gap: 16px;
+}
+.loan-review {
+  margin-top: 16px;
+}
+.loan-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+}
+.loan-page .status-badge,
+.loan-review .status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.loan-filters .field {
+  flex: 1 1 10rem;
+  min-width: 0;
+}
+.loan-picker select,
+.loan-filters select {
+  width: 100%;
+}
+.loan-page [aria-current="page"],
+.loan-page [aria-current="location"] {
+  text-decoration: underline;
+  text-underline-offset: 5px;
+}
+.loan-page .customer-form {
+  max-width: 32rem;
+}
+.loan-page .customer-columns {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr));
+}
+@media (max-width: 520px) {
+  .loan-facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .loan-facts dd {
+    text-align: left;
+    margin-bottom: 6px;
+  }
+  .loan-page .customer-actions .button,
+  .loan-review .button {
+    max-width: 100%;
+    white-space: normal;
+  }
+}

@@ -26,6 +26,7 @@ const SignInEntry = defer(auth, "SignInEntry");
 const Security = defer(auth, "Security");
 const ManagerWorkspace = defer(manager, "ManagerWorkspace");
 const AdminWorkspace = defer(admin, "AdminWorkspace");
+const Loans = defer(customer, "Loans");
 const Cards = defer(customer, "Cards");
 const Credit = defer(customer, "Credit");
 const DebitCard = defer(customer, "DebitCard");
@@ -164,6 +165,20 @@ export function buildRoutes({ theme, session, assignmentSource, avatar }) {
             CustomerDashboard,
             "Dashboard",
             "Customer dashboard",
+          ),
+          page("loans", Loans, "Loans & EMIs", "Loans & EMIs"),
+          page("loans/products", Loans, "Loan products", "Loan products"),
+          page(
+            "loans/products/:productId",
+            Loans,
+            "Loan product",
+            "Loan product",
+          ),
+          page(
+            "loans/applications/:applicationId",
+            Loans,
+            "Loan application",
+            "Loan application",
           ),
           page("cards", Cards, "Cards", "Cards"),
           ...[
