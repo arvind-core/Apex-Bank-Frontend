@@ -1,3 +1,4 @@
+import { isManagerApi } from "./manager-paths";
 import { isSelfService, selfRead, profile, pending } from "./self-service";
 import { isLoanApi, isLoanRead } from "./loan-paths";
 import { isCardApi, isCardRead } from "./card-paths";
@@ -8,6 +9,7 @@ import { isPaymentApi, isPaymentRead } from "./payment-paths";
 
 export async function bankBaseQuery({ writeFor, ...args }, api) {
   try {
+    if (isManagerApi(args.path)) return { error: apiError(403) };
     if (
       /^\/+(?:api\/v1\/+)?auth(?:\/|$)/i.test(args.path) ||
       args.responseMedia
@@ -80,6 +82,7 @@ export const bankApi = createApi({
   reducerPath: "bankApi",
   baseQuery: bankBaseQuery,
   tagTypes: [
+    "ManagerBranch",
     "CustomerDashboard",
     "CustomerProfile",
     "CustomerPreferences",

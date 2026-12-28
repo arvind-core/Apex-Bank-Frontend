@@ -4,21 +4,23 @@ import { authReducer } from "./session/auth-state";
 import { createSessionCoordinator } from "./session/coordinator";
 import { createTabCoordination } from "./session/tab-coordination";
 
-function createDeferredTransport() {
+function createDeferredTransport(instance) {
   let transport;
   return async (...args) => {
     transport ??= import("@/shared/http/client").then(({ createTransport }) =>
-      createTransport(),
+      createTransport(instance),
     );
     return (await transport)(...args);
   };
 }
 
 export function createBankStore({
-  request = createDeferredTransport(),
+  request: injectedRequest,
+  transport,
   tabs = createTabCoordination(),
   now,
 } = {}) {
+  const request = injectedRequest ?? createDeferredTransport(transport);
   const dependencies = { request };
   const store = configureStore({
     reducer: { auth: authReducer, [bankApi.reducerPath]: bankApi.reducer },

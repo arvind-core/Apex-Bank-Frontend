@@ -54,11 +54,26 @@ function sessionToken(number) {
   };
 }
 
+function managerAssignments(backend, role) {
+  if (role !== "MANAGER") return;
+  backend.handlers.set("/api/v1/manager/branches", (route) => {
+    const request = route.request();
+    expect(request.method()).toBe("GET");
+    expect(new URL(request.url()).search).toBe("");
+    expect(request.headers().authorization).toMatch(/^Bearer test-bearer-/);
+    return route.fulfill({
+      json: { branches: [] },
+      headers: { "cache-control": "no-store" },
+    });
+  });
+}
+
 function verified(backend, role, path = refresh) {
   backend.handlers.set(path, (route) =>
     route.fulfill({ json: sessionToken(1) }),
   );
   backend.handlers.set(me, (route) => route.fulfill({ json: identity[role] }));
+  managerAssignments(backend, role);
 }
 
 const test = base.extend({
@@ -491,6 +506,7 @@ function authHandlers(backend, role = "CUSTOMER") {
     }),
   );
   backend.handlers.set(me, (route) => route.fulfill({ json: identity[role] }));
+  managerAssignments(backend, role);
   backend.handlers.set(api + root + "/logout", (route) =>
     route.fulfill({ status: 204 }),
   );

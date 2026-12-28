@@ -1,3 +1,7 @@
+import {
+  managerSections,
+  managerDetails,
+} from "@/shared/navigation/manager-paths";
 import { lazy, Suspense } from "react";
 import { createBrowserRouter } from "react-router";
 import { Landing } from "@/features/public";
@@ -58,7 +62,7 @@ const ScheduledPayments = defer(customer, "ScheduledPayments");
 const PayPage = defer(customer, "PayPage");
 const BeneficiariesPage = defer(customer, "BeneficiariesPage");
 const ManagerDashboard = defer(manager, "Dashboard");
-const WorkQueue = defer(manager, "WorkQueue");
+const ManagerBranchPage = defer(manager, "ManagerBranchPage");
 const AdminDashboard = defer(admin, "Dashboard");
 
 export function buildRoutes({ theme, session, assignmentSource, avatar }) {
@@ -130,6 +134,7 @@ export function buildRoutes({ theme, session, assignmentSource, avatar }) {
                   securityPath={securityPath(role)}
                   onSignOut={session.signOut}
                   assignmentSource={assignmentSource}
+                  session={role === "MANAGER" ? session : undefined}
                 />
               </FocusedWorkspace>
             </Suspense>
@@ -322,17 +327,16 @@ export function buildRoutes({ theme, session, assignmentSource, avatar }) {
         ]),
         roleRoute("MANAGER", "employee", ManagerWorkspace, [
           page("dashboard", ManagerDashboard, "Dashboard", "Manager dashboard"),
-          page(
-            "branches/:branchId/dashboard",
-            ManagerDashboard,
-            "Branch dashboard",
-            "Branch dashboard",
+          ...Object.entries(managerSections).map(([path, title]) =>
+            page("branches/:branchId/" + path, ManagerBranchPage, title, title),
           ),
-          page(
-            "branches/:branchId/work-queue",
-            WorkQueue,
-            "Work queue",
-            "Branch work queue",
+          ...Object.entries(managerDetails).map(([path, title]) =>
+            page(
+              "branches/:branchId/" + path + "/:resourceId",
+              ManagerBranchPage,
+              title,
+              title,
+            ),
           ),
         ]),
         roleRoute("ADMIN", "employee", AdminWorkspace, [

@@ -325,15 +325,33 @@ test("direct Manager branch entry requires a verified assignment", async ({
   backend,
 }, testInfo) => {
   verified(backend, "MANAGER", employeeRefresh);
+  backend.handlers.set("/api/v1/manager/branches", (route) =>
+    route.fulfill({
+      json: { branches: [] },
+      headers: { "cache-control": "no-store" },
+    }),
+  );
   await page.goto(`/manager/branches/${branch}/work-queue`);
   await expect(
     page.getByRole("heading", { name: "Branch work queue" }),
   ).toBeVisible();
   await expect(
-    page.getByRole("heading", { name: "No verified branch assignments" }),
+    page.getByRole("heading", { name: "Branch access denied" }),
   ).toBeVisible();
   await expect(page.getByRole("combobox", { name: "Branch" })).toBeDisabled();
   await expect(page.getByRole("option")).toHaveCount(1);
+  expect(
+    backend.calls.filter(({ path }) => path.startsWith("/api/v1/manager/")),
+  ).toEqual([
+    expect.objectContaining({
+      path: "/api/v1/manager/branches",
+      method: "GET",
+      search: "",
+      headers: expect.objectContaining({
+        authorization: "Bearer test-bearer-1",
+      }),
+    }),
+  ]);
   await accessibility(page);
   await screenshot(page, testInfo, "manager-dark");
 });

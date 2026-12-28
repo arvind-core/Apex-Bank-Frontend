@@ -1,3 +1,5 @@
+import { createManagerSession } from "./manager";
+import { isManagerApi } from "@/shared/http/manager-paths";
 import {
   isLoanApi,
   isLoanRead,
@@ -130,6 +132,7 @@ export function createSessionCoordinator({
   const publish = (value) => store.dispatch(updateSession(value));
 
   function clear(value) {
+    manager.close();
     passwords.clear();
     generation += 1;
     privateWork.abort();
@@ -219,6 +222,7 @@ export function createSessionCoordinator({
   }
 
   function establish(candidate, identity, audience) {
+    manager.close();
     passwords.renewed();
     recoveryIdentity = undefined;
     tabs.rememberRestorationBlock?.(null);
@@ -477,6 +481,8 @@ export function createSessionCoordinator({
       args.method === "DELETE" &&
       audience === "customer" &&
       isCustomerRequestCancellation(args);
+    if (isManagerApi(args.path))
+      return { error: apiError(403), notDispatched: true };
     const upi = isUpiApiPath(args.path);
     const payment = isPaymentApi(args.path);
     const history = isHistoryApi(args.path);
@@ -769,6 +775,7 @@ export function createSessionCoordinator({
     const initial = state();
     if (signal?.aborted) return cancelled();
     if (initial.status !== "verified") return { error: apiError(401) };
+    if (isManagerApi(args.path)) return { error: apiError(403) };
     const history = isHistoryApi(args.path);
     const self = isSelfService(args.path) && args.responseMedia !== "jpeg";
     if (
@@ -989,7 +996,18 @@ export function createSessionCoordinator({
     return { run, close, valid, canRecover: () => live(recovery) };
   }
 
+  const manager = createManagerSession({
+    state,
+    synchronize,
+    renew,
+    denyIdentity: deny,
+    request,
+    currentSignal: () => privateWork.signal,
+    now,
+  });
+
   return {
+    manager,
     profileVerification,
     returnTarget,
     restore,

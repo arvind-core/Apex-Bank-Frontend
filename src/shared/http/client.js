@@ -1,3 +1,11 @@
+import { takeManagerPermit } from "@/app/session/manager";
+import {
+  isManagerApi,
+  managerErrorCode,
+  managerRead,
+  managerWrite,
+} from "./manager-paths";
+import { readManagerJson } from "./manager-response";
 import {
   isLoanApi,
   isLoanRead,
@@ -261,6 +269,14 @@ export function createTransport(
     const upi = isUpiApiPath(path);
     const payment = isPaymentApi(path);
     const args = { path, method, body, params, headers, responseMedia };
+    const manager = isManagerApi(path);
+    if (
+      manager &&
+      (role !== "MANAGER" ||
+        !credential ||
+        !(managerRead(args) || managerWrite(args)))
+    )
+      throw new TypeError("Invalid manager request");
     const password = isPasswordPath(path);
     const audience =
       role === "CUSTOMER"
@@ -339,7 +355,14 @@ export function createTransport(
       requestHeaders.set("Authorization", `Bearer ${credential}`, true);
     }
     if (
-      (upi || payment || history || card || loan || self || password) &&
+      (upi ||
+        payment ||
+        history ||
+        card ||
+        loan ||
+        self ||
+        password ||
+        manager) &&
       method !== "GET"
     )
       requestHeaders.set(
@@ -349,7 +372,7 @@ export function createTransport(
           : "application/json",
         true,
       );
-    if (card || loan || self || password)
+    if (card || loan || self || password || manager)
       requestHeaders.set("Accept", "application/json");
     if (file)
       requestHeaders.set(
@@ -371,6 +394,8 @@ export function createTransport(
         )
           return { error: apiError("CANCELLED"), notDispatched: true };
       }
+      if (manager && !takeManagerPermit(input, credential))
+        return { error: apiError("CANCELLED"), notDispatched: true };
       const response = await instance.request({
         url: apiPrefix + path,
         method,
@@ -383,7 +408,8 @@ export function createTransport(
           card ||
           loan ||
           self ||
-          password) && {
+          password ||
+          manager) && {
           fetchOptions: { redirect: "error", cache: "no-store" },
         }),
         validateStatus: () => true,
@@ -414,6 +440,19 @@ export function createTransport(
           (path.startsWith("/auth/") && path !== identityPath && !credential),
       });
       const { status } = response;
+      if (
+        manager &&
+        status >= 200 &&
+        status < 300 &&
+        (status !== 200 ||
+          !/(?:^|,)\s*no-store\s*(?:,|$)/i.test(
+            response.headers["cache-control"] ?? "",
+          ) ||
+          !/^application\/json(?:\s*;|$)/i.test(
+            response.headers["content-type"] ?? "",
+          ))
+      )
+        return { error: apiError("INVALID_RESPONSE") };
       if (
         (self || password || (jpeg && role === "CUSTOMER")) &&
         status >= 200 &&
@@ -485,16 +524,18 @@ export function createTransport(
             ? undefined
             : file
               ? await readFileError(response)
-              : readJson(
-                  response,
-                  payment || history,
-                  card,
-                  credit,
-                  loan && status >= 200 && status < 300
-                    ? loanFields(path, loanWrite)
-                    : null,
-                  method === "GET" && /^\/loans\/[^/]+\/payments$/.test(path),
-                );
+              : manager && status === 200
+                ? readManagerJson(response.data)
+                : readJson(
+                    response,
+                    payment || history,
+                    card,
+                    credit,
+                    loan && status >= 200 && status < 300
+                      ? loanFields(path, loanWrite)
+                      : null,
+                    method === "GET" && /^\/loans\/[^/]+\/payments$/.test(path),
+                  );
       if (
         method === "POST" &&
         isAcceptance(path) &&
@@ -575,10 +616,12 @@ export function createTransport(
                     },
                   }),
               }
-            : payment || history || card || loan
-              ? { code: json?.code }
-              : json,
-          self || password || payment || history || card || loan
+            : manager
+              ? { code: managerErrorCode(json?.code) }
+              : payment || history || card || loan
+                ? { code: json?.code }
+                : json,
+          self || password || payment || history || card || loan || manager
             ? undefined
             : response.headers,
         ),
