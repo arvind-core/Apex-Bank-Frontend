@@ -308,16 +308,19 @@ test("wrong role is forbidden before mounting and verified users can reach their
     page.getByRole("heading", { name: "Admin dashboard" }),
   ).toBeVisible();
   await expect(
-    page.getByRole("heading", { name: "Central finance" }),
+    page.getByRole("heading", { name: "Organization" }),
   ).toBeVisible();
   await expect(
-    page.getByRole("heading", { name: "Branch finance" }),
+    page.getByRole("heading", { name: "Employee access" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Notifications, 0 unread" }),
   ).toBeVisible();
   await accessibility(page);
   await screenshot(page, testInfo, "admin-dark");
   expect(
     backend.calls.filter(({ path }) => path !== health).map(({ path }) => path),
-  ).toEqual([employeeRefresh, me]);
+  ).toEqual([employeeRefresh, me, "/api/v1/notifications/unread-count"]);
 });
 
 test("direct Manager branch entry requires a verified assignment", async ({

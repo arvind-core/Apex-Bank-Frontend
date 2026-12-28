@@ -15,6 +15,7 @@ export function ProfileMenu({
   securityPath,
   theme,
   onSignOut,
+  staffIdentity,
 }) {
   const presentation = useSyncExternalStore(avatar.subscribe, avatar.get);
   const [confirming, setConfirming] = useState(false);
@@ -58,6 +59,17 @@ export function ProfileMenu({
       >
         {presentation.label && (
           <div className="profile-name">{presentation.label}</div>
+        )}
+        {staffIdentity?.role === "ADMIN" && (
+          <>
+            <div className="profile-name">Admin account</div>
+            <div className="profile-name admin-reference">
+              Account reference {staffIdentity.userId}
+            </div>
+            <MenuItem asChild>
+              <Link to="/admin/notifications">Notifications</Link>
+            </MenuItem>
+          </>
         )}
         {securityPath === "/customer/security" && (
           <MenuItem asChild>

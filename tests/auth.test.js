@@ -676,17 +676,17 @@ describe("password-change credential preflight", () => {
   it("drops a delayed invalid bearer from a superseded credential without clearing the newer session", async () => {
     const delayed = deferred();
     const f = passwordSession(admin, ({ path }, token) => {
-      if (path === "/test-read" && token === "test-token-1")
-        return rejectedBearer;
+      if (path === "/notifications/unread-count")
+        return token === "test-token-1" ? rejectedBearer : ok({ count: 0 });
       if (path === f.change) return delayed.promise;
     });
     await f.session.restore(f.audience);
     const old = f.begin();
-    f.advance();
-    await f.session.authorizedRequest({
-      path: "/test-read",
-      replay: "safe-read",
-    });
+    const oldScope = f.session.admin.open("/admin/dashboard", () => true);
+    const count = { path: "/notifications/unread-count" };
+    expect(await oldScope.read(count)).toHaveProperty("notDispatched", true);
+    const freshScope = f.session.admin.open("/admin/dashboard", () => true);
+    expect(await freshScope.read(count)).toEqual({ data: { count: 0 } });
     delayed.resolve(rejectedBearer);
     expect(await old).toMatchObject({
       restart: true,

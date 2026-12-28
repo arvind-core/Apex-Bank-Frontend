@@ -65,6 +65,17 @@ const ManagerDashboard = defer(manager, "Dashboard");
 const ManagerBranchPage = defer(manager, "ManagerBranchPage");
 const ManagerInbox = defer(manager, "ManagerInbox");
 const AdminDashboard = defer(admin, "Dashboard");
+const BranchDirectory = defer(admin, "BranchDirectory");
+const BranchCreate = defer(admin, "BranchCreate");
+const BranchDetail = defer(admin, "BranchDetail");
+const BranchAssignmentHistory = defer(admin, "AssignmentHistory");
+const DecommissionStatus = defer(admin, "DecommissionStatus");
+const ManagerDirectory = defer(admin, "ManagerDirectory");
+const ManagerDetail = defer(admin, "ManagerDetail");
+const ManagerAssignmentHistory = defer(admin, "ManagerAssignmentHistory");
+const ProvisionEmployee = defer(admin, "ProvisionEmployee");
+const EmployeeInvitations = defer(admin, "EmployeeInvitations");
+const AdminInbox = defer(admin, "AdminInbox");
 
 export function buildRoutes({ theme, session, assignmentSource, avatar }) {
   const CustomerWorkspace = lazy(async () => {
@@ -135,7 +146,7 @@ export function buildRoutes({ theme, session, assignmentSource, avatar }) {
                   securityPath={securityPath(role)}
                   onSignOut={session.signOut}
                   assignmentSource={assignmentSource}
-                  session={role === "MANAGER" ? session : undefined}
+                  session={role !== "CUSTOMER" ? session : undefined}
                 />
               </FocusedWorkspace>
             </Suspense>
@@ -349,6 +360,58 @@ export function buildRoutes({ theme, session, assignmentSource, avatar }) {
         ]),
         roleRoute("ADMIN", "employee", AdminWorkspace, [
           page("dashboard", AdminDashboard, "Dashboard", "Admin dashboard"),
+          page("branches", BranchDirectory, "Branches", "Branches"),
+          page("branches/new", BranchCreate, "Create branch", "Create branch"),
+          page(
+            "branches/:branchId",
+            BranchDetail,
+            "Branch details",
+            "Branch details",
+          ),
+          page(
+            "branches/:branchId/manager-assignments",
+            BranchAssignmentHistory,
+            "Manager assignment history",
+            "Manager assignment history",
+          ),
+          page(
+            "branches/:branchId/decommission/:operationId",
+            DecommissionStatus,
+            "Consolidation status",
+            "Branch consolidation status",
+          ),
+          page("managers", ManagerDirectory, "Managers", "Managers"),
+          page(
+            "managers/:managerId",
+            ManagerDetail,
+            "Manager details",
+            "Manager details",
+          ),
+          page(
+            "managers/:managerId/branches",
+            ManagerAssignmentHistory,
+            "Branch assignment history",
+            "Branch assignment history",
+          ),
+          page(
+            "employees/new",
+            ProvisionEmployee,
+            "Provision employee",
+            "Provision employee",
+          ),
+          page(
+            "employees/invitations",
+            EmployeeInvitations,
+            "Employee invitations",
+            "Employee invitations",
+          ),
+          page("notifications", AdminInbox, "Notifications", "Notifications"),
+          page(
+            "notifications/:notificationId",
+            AdminInbox,
+            "Notification",
+            "Notification",
+          ),
         ]),
         {
           path: "*",

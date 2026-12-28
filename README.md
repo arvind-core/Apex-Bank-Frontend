@@ -103,6 +103,18 @@ Run `npm test` and `npm run test:e2e -- tests/e2e/self-service.spec.js` with the
 
 Local integration uses the backend’s direct `local` or `test` profile, organization HTTP activation, customer account HTTP activation and a verified synthetic Manager with an active branch assignment. The inbox uses `NOTIFICATION_HTTP_ENABLED`. The Playwright Manager tests use intercepted backend responses for both Chromium projects.
 
+## Admin organization workspace
+
+Admin sign-in opens the bank-wide workspace. Organization links to branch records, initial funding through branch creation, operational details, Manager assignments and consolidation. Personnel links to Manager records, lifecycle actions, employee provisioning and invitation replacement. Finance, Bank Configuration and Audit & Exports are deferred. The profile menu provides the authenticated account reference and existing password-change workflow.
+
+Branch creation uses the bank’s configured allocation. The creation screen can show the current amount and its configuration version when the bank provides them. A confirmed creation receipt records its original opening position separately from current branch records. Save the consolidation status link from the acceptance receipt to check processing later, including after branch closure. The bank controls scheduling, migration and settlement.
+
+Provisioning, re-enrollment and invitation replacement require the current Admin password and a code sent to the Admin’s own email. An employee must accept their invitation to establish credentials. A committed provisioning receipt confirms the bank action. The bank handles email delivery separately.
+
+The verified login keeps unresolved organization requests and confirmed receipts in memory. Explicit recovery for consolidation and provisioning uses the original key while its 24-hour receipt window can still be established. An unconfirmed branch creation stays locked because the deployment chooses its retention period and the API does not publish it. For unconfirmed branch details, assignment and deactivation updates, review the current bank record and reconcile the original outcome with bank operations. Sign-out or a full reload clears the local journal.
+
+Local Admin integration requires the pinned backend’s direct local or test profile, JWT, employee security HTTP and Organization HTTP activation, with a verified synthetic Admin. Use an isolated mailbox, an eligible Manager and configured opening allocation and Central Ledger funds for branch creation. Enable notification HTTP for the inbox and the separate Manager reactivation HTTP switch for re-enrollment. The browser tests intercept responses. Live cookie rotation, invitation delivery and worker execution require the running backend.
+
 ## Verification
 
 | Command                | Checks                                                              |
