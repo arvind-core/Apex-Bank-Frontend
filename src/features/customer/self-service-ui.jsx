@@ -9,7 +9,7 @@ import { useClock } from "@/shared/verification/clock";
 import { live } from "@/shared/http/private-challenge";
 import { profilePath } from "@/shared/navigation/customer-paths";
 
-export function Result({ kind, children }) {
+export function Result({ kind, children, errorInDialog = false }) {
   const { self, view } = useOperation(kind);
   const wait = self.wait(kind);
   const clock = useClock(
@@ -20,7 +20,7 @@ export function Result({ kind, children }) {
   return (
     <>
       {view.busy && <p role="status">Checking bank records…</p>}
-      {view.message && (
+      {view.message && (view.receipt || !errorInDialog) && (
         <p role={view.receipt ? "status" : "alert"}>{view.message}</p>
       )}
       {view.receipt && view.refreshed === false && (

@@ -97,20 +97,37 @@ function setup(backend) {
   });
   return { customer, writes, endpoint };
 }
+async function expectConfirmation(page, text) {
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByText(text, { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("main").getByRole("status").filter({ hasText: text }),
+  ).toHaveCount(1);
+}
+
+async function photoFile(page) {
+  const jpeg = await page.evaluate(
+    () =>
+      document.createElement("canvas").toDataURL("image/jpeg").split(",")[1],
+  );
+  return {
+    name: "image.jpg",
+    mimeType: "image/jpeg",
+    buffer: Buffer.from(jpeg, "base64"),
+  };
+}
+
 test("profile menu, nickname, private photo upload and removal", async ({
   page,
   backend,
 }) => {
   const { customer, writes, endpoint } = setup(backend);
   const grant = api + "/customer-profile-photos/view/" + "a".repeat(43);
-  const jpeg = await page.evaluate(
-    () =>
-      document.createElement("canvas").toDataURL("image/jpeg").split(",")[1],
-  );
+  const file = await photoFile(page);
   endpoint(grant, (route) =>
     route.fulfill({
       contentType: "image/jpeg",
-      body: Buffer.from(jpeg, "base64"),
+      body: file.buffer,
       headers: { "cache-control": "no-store" },
     }),
   );
@@ -143,30 +160,74 @@ test("profile menu, nickname, private photo upload and removal", async ({
   await expect(page.getByText("20/03/1990")).toBeVisible();
   await accessibility(page);
   await theme(page, "Light");
+  const violations = await page.evaluateHandle(() => {
+    const issues = [];
+    const confirmations = [
+      "Nickname saved.",
+      "Photo upload confirmed.",
+      "Removal confirmed.",
+    ];
+    // Observe every DOM update, including the interval before the dialog closes.
+    new MutationObserver(() => {
+      const feedback = [
+        ...document.querySelectorAll('[role="status"], [role="alert"]'),
+      ];
+      for (const text of confirmations) {
+        const matches = feedback.filter((node) => node.textContent === text);
+        if (
+          matches.length > 1 ||
+          matches.some((node) => !node.matches('main [role="status"]'))
+        )
+          issues.push(text);
+      }
+    }).observe(document.body, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ["role"],
+    });
+    return issues;
+  });
   await button(page, "Edit nickname").click();
   await field(page, "Nickname").fill("  Demo  ");
   await button(page, "Save nickname").click();
-  await expect(page.getByText("Nickname saved.")).toBeVisible();
+  await expectConfirmation(page, "Nickname saved.");
+  await expect(
+    page.getByRole("main").getByText("Demo", { exact: true }),
+  ).toBeVisible();
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toMatchObject({
+    method: "PATCH",
+    body: '{"nickname":"Demo"}',
+  });
   await expect(button(page, "Profile")).toHaveText("D");
+  await button(page, "Edit nickname").click();
+  await expect(
+    page.getByRole("dialog").getByText("Nickname saved."),
+  ).toHaveCount(0);
+  await button(page.getByRole("dialog"), "Close").click();
+  await expectConfirmation(page, "Nickname saved.");
   await field(page, "Upload photo").setInputFiles({
     name: "image.svg",
     mimeType: "image/svg+xml",
     buffer: Buffer.from("<svg/>"),
   });
   await expect(page.getByText(/Choose a static/)).toBeVisible();
-  const file = {
-    name: "image.jpg",
-    mimeType: "image/jpeg",
-    buffer: Buffer.from(jpeg, "base64"),
-  };
   await field(page, "Upload photo").setInputFiles(file);
   await button(page.getByRole("dialog"), "Upload photo").click();
+  await expectConfirmation(page, "Photo upload confirmed.");
   await expect(button(page, "Profile").locator("img")).toHaveAttribute(
     "src",
     /^blob:/,
   );
   await field(page, "Replace photo").setInputFiles(file);
-  await button(page.getByRole("dialog"), "Replace photo").click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByAltText("Selected photo")).toBeVisible();
+  await expect(dialog.getByText("Photo upload confirmed.")).toHaveCount(0);
+  await expect(page.getByText("Photo upload confirmed.")).toHaveCount(1);
+  await button(dialog, "Replace photo").click();
+  await expectConfirmation(page, "Photo upload confirmed.");
   await expect.poll(() => writes.length).toBe(3);
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await button(page, "Remove photo").click();
@@ -174,7 +235,8 @@ test("profile menu, nickname, private photo upload and removal", async ({
     .getByRole("dialog")
     .getByRole("button", { name: "Remove photo" })
     .click();
-  await expect(page.getByText("Removal confirmed.")).toBeVisible();
+  await expectConfirmation(page, "Removal confirmed.");
+  expect(await violations.jsonValue()).toEqual([]);
   await expect(button(page, "Profile").locator("img")).toHaveCount(0);
   expect(writes.map((w) => w.method)).toEqual([
     "PATCH",
@@ -190,6 +252,80 @@ test("profile menu, nickname, private photo upload and removal", async ({
     ),
   ).toBe(true);
 });
+test("profile feedback keeps a rejected edit in the dialog and returns it to the panel on dismissal", async ({
+  page,
+  backend,
+}) => {
+  const { customer, endpoint, writes } = setup(backend);
+  endpoint(profile, (route, request) =>
+    request.method() === "PATCH"
+      ? reply(route, { code: "INVALID_NICKNAME" }, 400)
+      : reply(route, customer),
+  );
+  await page.goto("/customer/profile");
+  await button(page, "Edit nickname").click();
+  const dialog = page.getByRole("dialog");
+  const input = field(dialog, "Nickname");
+  await input.fill("a".repeat(151));
+  await button(dialog, "Save nickname").click();
+  await expect(input).toHaveAttribute("aria-invalid", "true");
+  await expect(input).toHaveAccessibleDescription(/Enter up to 150 characters/);
+  expect(writes).toHaveLength(0);
+  await input.fill("Demo");
+  await button(dialog, "Save nickname").click();
+  const error = "Check the request and try again.";
+  await expect(dialog.getByRole("alert")).toHaveText(error);
+  await expect(page.getByText(error)).toHaveCount(1);
+  await expect(button(dialog, "Save nickname")).toBeEnabled();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(
+    page.getByRole("main").getByRole("alert").filter({ hasText: error }),
+  ).toBeVisible();
+  await expect(button(page, "Edit nickname")).toBeFocused();
+  expect(writes).toHaveLength(1);
+});
+
+test("profile photo feedback closes an unconfirmed upload and offers only the original request for recovery", async ({
+  page,
+  backend,
+}) => {
+  const { endpoint, writes } = setup(backend);
+  const file = await photoFile(page);
+  const payloads = [];
+  endpoint(profile + "/profile-photo", (route, request) => {
+    const bytes = request.postDataBuffer();
+    expect(bytes.includes(file.buffer)).toBe(true);
+    // The browser generates a fresh multipart boundary on each request.
+    payloads.push(
+      bytes.subarray(bytes.indexOf("\r\n"), bytes.lastIndexOf("\r\n--")),
+    );
+    return route.abort("failed");
+  });
+  await page.goto("/customer/profile");
+  await field(page, "Upload photo").setInputFiles(file);
+  await button(page.getByRole("dialog"), "Upload photo").click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(
+    page
+      .getByRole("main")
+      .getByRole("alert")
+      .filter({ hasText: "response is unconfirmed" }),
+  ).toBeVisible();
+  await expect(field(page, "Upload photo")).toHaveCount(0);
+  await expect(button(page, "Remove photo")).toHaveCount(0);
+  const retry = button(page, "Retry original request");
+  await expect(retry).toBeEnabled();
+  expect(writes).toHaveLength(1);
+  await retry.click();
+  await expect(retry).toBeEnabled();
+  expect(writes.map((w) => w.method)).toEqual(["POST", "POST"]);
+  expect(writes[0].key).toHaveLength(36);
+  expect(writes[1].key).toBe(writes[0].key);
+  expect(payloads).toHaveLength(2);
+  expect(payloads[1]).toEqual(payloads[0]);
+});
+
 test("two distinct email stages require a final confirmation and clear the session", async ({
   page,
   backend,

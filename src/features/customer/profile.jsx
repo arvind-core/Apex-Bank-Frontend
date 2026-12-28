@@ -46,8 +46,37 @@ export function Address({ value }) {
     </span>
   );
 }
+function useProfileDialog(kind) {
+  const { self, view } = useOperation(kind);
+  const trigger = useRef(null);
+  const [active, setActive] = useState(false);
+  // Keep error ownership with the dialog until its content actually unmounts.
+  const dialog = {
+    onOpenAutoFocus() {
+      if (view.message && !view.receipt && !view.unknown) self.clear(kind);
+      setActive(true);
+    },
+    onCloseAutoFocus(event) {
+      setActive(false);
+      if (trigger.current) {
+        event.preventDefault();
+        trigger.current.focus();
+      }
+    },
+  };
+  const error = active && !view.receipt && !view.unknown && view.message;
+  return { self, view, trigger, dialog, active, error };
+}
+
 function Nickname({ data }) {
-  const { self, view } = useOperation("nickname");
+  const {
+    self,
+    view,
+    trigger,
+    dialog,
+    active,
+    error: rejection,
+  } = useProfileDialog("nickname");
   const scope = useScope();
   const [error, setError] = useState("");
   const [editing, setEditing] = useState(false);
@@ -79,24 +108,24 @@ function Nickname({ data }) {
       },
       scope.current,
     );
-    if (receipt) setEditing(false);
+    if (receipt || self.busy("nickname")) setEditing(false);
   }
   return (
     <section className="customer-panel">
       <h2>Nickname</h2>
       <p>{data.nickname ?? "Use your legal name in the workspace."}</p>
-      <Result kind="nickname">
+      <Result kind="nickname" errorInDialog={active}>
         <CheckCurrent kind="nickname" read={self.avatar.refresh} />
       </Result>
       {!view.unknown && (
         <div className="customer-actions">
           <Button
             variant="secondary"
+            ref={trigger}
             disabled={view.busy}
             onClick={() => {
               setEditing(true);
               setError("");
-              self.clear("nickname");
             }}
           >
             Edit nickname
@@ -117,6 +146,7 @@ function Nickname({ data }) {
         </div>
       )}
       <Overlay
+        {...dialog}
         open={editing}
         onOpenChange={setEditing}
         title="Edit nickname"
@@ -133,12 +163,13 @@ function Nickname({ data }) {
           <Field label="Nickname" error={error}>
             <Input
               name="nickname"
+              onChange={() => setError("")}
               defaultValue={data.nickname ?? ""}
               autoComplete="off"
               required
             />
           </Field>
-          {view.message && <p role="alert">{view.message}</p>}
+          {!error && rejection && <p role="alert">{rejection}</p>}
           <Button type="submit" disabled={view.busy || view.unknown}>
             Save nickname
           </Button>
@@ -148,7 +179,14 @@ function Nickname({ data }) {
   );
 }
 function Photo({ data, metadata, failed }) {
-  const { self, view } = useOperation("photo");
+  const {
+    self,
+    view,
+    trigger,
+    dialog,
+    active,
+    error: rejection,
+  } = useProfileDialog("photo");
   const avatar = useSyncExternalStore(self.avatar.subscribe, self.avatar.get);
   const [preview, setPreview] = useState(null);
   const [error, setError] = useState("");
@@ -240,7 +278,7 @@ function Photo({ data, metadata, failed }) {
       ) : (
         !available && <p>No photo is available to display.</p>
       )}
-      <Result kind="photo" />
+      <Result kind="photo" errorInDialog={active} />
       {metadata && !view.unknown && (
         <>
           <Field
@@ -249,6 +287,7 @@ function Photo({ data, metadata, failed }) {
             error={error}
           >
             <Input
+              ref={trigger}
               type="file"
               accept="image/jpeg,image/png,image/webp"
               disabled={view.busy}
@@ -271,6 +310,7 @@ function Photo({ data, metadata, failed }) {
       <Overlay
         title={available ? "Replace profile photo?" : "Upload profile photo?"}
         description="Review this image before sending it to the bank."
+        {...dialog}
         open={!!preview}
         busy={view.busy}
         onOpenChange={(open) => {
@@ -280,10 +320,10 @@ function Photo({ data, metadata, failed }) {
         {preview && (
           <img className="self-photo" alt="Selected photo" src={preview.url} />
         )}
-        {view.message && <p role="alert">{view.message}</p>}
+        {rejection && <p role="alert">{rejection}</p>}
         <Button
           disabled={view.busy || view.unknown}
-          onClick={() => save(preview.file)}
+          onClick={() => preview && save(preview.file)}
         >
           {available ? "Replace photo" : "Upload photo"}
         </Button>
