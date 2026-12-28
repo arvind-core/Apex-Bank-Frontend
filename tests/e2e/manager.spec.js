@@ -1,5 +1,18 @@
 import { expect } from "@playwright/test";
 import {
+  loanReview,
+  loanDisbursed,
+  loanOffer,
+  cardApplication,
+  creditLimit,
+  debitLimit,
+  limitApproval,
+  fundingRequest,
+  fundingApproved,
+  notice,
+} from "../manager-products";
+import { applicationId } from "../loan-data";
+import {
   accessibility,
   employeeRefresh,
   sessionToken,
@@ -148,11 +161,8 @@ test("selects and reloads a branch, opens the queue and filters committed financ
     page.getByText("4 pending across the branch · 1 in this view"),
   ).toBeVisible();
   await expect(
-    page.getByText("Available in upcoming Manager product workflows"),
-  ).toBeVisible();
-  await expect(
     page.getByRole("link", { name: "Review loan application" }),
-  ).toHaveCount(0);
+  ).toHaveAttribute("href", ui(north, "loan-applications/" + closureRef));
   await page.goto(ui(north, "financial-movements"));
   await expect(page.getByText("Page 1 · 21 records")).toBeVisible();
   await page.getByRole("button", { name: "Next", exact: true }).click();
@@ -849,5 +859,263 @@ test("restores same-key closure recovery after a temporary employee session rene
     ],
   ]);
   expect(refreshes).toBe(3);
+  await assertNarrow(page);
+});
+
+for (const [section, id, initial, final, decision, amount] of [
+  ["loan-applications", applicationId, loanReview(), loanDisbursed, "APPROVE"],
+  [
+    "loan-applications",
+    applicationId,
+    loanReview(),
+    loanOffer,
+    "APPROVE_WITH_DIFFERENT_AMOUNT",
+    "600.00",
+  ],
+  [
+    "credit-card-applications",
+    profileRef,
+    cardApplication,
+    {
+      ...cardApplication,
+      reviewedAt,
+      status: "REJECTED",
+      reviewReason: "Eligibility",
+    },
+    "REJECT",
+  ],
+  [
+    "debit-card-limit-requests",
+    closureRef,
+    debitLimit,
+    {
+      ...debitLimit,
+      ...limitApproval,
+      reviewedBy: employeeRef,
+      reviewedBranchId: north,
+    },
+    "APPROVE",
+    "7000.01",
+  ],
+  [
+    "card-limit-requests",
+    closureRef,
+    creditLimit,
+    { ...creditLimit, ...limitApproval },
+    "APPROVE",
+    "7000.01",
+  ],
+]) {
+  test(
+    "reviews " + section + " with " + decision,
+    async ({ page, backend }) => {
+      setup(backend);
+      const detail = section + "/" + id;
+      let row = initial;
+      const loan = section === "loan-applications";
+      backend.handlers.set(scoped(north, section), (route) =>
+        reply(
+          route,
+          loan
+            ? { content: [initial], page: 0, pageSize: 20, hasNext: false }
+            : records([initial]),
+        ),
+      );
+      backend.handlers.set(scoped(north, detail), (route) => reply(route, row));
+      backend.handlers.set(scoped(north, detail + "/decision"), (route) => {
+        row = final;
+        return reply(route, final);
+      });
+      await page.goto(ui(north, section));
+      await page.getByLabel("Customer reference").fill(customerRef);
+      await page.getByLabel("Created from (IST)").fill("2023-12-01T09:00");
+      await page.getByRole("button", { name: "Apply filters" }).click();
+      await page.getByRole("link", { name: /View details/ }).click();
+      await expect(page).toHaveURL(ui(north, detail));
+      await page
+        .getByRole("combobox", { name: "Decision", exact: true })
+        .selectOption(decision);
+      if (amount) await page.getByLabel(/\(INR\)/).fill(amount);
+      if (decision !== "APPROVE" || amount)
+        await page
+          .getByRole("textbox", { name: /Reason/ })
+          .fill(
+            loan ? "Lower limit" : amount ? "Within policy" : "Eligibility",
+          );
+      const reviewButton = page.getByRole("button", {
+        name: "Review decision",
+      });
+      await reviewButton.click();
+      await expect(page.getByRole("dialog")).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(reviewButton).toBeFocused();
+      await reviewButton.click();
+      await page.getByRole("button", { name: "Confirm action" }).click();
+      await expect(page.getByText("Bank response confirmed")).toBeVisible();
+      await expect(
+        page.getByRole("heading", { name: "Decision history" }),
+      ).toBeVisible();
+      const calls = backend.calls.filter(
+        (call) => call.path === scoped(north, detail + "/decision"),
+      );
+      expect(calls).toHaveLength(1);
+      expect(calls[0].headers["idempotency-key"]).toMatch(/^[0-9a-f-]{36}$/);
+      if (amount)
+        expect(calls[0].body).toContain(
+          (loan ? '"approvedAmount":' : '"approvedLimit":') + amount,
+        );
+      expect(
+        backend.calls.some(
+          (call) =>
+            call.path === scoped(north, section) &&
+            new URLSearchParams(call.search).get("from") ===
+              "2023-12-01T09:00:00+05:30",
+        ),
+      ).toBe(true);
+      await assertNarrow(page);
+    },
+  );
+}
+test("recovers funding creation with the original key and opens the approved amount", async ({
+  page,
+  backend,
+  isMobile,
+}) => {
+  setup(backend);
+  const section = "funding-requests";
+  const path = scoped(north, section);
+  let row;
+  let first = true;
+  mounted(backend, north, "financial-position", moneyPosition());
+  backend.handlers.set(path, (route) => {
+    if (route.request().method() === "POST") {
+      row = fundingRequest;
+      if (first) {
+        first = false;
+        return reply(route, {}, 503);
+      }
+      return reply(route, fundingRequest, 201);
+    }
+    const params = new URL(route.request().url()).searchParams;
+    const items =
+      row && (!params.has("status") || params.get("status") === row.status)
+        ? [row]
+        : [];
+    return reply(
+      route,
+      records(items, 0, Number(params.get("pageSize") ?? 20)),
+    );
+  });
+  backend.handlers.set(path + "/" + transferRef, (route) => reply(route, row));
+  mounted(backend, north, "financial-movements", records([]));
+  await page.goto(ui(north, "financial-movements"));
+  if (isMobile)
+    await page.getByRole("button", { name: "Workspace navigation" }).click();
+  await page
+    .getByRole("link", { name: "Funding requests", exact: true })
+    .click();
+  await page.getByLabel("Requested amount (INR)").fill("100000.01");
+  await page.getByLabel("Reason (optional)").fill("  Lending  ");
+  await page.getByRole("button", { name: "Review funding request" }).click();
+  await page.getByRole("button", { name: "Confirm action" }).click();
+  await expect(
+    page.getByText("The bank response could not be confirmed"),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Refresh records" }).click();
+  await expect(page.getByRole("link", { name: /View request/ })).toBeVisible();
+  await page
+    .getByRole("button", { name: "Check and recover original response" })
+    .click();
+  await expect(page.getByText("Bank response confirmed")).toBeVisible();
+  const writes = backend.calls.filter(
+    (call) => call.path === path && call.method === "POST",
+  );
+  expect(writes).toHaveLength(2);
+  expect(writes[0].body).toBe(
+    '{"requestedAmount":100000.01,"reason":"Lending"}',
+  );
+  expect(writes[1].body).toBe(writes[0].body);
+  expect(writes[1].headers["idempotency-key"]).toBe(
+    writes[0].headers["idempotency-key"],
+  );
+  row = fundingApproved;
+  await page.getByRole("link", { name: "View current request" }).click();
+  await expect(page.getByText("₹1,50,000.00")).toBeVisible();
+  await expect(page.getByText("₹1,00,000.01")).toBeVisible();
+  await assertNarrow(page);
+});
+
+test("opens a global Manager inbox without a branch and marks notifications read", async ({
+  page,
+  backend,
+}) => {
+  setup(backend, []);
+  const path = "/api/v1/notifications";
+  let row = notice;
+  backend.handlers.set(path + "/unread-count", (route) =>
+    reply(route, { count: row.read ? 0 : 1 }),
+  );
+  backend.handlers.set(path, (route) =>
+    reply(
+      route,
+      records(
+        [row],
+        0,
+        Number(
+          new URL(route.request().url()).searchParams.get("pageSize") ?? 20,
+        ),
+      ),
+    ),
+  );
+  backend.handlers.set(path + "/" + notice.id, (route) => reply(route, row));
+  backend.handlers.set(path + "/" + notice.id + "/read", (route) => {
+    row = { ...row, read: true };
+    return reply(route, row);
+  });
+  backend.handlers.set(path + "/read-all", (route) =>
+    reply(route, { updatedCount: 0 }),
+  );
+  await page.goto("/manager/dashboard");
+  await page.getByRole("button", { name: "Notifications, 1 unread" }).click();
+  await page.getByRole("link", { name: "View all notifications" }).click();
+  await page.getByLabel("Priority").selectOption("NORMAL");
+  await page.getByLabel("Read status").selectOption("false");
+  await page
+    .getByLabel("Notification type")
+    .selectOption("FUNDING_REQUEST_RESOLVED");
+  await page.getByLabel("From (IST)").fill("2025-12-23");
+  await page.getByRole("button", { name: "Apply filters" }).click();
+  await expect
+    .poll(() =>
+      backend.calls.some(
+        (call) =>
+          call.path === path &&
+          new URLSearchParams(call.search).get("read") === "false" &&
+          new URLSearchParams(call.search).get("from") ===
+            "2025-12-22T18:30:00.000Z",
+      ),
+    )
+    .toBe(true);
+  await page.getByRole("link", { name: notice.title }).click();
+  await expect(page.getByText(notice.message)).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "View related records" }),
+  ).toHaveCount(0);
+  await page.getByRole("button", { name: "Mark read", exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: "Notifications, 0 unread" }),
+  ).toBeVisible();
+  await page.getByRole("link", { name: "Back to notifications" }).click();
+  await page.getByRole("button", { name: "Mark all as read" }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Mark all as read" })
+    .click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(
+    backend.calls.some(
+      (call) => call.path === path + "/read-all" && call.method === "POST",
+    ),
+  ).toBe(true);
   await assertNarrow(page);
 });

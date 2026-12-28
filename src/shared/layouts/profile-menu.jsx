@@ -64,6 +64,11 @@ export function ProfileMenu({
             <Link to={profilePath}>Profile &amp; settings</Link>
           </MenuItem>
         )}
+        {securityPath === "/manager/security" && (
+          <MenuItem asChild>
+            <Link to="/manager/notifications">Notifications</Link>
+          </MenuItem>
+        )}
         <ThemeMenu theme={theme} />
         <MenuItem asChild>
           <Link to={securityPath}>Security</Link>

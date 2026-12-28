@@ -1,4 +1,30 @@
 import axios from "axios";
+import {
+  loan,
+  cardApplication as card,
+  creditLimit as credit,
+  debitLimit as debit,
+  funding,
+  workSections,
+  reviewPending,
+  pageLimit,
+} from "@/shared/http/manager-paths";
+import { normalizeManagerReceipt } from "@/shared/http/manager-response";
+import { productEligible } from "@/shared/http/manager-products";
+import {
+  loanReview,
+  loanDisbursed,
+  loanOffer,
+  cardApplication,
+  creditLimit,
+  debitLimit,
+  limitApproval,
+  fundingRequest,
+  fundingApproved,
+  notice,
+} from "./manager-products";
+import { pending, answered, applicationId } from "./loan-data";
+import { moneyPosition } from "./manager-data";
 import { describe, expect, it, vi } from "vitest";
 import { createBankStore } from "@/app/store";
 import { safeReturnPath } from "@/app/paths";
@@ -1812,4 +1838,738 @@ describe("Manager outcomes across concurrent changes", () => {
       });
     },
   );
+});
+
+describe("Manager product contracts", () => {
+  const decode = (value) => readManagerJson(JSON.stringify(value));
+  const approved = {
+    decision: "APPROVE",
+    approvedLimit: "7000.01",
+    reason: "Within policy",
+  };
+  const decisions = [
+    [loan, applicationId, loanReview(), { decision: "APPROVE" }, loanDisbursed],
+    [
+      loan,
+      applicationId,
+      loanReview(),
+      {
+        decision: "APPROVE_WITH_DIFFERENT_AMOUNT",
+        approvedAmount: "600.00",
+        reason: "Lower limit",
+      },
+      loanOffer,
+    ],
+    [
+      loan,
+      applicationId,
+      loanReview(pending),
+      { decision: "REJECT", reason: "Eligibility" },
+      loanReview({
+        ...pending,
+        status: "REJECTED",
+        cancellationAllowed: false,
+        updatedAt: reviewedAt,
+        review: { decision: "REJECT", reason: "Eligibility", reviewedAt },
+      }),
+    ],
+    [
+      card,
+      profileRef,
+      cardApplication,
+      { decision: "APPROVE" },
+      {
+        ...cardApplication,
+        status: "APPROVED",
+        cardId: accountRef,
+        approvedLimit: 50000,
+        reviewedAt,
+      },
+    ],
+    [
+      card,
+      profileRef,
+      cardApplication,
+      { decision: "REJECT" },
+      { ...cardApplication, status: "REJECTED", reviewedAt },
+    ],
+    [
+      credit,
+      closureRef,
+      creditLimit,
+      approved,
+      { ...creditLimit, ...limitApproval },
+    ],
+    [
+      debit,
+      closureRef,
+      debitLimit,
+      approved,
+      {
+        ...debitLimit,
+        ...limitApproval,
+        reviewedBy: employeeRef,
+        reviewedBranchId: north,
+      },
+    ],
+    [
+      credit,
+      closureRef,
+      creditLimit,
+      { decision: "REJECT" },
+      { ...creditLimit, status: "REJECTED", reviewedAt },
+    ],
+    [
+      debit,
+      closureRef,
+      debitLimit,
+      { decision: "REJECT" },
+      {
+        ...debitLimit,
+        status: "REJECTED",
+        reviewedAt,
+        reviewedBy: employeeRef,
+        reviewedBranchId: north,
+      },
+    ],
+    [
+      funding,
+      undefined,
+      null,
+      { requestedAmount: "100000.01", reason: "Lending" },
+      fundingRequest,
+    ],
+  ];
+  const route = (section, id) => section + (id ? "/" + id : "");
+  const intent = (section, id, raw, body) => ({
+    section,
+    id,
+    proposal: raw
+      ? normalizeManagerRead({ section, branch: north, id }, decode(raw))
+      : { available: true },
+    body,
+    operation: section === funding ? "create" : "decision",
+  });
+  const signal = () => new AbortController().signal;
+  it.each(decisions)(
+    "validates %s preflight, exact wire body and outcome",
+    async (section, id, raw, body, receipt) => {
+      const url = scoped(north, route(section, id));
+      const { session, adapter } = await auth((config) => {
+        if (config.url === assignedPath) return response({ branches });
+        if (config.method === "get") {
+          expect(config.url).toBe(url);
+          if (!id)
+            expect(config.params).toEqual({
+              page: 0,
+              pageSize: 1,
+              status: "PENDING",
+            });
+          return response(raw ?? records([], 0, 1));
+        }
+        return response(receipt, id ? 200 : 201);
+      });
+      const handle = session.manager.open(north, () =>
+        ui(north, route(section, id)),
+      );
+      await assign(session, handle);
+      const review = handle.review(intent(section, id, raw, body), signal());
+      const [first, second] = await Promise.all([
+        review.confirm(),
+        review.confirm(),
+      ]);
+      expect(first.data).toMatchObject({
+        status: receipt.status ?? receipt.review.application.status,
+      });
+      expect(second.notDispatched).toBe(true);
+      const writes = adapter.mock.calls
+        .map(([config]) => config)
+        .filter(
+          (config) =>
+            config.method === "post" && !config.url.endsWith("/refresh"),
+        );
+      expect(writes).toHaveLength(1);
+      const [write] = writes;
+      expect(write.url).toBe(url + (id ? "/decision" : ""));
+      expect(write.headers.get("Idempotency-Key")).toMatch(/^[a-f0-9-]{36}$/);
+      expect(write.headers.get("Authorization")).toBe("Bearer manager-token-1");
+      expect(write.data).toBe(
+        JSON.stringify(body).replace(/"([0-9]+\.\d+)"/, "$1"),
+      );
+      expect(
+        handle.actions(ui(north, route(section, id)))[0].receipt.status,
+      ).toBe(first.data.status);
+    },
+  );
+  it.each(decisions.slice(0, 7))(
+    "locks malformed %s responses and conflicts after ambiguity",
+    async (section, id, raw, body, receipt) => {
+      const writes = [];
+      const { session } = await auth((config) => {
+        if (config.url === assignedPath) return response({ branches });
+        if (config.method === "get") return response(raw);
+        writes.push([
+          config.url,
+          config.data,
+          config.headers.get("Idempotency-Key"),
+        ]);
+        return writes.length === 1
+          ? response({ ...receipt, untrusted: "secret" })
+          : response({ code: "REQUEST_ALREADY_RESOLVED" }, 409);
+      });
+      const handle = session.manager.open(north, () =>
+        ui(north, route(section, id)),
+      );
+      await assign(session, handle);
+      const entry = intent(section, id, raw, body);
+      expect(await handle.review(entry, signal()).confirm()).toMatchObject({
+        unknown: true,
+      });
+      expect(
+        handle.review(
+          { ...entry, body: { decision: "REJECT", reason: "Changed" } },
+          signal(),
+        ),
+      ).toBeNull();
+      const retry = await handle.recover(section, id, signal());
+      if (section === card) {
+        expect(retry.notDispatched).toBe(true);
+        expect(writes).toHaveLength(1);
+      } else {
+        expect(retry.unknown).toBe(true);
+        expect(writes[1]).toEqual(writes[0]);
+      }
+      expect(handle.review(entry, signal())).toBeNull();
+    },
+  );
+  it("checks frozen terms, requested and revised EMI, destination, expiry and offer history", () => {
+    const spec = { section: loan, branch: north, id: applicationId };
+    const proposal = intent(loan, applicationId, loanReview(), {
+      decision: "APPROVE",
+    }).proposal;
+    const read = (raw) => normalizeManagerRead(spec, decode(raw));
+    const offerBody = decisions[1][3];
+    for (const bad of [
+      {
+        ...loanOffer,
+        revisedPreview: { ...loanOffer.revisedPreview, regularEmi: 50.01 },
+      },
+      {
+        ...loanOffer,
+        requestedPreview: { ...loanOffer.requestedPreview, netProceeds: 1187 },
+      },
+      { ...loanOffer, review: { ...loanOffer.review, customerId: south } },
+      {
+        ...loanOffer,
+        review: {
+          ...loanOffer.review,
+          application: { ...loanOffer.review.application, productVersion: 2 },
+        },
+      },
+      {
+        ...loanOffer,
+        review: { ...loanOffer.review, destinationLastFour: "1111" },
+      },
+    ])
+      expect(
+        normalizeManagerReceipt(spec, decode(bad), proposal, offerBody),
+      ).toBeNull();
+    expect(
+      productEligible(loan, read(loanReview(pending)), { decision: "APPROVE" }),
+    ).toBe(false);
+    expect(
+      productEligible(loan, proposal, {
+        decision: "APPROVE_WITH_DIFFERENT_AMOUNT",
+        approvedAmount: "1200",
+      }),
+    ).toBe(false);
+    expect(
+      productEligible(loan, proposal, {
+        decision: "APPROVE_WITH_DIFFERENT_AMOUNT",
+        approvedAmount: "0.99",
+      }),
+    ).toBe(false);
+    expect(
+      productEligible(
+        loan,
+        read(loanReview(answered("ACCEPTED_AWAITING_FUNDS"))),
+        { decision: "REJECT", reason: "Expired" },
+      ),
+    ).toBe(false);
+    expect(
+      readManagerJson(
+        '{"annualInterestRate":1.2345e1,"approvedLimit":9.00719925474099301e15}',
+      ),
+    ).toEqual({
+      annualInterestRate: "12.3450",
+      approvedLimit: "9007199254740993.01",
+    });
+    expect(readManagerJson('{"processingFeeRate":0.00001}')).toBeUndefined();
+  });
+  it.each([
+    [credit, creditLimit],
+    [debit, debitLimit],
+  ])("validates %s scope and limit bounds", (section, row) => {
+    const spec = { section, branch: north, id: closureRef };
+    const proposal = normalizeManagerRead(spec, decode(row));
+    for (const approvedLimit of ["0", "5000.00", "8000.26", "5000.001", "1e4"])
+      expect(
+        productEligible(section, proposal, {
+          decision: "APPROVE",
+          approvedLimit,
+        }),
+      ).toBe(false);
+    expect(
+      productEligible(section, proposal, {
+        decision: "REJECT",
+        approvedLimit: "7000",
+      }),
+    ).toBe(false);
+    for (const status of ["INVALIDATED", "EXPIRED"])
+      expect(productEligible(section, { ...proposal, status }, approved)).toBe(
+        false,
+      );
+    expect(
+      normalizeManagerRead({ ...spec, branch: south }, decode(row)),
+    ).toBeNull();
+    expect(
+      normalizeManagerReceipt(
+        spec,
+        decode({
+          ...row,
+          ...limitApproval,
+          approvedLimit: 7000.02,
+          ...(section === debit && {
+            reviewedBy: employeeRef,
+            reviewedBranchId: north,
+          }),
+        }),
+        proposal,
+        approved,
+      ),
+    ).toBeNull();
+  });
+  it("requires a definite retained shortfall before replacing a lost loan decision", async () => {
+    let funds = 0;
+    const writes = [];
+    const { session } = await auth((config) => {
+      if (config.url === assignedPath) return response({ branches });
+      if (config.url.endsWith("/financial-position"))
+        return response({ ...moneyPosition(), branchFunds: funds });
+      if (config.method === "get") return response(loanReview());
+      writes.push(config.headers.get("Idempotency-Key"));
+      if (writes.length === 1) throw new Error("lost");
+      return writes.length === 2
+        ? response({ code: "INSUFFICIENT_BRANCH_FUNDS" }, 409)
+        : response(loanDisbursed);
+    });
+    const target = ui(north, route(loan, applicationId));
+    const handle = session.manager.open(north, () => target);
+    await assign(session, handle);
+    const entry = intent(loan, applicationId, loanReview(), {
+      decision: "APPROVE",
+    });
+    expect(await handle.review(entry, signal()).confirm()).toMatchObject({
+      unknown: true,
+    });
+    expect(
+      handle.actions(target)[0].expiresAt - performance.now(),
+    ).toBeGreaterThan(90 * 86400000);
+    expect(await handle.recover(loan, applicationId, signal())).toMatchObject({
+      error: { code: "INSUFFICIENT_BRANCH_FUNDS" },
+    });
+    expect(writes[0]).toBe(writes[1]);
+    expect(await handle.review(entry, signal()).confirm()).toMatchObject({
+      notDispatched: true,
+    });
+    expect(writes).toHaveLength(2);
+    funds = 1200;
+    expect((await handle.review(entry, signal()).confirm()).data.status).toBe(
+      "DISBURSED",
+    );
+    expect(writes[2]).not.toBe(writes[1]);
+  });
+  it("locks funding per branch, replays through a pending row and permits a new request after resolution", async () => {
+    const writes = [];
+    let active = false;
+    const { session } = await auth((config) => {
+      if (config.url === assignedPath) return response({ branches });
+      if (config.method === "get")
+        return response(records(active ? [fundingRequest] : [], 0, 1));
+      writes.push([
+        config.url,
+        config.data,
+        config.headers.get("Idempotency-Key"),
+      ]);
+      active = true;
+      return writes.length === 1
+        ? response(fundingRequest, 200)
+        : response(fundingRequest, 201);
+    });
+    const open = async (branch) => {
+      const handle = session.manager.open(branch, () => ui(branch, funding));
+      await assign(session, handle);
+      return handle;
+    };
+    const entry = intent(funding, undefined, null, {
+      requestedAmount: "100000.01",
+      reason: "Lending",
+    });
+    const first = await open(north);
+    expect(await first.review(entry, signal()).confirm()).toMatchObject({
+      unknown: true,
+    });
+    expect(
+      first.review({ ...entry, body: { requestedAmount: "200.00" } }, signal()),
+    ).toBeNull();
+    const other = await open(south);
+    expect(other.actions(ui(south, funding))).toEqual([]);
+    expect(other.review(entry, signal())).toBeTruthy();
+    const again = await open(north);
+    expect(
+      (await again.recover(funding, undefined, signal())).data.requestId,
+    ).toBe(transferRef);
+    expect(writes[1]).toEqual(writes[0]);
+    expect(await again.review(entry, signal()).confirm()).toMatchObject({
+      notDispatched: true,
+      error: { code: "BRANCH_FUNDING_PENDING" },
+    });
+    active = false;
+    expect((await again.review(entry, signal()).confirm()).data.status).toBe(
+      "PENDING",
+    );
+    expect(writes[2][2]).not.toBe(writes[1][2]);
+  });
+  it.each([
+    [loan, loanReview()],
+    [card, cardApplication],
+    [debit, debitLimit],
+    [credit, creditLimit],
+    [funding, fundingApproved],
+  ])("validates %s pages and filters", (section, row) => {
+    const spec = { section, branch: north };
+    const params = {
+      page: 0,
+      pageSize: 20,
+      status: row.status ?? "PENDING_REVIEW",
+      sort: "createdAt,asc",
+    };
+    const result = (items) =>
+      section === loan
+        ? { content: items, page: 0, pageSize: 20, hasNext: false }
+        : records(items);
+    expect(
+      managerFilters(section, { ...params, page: pageLimit(section) }),
+    ).toBe(true);
+    expect(
+      managerFilters(section, { ...params, page: pageLimit(section) + 1 }),
+    ).toBe(false);
+    expect(managerFilters(section, { ...params, pageSize: 101 })).toBe(false);
+    expect(
+      normalizeManagerRead(spec, decode(result([row])), params),
+    ).toBeTruthy();
+    expect(
+      normalizeManagerRead(spec, decode(result([row, row])), params),
+    ).toBeNull();
+    expect(
+      normalizeManagerRead(spec, decode(result([row])), {
+        ...params,
+        from: section === funding ? "2025-12-24" : "2090-01-01T00:00:00Z",
+      }),
+    ).toBeNull();
+    expect(normalizeManagerRead(spec, decode(result([])), params)).toBeTruthy();
+  });
+  it("allows all seven work types only through canonical branch routes", () => {
+    const rows = Object.entries(workSections)
+      .map(([type, section]) => ({
+        ...queueRows()[0],
+        type,
+        status:
+          type === "BRANCH_TRANSFER"
+            ? "PENDING_CURRENT_BRANCH_APPROVAL"
+            : reviewPending(section),
+        detailPath: scoped(north, section + "/" + closureRef),
+      }))
+      .sort((a, b) => a.type.localeCompare(b.type));
+    const result = normalizeManagerRead(
+      { section: "work-queue", branch: north },
+      {
+        ...records(rows),
+        countsByType: Object.fromEntries(rows.map((row) => [row.type, 1])),
+        totalPending: 7,
+      },
+    );
+    for (const row of result.items) {
+      expect(safeReturnPath(row.detail, "MANAGER")).toBe(row.detail);
+      expect(safeReturnPath(row.detail, "CUSTOMER")).toBeNull();
+      expect(safeReturnPath(row.detail, "ADMIN")).toBeNull();
+    }
+  });
+  it("isolates notice capabilities and strips unsafe links across assignment loss", async () => {
+    let assigned = branches;
+    let link = ui(north, "funding-requests/" + transferRef);
+    const { session } = await auth((config) => {
+      if (config.url === assignedPath) return response({ branches: assigned });
+      if (config.url.endsWith("unread-count")) return response({ count: 1 });
+      if (config.url.endsWith("read-all")) return response({ updatedCount: 1 });
+      const item = {
+        ...notice,
+        deepLink: link,
+        read: config.method === "post",
+      };
+      return response(
+        config.url.endsWith("/notifications") ? records([item]) : item,
+      );
+    });
+    const handle = session.manager.open(
+      undefined,
+      () => "/manager/notifications",
+    );
+    await assign(session, handle);
+    const read = (
+      path,
+      method = "GET",
+      scope = handle.snapshot().noticeScope,
+    ) => handle.notice({ path, method }, signal(), scope);
+    const scope = handle.snapshot().noticeScope;
+    expect((await read("/notifications")).data.items[0].to).toBe(link);
+    expect((await read("/notifications/unread-count")).data.count).toBe(1);
+    expect(
+      (await read("/notifications/" + notice.id + "/read", "POST")).data.read,
+    ).toBe(true);
+    expect(
+      (await read("/notifications/read-all", "POST")).data.updatedCount,
+    ).toBe(1);
+    expect((await read("/customers/me")).error.status).toBe(403);
+    for (link of [
+      "//foreign.test",
+      "/manager/branch-funding-requests",
+      "/manager/branches/%2e%2e/dashboard",
+      "/customer/dashboard",
+      "https://foreign.test/manager/dashboard",
+    ]) {
+      expect((await read("/notifications/" + notice.id)).data.to).toBeNull();
+    }
+    link = ui(north, "funding-requests/" + transferRef);
+    assigned = [];
+    await handle.revalidate();
+    expect((await read("/notifications", "GET", scope)).error.status).toBe(403);
+    expect((await read("/notifications")).data.items[0].to).toBeNull();
+    expect(
+      safeReturnPath("/manager/notifications/" + notice.id, "MANAGER"),
+    ).toBe("/manager/notifications/" + notice.id);
+  });
+});
+
+describe("Manager review boundaries", () => {
+  const endpoint = "loan-applications/" + applicationId;
+  const read = (value) =>
+    normalizeManagerRead(
+      { branch: north, section: loan, id: applicationId },
+      readManagerJson(JSON.stringify(value)),
+    );
+  const proposal = read(loanReview());
+  const entry = {
+    operation: "decision",
+    section: loan,
+    id: applicationId,
+    proposal,
+    body: { decision: "APPROVE" },
+  };
+  const signal = () => new AbortController().signal;
+  it.each([
+    "expired",
+    "changed",
+    "cancelled",
+    "wrong branch",
+    "lost assignment",
+  ])("prevents a stale %s loan decision", async (situation) => {
+    let assigned = 0;
+    const { session, adapter } = await auth((config) => {
+      if (config.url === assignedPath) {
+        assigned++;
+        return response({
+          branches:
+            situation === "lost assignment" && assigned > 1 ? [] : branches,
+        });
+      }
+      if (situation === "wrong branch")
+        return response({ code: "LOAN_APPLICATION_NOT_FOUND" }, 404);
+      if (situation === "cancelled")
+        return response(
+          loanReview({
+            ...pending,
+            status: "CANCELLED",
+            cancellationAllowed: false,
+          }),
+        );
+      if (situation === "changed")
+        return response({
+          ...loanReview(),
+          review: { ...loanReview().review, currentTrustScore: 64 },
+        });
+      return response(loanReview(), 200, {
+        date: new Date(proposal.validTill).toUTCString(),
+      });
+    });
+    const handle = session.manager.open(north, () => ui(north, endpoint));
+    await assign(session, handle);
+    expect((await handle.review(entry, signal()).confirm()).notDispatched).toBe(
+      true,
+    );
+    expect(
+      adapter.mock.calls.some(([config]) => config.url.endsWith("/decision")),
+    ).toBe(false);
+  });
+  it.each([
+    ["card-limit-requests", creditLimit],
+    ["debit-card-limit-requests", debitLimit],
+    ["loan-applications", loanReview()],
+    ["funding-requests", null],
+  ])(
+    "retains %s across renewal and rejects replay beyond the original dispatch window",
+    async (section, row) => {
+      const mono = vi.spyOn(performance, "now").mockReturnValue(1000);
+      try {
+        const id = row
+          ? section === loan
+            ? applicationId
+            : closureRef
+          : undefined;
+        const path = ui(north, section + (id ? "/" + id : ""));
+        const proposal = row
+          ? normalizeManagerRead(
+              { section, branch: north, id },
+              readManagerJson(JSON.stringify(row)),
+            )
+          : { available: true };
+        const intent = {
+          section,
+          id,
+          proposal,
+          operation: row ? "decision" : "create",
+          body:
+            section === loan
+              ? entry.body
+              : row
+                ? { decision: "APPROVE", approvedLimit: "7000.01" }
+                : { requestedAmount: "100000.01" },
+        };
+        const { session, adapter } = await auth((config) => {
+          if (config.url === assignedPath) return response({ branches });
+          if (config.method === "get")
+            return response(row ?? records([], 0, 1));
+          return response({}, 503);
+        });
+        const handle = session.manager.open(north, () => path);
+        await assign(session, handle);
+        expect(await handle.review(intent, signal()).confirm()).toMatchObject({
+          unknown: true,
+        });
+        const expires = handle.actions(path)[0].expiresAt;
+        expect(expires).toBe(1000 + (section === loan ? 91 : 1) * 86400000);
+        handle.close();
+        const reopened = session.manager.open(north, () => path);
+        await assign(session, reopened);
+        mono.mockReturnValue(expires);
+        expect(await reopened.recover(section, id, signal())).toMatchObject({
+          error: { code: "RECOVERY_EXPIRED" },
+        });
+        expect(reopened.review(intent, signal())).toBeNull();
+        expect(
+          adapter.mock.calls.filter(
+            ([config]) =>
+              config.url.endsWith(row ? "/decision" : "/funding-requests") &&
+              config.method === "post",
+          ),
+        ).toHaveLength(1);
+      } finally {
+        mono.mockRestore();
+      }
+    },
+  );
+  it("blocks a late response after a branch transition and preserves the original resource lock", async () => {
+    const sent = deferred(),
+      late = deferred();
+    const { session } = await auth((config) => {
+      if (config.url === assignedPath) return response({ branches });
+      if (config.method === "get") return response(loanReview());
+      sent.resolve();
+      return late.promise;
+    });
+    const path = ui(north, endpoint);
+    const handle = session.manager.open(north, () => path);
+    await assign(session, handle);
+    const result = handle.review(entry, signal()).confirm();
+    await sent.promise;
+    const other = session.manager.open(south, () => ui(south, endpoint));
+    await assign(session, other);
+    late.resolve(response(loanDisbursed));
+    expect(await result).toMatchObject({ notDispatched: false });
+    expect(other.actions(ui(south, endpoint))).toEqual([]);
+    const reopened = session.manager.open(north, () => path);
+    await assign(session, reopened);
+    expect(reopened.actions(path)).toMatchObject([{ pending: "unknown" }]);
+    expect(reopened.review(entry, signal())).toBeNull();
+  });
+  it.each([
+    [422, "BRANCH_FUNDING_AMOUNT_OUT_OF_RANGE"],
+    [409, "BRANCH_FUNDING_PENDING"],
+    [409, "IDEMPOTENCY_CONFLICT"],
+  ])("handles funding %s %s", async (status, code) => {
+    const { session } = await auth((config) => {
+      if (config.url === assignedPath) return response({ branches });
+      if (config.method === "get") return response(records([], 0, 1));
+      return response({ code, message: "private" }, status);
+    });
+    const handle = session.manager.open(north, () => ui(north, funding));
+    await assign(session, handle);
+    const intent = {
+      section: funding,
+      operation: "create",
+      proposal: { available: true },
+      body: { requestedAmount: "100000.01" },
+    };
+    const result = await handle.review(intent, signal()).confirm();
+    expect(result.error.code).toBe(code);
+    expect(result.error.message).not.toBe("private");
+    expect(handle.review(intent, signal()) === null).toBe(
+      code === "IDEMPOTENCY_CONFLICT",
+    );
+  });
+  it("rejects unpermitted employee notifications and hidden personal endpoints", async () => {
+    const adapter = vi.fn();
+    const raw = createTransport(axios.create({ adapter }));
+    expect(
+      await raw({ path: "/notifications" }, "token", "MANAGER"),
+    ).toMatchObject({ notDispatched: true });
+    await expect(
+      raw({ path: "/customers/me" }, "token", "MANAGER"),
+    ).rejects.toThrow();
+    await expect(
+      raw({ path: "/notifications" }, "token", "ADMIN"),
+    ).rejects.toThrow();
+    expect(adapter).not.toHaveBeenCalled();
+  });
+  it("ignores an expired notification and refuses a false read confirmation", async () => {
+    const { session } = await auth((config) =>
+      config.url === assignedPath
+        ? response({ branches })
+        : response(notice, 200, {
+            date: new Date(notice.validUntil).toUTCString(),
+          }),
+    );
+    const handle = session.manager.open(
+      undefined,
+      () => "/manager/notifications",
+    );
+    await assign(session, handle);
+    const path = "/notifications/" + notice.id;
+    for (const args of [{ path }, { path: path + "/read", method: "POST" }]) {
+      expect(
+        (await handle.notice(args, signal(), handle.snapshot().noticeScope))
+          .error.code,
+      ).toBe("INVALID_RESPONSE");
+    }
+  });
 });

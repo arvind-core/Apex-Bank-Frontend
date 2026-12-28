@@ -1,5 +1,9 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { useDispatch } from "react-redux";
+import { Link } from "react-router";
+import { formatInr } from "@/shared/format";
+import { loan, funding } from "@/shared/http/manager-paths";
+import { branchPath } from "./branch-context";
 import { Button } from "@/shared/ui/button";
 import { Overlay } from "@/shared/ui/overlay";
 import { useClock } from "@/shared/verification/clock";
@@ -9,6 +13,33 @@ import { BankTime, DataPairs } from "./read-ui";
 import { label } from "./labels";
 
 const conflictMessages = {
+  INSUFFICIENT_BRANCH_FUNDS:
+    "Branch Funds are insufficient. The bank recorded a failed review. No approval or disbursement occurred. Check funding and review again when sufficient funds are available.",
+  BRANCH_FUNDING_PENDING: "This branch already has a pending funding request.",
+  BRANCH_FUNDING_AMOUNT_OUT_OF_RANGE:
+    "The requested amount is outside the bank’s current funding policy.",
+  LOAN_APPLICATION_ALREADY_RESOLVED:
+    "This application is no longer open for review.",
+  LOAN_APPROVAL_POLICY_CONFLICT:
+    "The amount or tenure is outside current lending policy.",
+  LOAN_INSTALLMENTS_INFEASIBLE:
+    "The bank cannot schedule instalments for this amount and tenure.",
+  LOAN_TENURE_OUT_OF_RANGE: "This tenure is outside the bank’s lending limits.",
+  LOAN_AMOUNT_OUT_OF_RANGE: "The proposed amount is outside the loan terms.",
+  LOAN_NOT_ELIGIBLE:
+    "The applicant no longer meets the bank’s eligibility criteria.",
+  LOAN_PRODUCT_NOT_AVAILABLE: "This loan product is unavailable for approval.",
+  INVALID_PAYMENT_ACCOUNT:
+    "The customer must verify an eligible disbursement account before approval.",
+  CARD_NOT_ELIGIBLE:
+    "The bank’s current card eligibility requirements are unmet.",
+  CARD_NOT_ACTIVE: "The debit card must be active.",
+  CARD_STATE_CHANGED: "The card or its limit changed. Check the request again.",
+  INVALID_CARD_LIMIT:
+    "The bank’s current card limit rules prevent this approval.",
+  CREDIT_CARD_APPLICATION_EXPIRED: "The credit card application expired.",
+  IDEMPOTENCY_CONFLICT:
+    "The bank reported a conflict with this request key. Contact bank operations to reconcile the outcome.",
   BRANCH_TRANSFER_SHARED_MANAGER:
     "Destination approval requires a different Manager. The bank must reassign that branch before approval can proceed.",
   CONCURRENT_PROFILE_CHANGE:
@@ -93,7 +124,8 @@ export function ActionPanel({
           branchId,
           section,
           id,
-          customerId,
+          customerId ?? next.data.customerId,
+          next.data,
         );
       } else if (!recover && !next.unknown) {
         refresh?.();
@@ -113,6 +145,11 @@ export function ActionPanel({
 
   const pending = action?.pending;
   const receipt = action?.receipt;
+  const failure = action?.failure ?? error;
+  const expiresMessage =
+    section === loan
+      ? "The bank’s 91-day recovery window has ended. Contact bank operations to reconcile the unconfirmed review."
+      : conflictMessages.RECOVERY_EXPIRED;
   const { mono, wall } = useClock(
     action?.expiresAt,
     action?.wallExpiresAt,
@@ -129,6 +166,7 @@ export function ActionPanel({
         proposal &&
         !pending &&
         (!receipt ||
+          section === funding ||
           (section === "accounts" && receipt.status === proposal.status)) && (
           <Control row={proposal} section={section} review={review} />
         )}
@@ -146,6 +184,61 @@ export function ActionPanel({
             entries={[
               ["Status", label(receipt.status)],
               [
+                "Request reference",
+                (section === funding && receipt.requestId) || undefined,
+              ],
+              [
+                "Requested amount",
+                receipt.requestedAmount && formatInr(receipt.requestedAmount),
+              ],
+              ["Funding policy version", receipt.requestPolicyVersion],
+              [
+                "Submitted (IST)",
+                receipt.createdAt && <BankTime value={receipt.createdAt} />,
+              ],
+              [
+                "Reason",
+                receipt.reason ??
+                  receipt.reviewReason ??
+                  receipt.review?.reason,
+              ],
+              [
+                "Approved limit",
+                receipt.approvedLimit && formatInr(receipt.approvedLimit),
+              ],
+              [
+                "Issued card reference",
+                receipt.applicationId && receipt.cardId,
+              ],
+              ["Loan reference", receipt.loanId],
+              ["Offer reference", receipt.review?.offerId],
+              [
+                "Approved amount",
+                receipt.review?.approvedAmount &&
+                  formatInr(receipt.review.approvedAmount),
+              ],
+              [
+                "Regular EMI",
+                receipt.revisedPreview &&
+                  formatInr(receipt.revisedPreview.regularEmi),
+              ],
+              [
+                "Final EMI",
+                receipt.revisedPreview &&
+                  formatInr(receipt.revisedPreview.finalEmi),
+              ],
+              [
+                "Net proceeds",
+                receipt.revisedPreview &&
+                  formatInr(receipt.revisedPreview.netProceeds),
+              ],
+              [
+                "Offer valid until (IST)",
+                receipt.review?.offerId && (
+                  <BankTime value={receipt.validTill} />
+                ),
+              ],
+              [
                 "Suspended until (IST)",
                 receipt.suspendedUntil && (
                   <BankTime value={receipt.suspendedUntil} />
@@ -153,7 +246,11 @@ export function ActionPanel({
               ],
               [
                 "Reviewed (IST)",
-                receipt.reviewedAt && <BankTime value={receipt.reviewedAt} />,
+                (receipt.reviewedAt ?? receipt.review?.reviewedAt) && (
+                  <BankTime
+                    value={receipt.reviewedAt ?? receipt.review.reviewedAt}
+                  />
+                ),
               ],
               [
                 "Scheduled execution (IST)",
@@ -161,6 +258,23 @@ export function ActionPanel({
               ],
             ]}
           />
+          {section === funding && (
+            <p>
+              Creation awaits Admin review.{" "}
+              <Link to={branchPath(branchId, section, receipt.requestId)}>
+                View current request
+              </Link>
+            </p>
+          )}
+          {receipt.status === "DISBURSED" && (
+            <p>The bank disbursed the loan.</p>
+          )}
+          {receipt.status === "OFFER_PENDING" && (
+            <p>
+              The revised offer awaits customer acceptance. No funds were
+              reserved or disbursed.
+            </p>
+          )}
           {receipt.status === "SCHEDULED" && (
             <p>Migration is scheduled for the time shown.</p>
           )}
@@ -194,12 +308,14 @@ export function ActionPanel({
             </h3>
           </div>
           <p>
-            {expired
-              ? conflictMessages.RECOVERY_EXPIRED
-              : (conflictMessages[error?.code] ??
-                "Check the current record and recover the original bank response. The current state alone cannot confirm this attempt.")}
+            {action.recoverable === false
+              ? "The bank provides no replay receipt for this decision. Check the application and contact bank operations to reconcile the outcome."
+              : expired
+                ? expiresMessage
+                : (conflictMessages[error?.code] ??
+                  "Check the current record and recover the original bank response. The current state alone cannot confirm this attempt.")}
           </p>
-          {!expired && (
+          {!expired && action.recoverable !== false && (
             <Button
               variant="secondary"
               disabled={busy}
@@ -210,12 +326,15 @@ export function ActionPanel({
           )}
         </section>
       )}
-      {error && !pending && !receipt && (
+      {failure && !pending && !receipt && (
         <p role="alert" className="feedback-error">
-          {conflictMessages[error.code] ??
-            error.message ??
+          {conflictMessages[failure.code] ??
+            failure.message ??
             "The bank could not confirm the action. Check the record again."}
         </p>
+      )}
+      {failure?.code === "INSUFFICIENT_BRANCH_FUNDS" && !pending && (
+        <Link to={branchPath(branchId, funding)}>Funding requests</Link>
       )}
       <Overlay
         title={dialog?.title}

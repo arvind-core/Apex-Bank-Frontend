@@ -4,6 +4,8 @@ import { bankApi } from "@/shared/http/api";
 import {
   managerApiPath,
   assignedBranchesPath,
+  funding,
+  loan,
 } from "@/shared/http/manager-paths";
 import { apiError } from "@/shared/http/errors";
 import { useBranch } from "./branch-context";
@@ -12,13 +14,21 @@ const tag = (key, path) => ({ type: "ManagerBranch", id: `${key}:${path}` });
 const managerApi = bankApi.injectEndpoints({
   endpoints: (build) => ({
     managerView: build.query({
-      async queryFn({ key, path, params }, api) {
+      async queryFn({ key, path, params, noticeScope }, api) {
         try {
-          const result = await api.extra.session.manager.read(
-            key,
-            { path, params },
-            api.signal,
-          );
+          const result =
+            noticeScope !== undefined
+              ? await api.extra.session.manager.notice(
+                  key,
+                  { path, params },
+                  api.signal,
+                  noticeScope,
+                )
+              : await api.extra.session.manager.read(
+                  key,
+                  { path, params },
+                  api.signal,
+                );
           return result.error
             ? { error: result.error }
             : {
@@ -32,24 +42,27 @@ const managerApi = bankApi.injectEndpoints({
           return { error: apiError("INVALID_RESPONSE") };
         }
       },
-      providesTags: (_, __, { key, path }) => [tag(key, path)],
+      providesTags: (_, __, { key, path, noticeScope }) => [
+        tag(key, noticeScope === undefined ? path : "inbox"),
+      ],
       keepUnusedDataFor: 0,
     }),
   }),
 });
 
-export function useManagerQuery(key, path, params) {
+export function useManagerQuery(key, path, params, noticeScope) {
   const dispatch = useDispatch();
   const serialized = JSON.stringify(params ?? null);
-  const args = { key, path, params };
+  const args = { key, path, params, noticeScope };
   const select = useMemo(
     () =>
       managerApi.endpoints.managerView.select({
         key,
         path,
+        noticeScope,
         params: JSON.parse(serialized) ?? undefined,
       }),
-    [key, path, serialized],
+    [key, path, serialized, noticeScope],
   );
   const result = useSelector(select);
   useEffect(() => {
@@ -57,7 +70,7 @@ export function useManagerQuery(key, path, params) {
     const other = JSON.parse(serialized) ?? undefined;
     const query = dispatch(
       managerApi.endpoints.managerView.initiate(
-        { key, path, params: other },
+        { key, path, params: other, noticeScope },
         { forceRefetch: true },
       ),
     );
@@ -65,7 +78,7 @@ export function useManagerQuery(key, path, params) {
       query.abort();
       query.unsubscribe();
     };
-  }, [dispatch, key, path, serialized]);
+  }, [dispatch, key, path, serialized, noticeScope]);
   const refresh = () =>
     dispatch(
       managerApi.endpoints.managerView.initiate(args, {
@@ -102,6 +115,7 @@ export function refreshAfterDecision(
   section,
   id,
   customerId,
+  receipt,
 ) {
   const paths = [
     "dashboard",
@@ -109,6 +123,15 @@ export function refreshAfterDecision(
     "customers",
     "customer-activity",
   ].map((value) => managerApiPath(branch, value));
+  if (
+    (section === loan && receipt?.status === "DISBURSED") ||
+    section === funding
+  )
+    paths.push(
+      managerApiPath(branch, "financial-position"),
+      managerApiPath(branch, "financial-movements"),
+    );
+  if (section === funding) id = receipt.requestId;
   if (section !== "accounts")
     paths.push(
       managerApiPath(branch, section),
@@ -120,4 +143,17 @@ export function refreshAfterDecision(
       managerApiPath(branch, "customers", customerId) + "/accounts",
     );
   dispatch(managerApi.util.invalidateTags(paths.map((path) => tag(key, path))));
+}
+
+export function useInboxQuery(path, params) {
+  const { handle, result } = useBranch();
+  return useManagerQuery(
+    handle?.key,
+    result.status === "pending" ? null : path,
+    params,
+    result.noticeScope,
+  );
+}
+export function refreshInbox(dispatch, key) {
+  dispatch(managerApi.util.invalidateTags([tag(key, "inbox")]));
 }

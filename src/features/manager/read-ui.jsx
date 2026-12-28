@@ -3,7 +3,7 @@ import { Link } from "react-router";
 import { Button } from "@/shared/ui/button";
 import { Skeleton, StatePanel } from "@/shared/ui/feedback";
 import { formatBankDate } from "@/shared/format";
-import { managerFilters } from "@/shared/http/manager-paths";
+import { managerFilters, pageLimit } from "@/shared/http/manager-paths";
 import { label, workLabels } from "./labels";
 
 export function BankTime({ value }) {
@@ -17,6 +17,7 @@ export function BankTime({ value }) {
 export function ReadView({
   query,
   busy = "Loading branch records…",
+  inbox = false,
   children,
 }) {
   if (query.isError)
@@ -25,8 +26,12 @@ export function ReadView({
         error
         heading={
           query.error.status === 404
-            ? "Record unavailable"
-            : "Could not load branch records"
+            ? inbox
+              ? "Notification unavailable"
+              : "Record unavailable"
+            : inbox
+              ? "Could not load notifications"
+              : "Could not load branch records"
         }
         action={
           <Button variant="secondary" onClick={query.refresh}>
@@ -35,7 +40,9 @@ export function ReadView({
         }
       >
         {query.error.status === 404
-          ? "This record is no longer available in the selected branch."
+          ? inbox
+            ? "This notification has expired or is unavailable."
+            : "This record is no longer available in the selected branch."
           : query.error.message}
       </StatePanel>
     );
@@ -130,14 +137,8 @@ export function WorkTable({ rows, caption = "Pending work" }) {
               <Link to={row.detail}>
                 Review {workLabels[row.type].toLowerCase()}
               </Link>
-            ) : [
-                "ACCOUNT_CLOSURE",
-                "PROFILE_CHANGE",
-                "BRANCH_TRANSFER",
-              ].includes(row.type) ? (
-              "Details unavailable"
             ) : (
-              "Available in upcoming Manager product workflows"
+              "Details unavailable"
             ),
         },
       ]}
@@ -145,8 +146,8 @@ export function WorkTable({ rows, caption = "Pending work" }) {
   );
 }
 
-export function Pager({ data, change }) {
-  if (!data.totalPages && data.page === 0) return null;
+export function Pager({ data, change, section, maxPage = pageLimit(section) }) {
+  if (!data.totalPages && !data.hasNext && data.page === 0) return null;
   return (
     <nav aria-label="Pagination" className="manager-pager">
       <Button
@@ -157,11 +158,15 @@ export function Pager({ data, change }) {
         Previous
       </Button>
       <span aria-live="polite">
-        Page {data.page + 1} · {data.totalElements} records
+        Page {data.page + 1}
+        {data.totalElements !== undefined && ` · ${data.totalElements} records`}
       </span>
       <Button
         variant="secondary"
-        disabled={data.page + 1 >= data.totalPages}
+        disabled={
+          data.page >= maxPage ||
+          !(data.hasNext ?? data.page + 1 < data.totalPages)
+        }
         onClick={() => change(data.page + 1)}
       >
         Next
@@ -170,7 +175,13 @@ export function Pager({ data, change }) {
   );
 }
 
-export function FilterBar({ section, fields, applied, onApply }) {
+export function FilterBar({
+  section,
+  fields,
+  applied,
+  onApply,
+  validate = (params) => managerFilters(section, params),
+}) {
   const [error, setError] = useState(false);
   function apply(event) {
     event.preventDefault();
@@ -180,9 +191,10 @@ export function FilterBar({ section, fields, applied, onApply }) {
       const trimmed = field.preserveWhitespace ? value : value.trim();
       const normalized =
         field.normalize && trimmed ? field.normalize(trimmed) : trimmed;
-      if (normalized) params[key] = normalized;
+      if (normalized !== "" && normalized !== undefined)
+        params[key] = normalized;
     }
-    if (!managerFilters(section, params)) {
+    if (!validate(params)) {
       setError(true);
       return;
     }

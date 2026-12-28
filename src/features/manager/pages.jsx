@@ -10,6 +10,8 @@ import {
 import { useBranch } from "./branch-context";
 import { BranchDashboard, Movements, WorkQueue } from "./dashboard";
 import { Customers, CustomerDetail, CustomerActivity } from "./customers";
+import { isProduct } from "@/shared/http/manager-paths";
+import { ProductList, ProductDetail } from "./products";
 import { ReviewList, ReviewDetail } from "./reviews";
 
 function BranchMessage() {
@@ -86,11 +88,15 @@ export function ManagerBranchPage() {
   const title =
     (resourceId ? managerDetails[section] : managerSections[section]) ??
     "Branch workspace";
-  const Page = resourceId
-    ? section === "customers"
-      ? CustomerDetail
-      : ReviewDetail
-    : (pages[section] ?? ReviewList);
+  const Page = isProduct(section)
+    ? resourceId
+      ? ProductDetail
+      : ProductList
+    : resourceId
+      ? section === "customers"
+        ? CustomerDetail
+        : ReviewDetail
+      : (pages[section] ?? ReviewList);
   return (
     <>
       <h1>{section === "work-queue" ? "Branch work queue" : title}</h1>

@@ -24,6 +24,7 @@ import {
   managerHome,
   managerSections,
 } from "@/shared/navigation/manager-paths";
+import { ManagerBell } from "./notifications";
 import { BranchContext, useTestAssignments } from "./branch-context";
 import { useAssignments } from "./queries";
 
@@ -48,6 +49,7 @@ export function ManagerWorkspace({
   const { branchId } = useParams();
   const { pathname, search, hash } = useLocation();
   const showScope = branchId !== undefined || pathname === managerHome;
+  const inbox = pathname.startsWith("/manager/notifications");
   const malformed =
     branchId !== undefined &&
     (!isManagerBranchPath(pathname) || !!search || !!hash);
@@ -62,6 +64,7 @@ export function ManagerWorkspace({
         branchId,
         malformed,
         showScope,
+        inbox,
       }}
       {...props}
     />
@@ -76,6 +79,7 @@ function ScopedWorkspace({
   branchId,
   malformed,
   showScope,
+  inbox,
   ...props
 }) {
   const navigate = useNavigate();
@@ -86,7 +90,7 @@ function ScopedWorkspace({
   }, [location.pathname]);
   const [handle, setHandle] = useState(null);
   useLayoutEffect(() => {
-    if (assignmentSource || malformed || !showScope) return;
+    if (assignmentSource || malformed || !(showScope || inbox)) return;
     const onBrowserRoute = window.location.pathname === latest.current;
     const scope = session.manager.open(branchId, () =>
       onBrowserRoute
@@ -97,7 +101,7 @@ function ScopedWorkspace({
     );
     setHandle(scope);
     return () => scope?.close();
-  }, [assignmentSource, branchId, malformed, session, showScope]);
+  }, [assignmentSource, branchId, malformed, session, showScope, inbox]);
   const query = useAssignments(handle);
   const snapshot = useSyncExternalStore(
     handle?.subscribe ?? defaultSubscribe,
@@ -128,7 +132,9 @@ function ScopedWorkspace({
   useEffect(() => {
     if (!handle) return;
     const refresh = () => {
-      if (["assigned", "unavailable"].includes(handle.snapshot().status))
+      if (
+        ["assigned", "unavailable", "denied"].includes(handle.snapshot().status)
+      )
         void handle.revalidate();
     };
     window.addEventListener("focus", refresh);
@@ -193,6 +199,7 @@ function ScopedWorkspace({
         home={managerHome}
         items={items}
         identity={identity}
+        notifications={handle && <ManagerBell key={result.noticeScope} />}
         context={showScope ? selector : undefined}
       />
     </BranchContext.Provider>

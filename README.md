@@ -92,11 +92,16 @@ Run `npm test` and `npm run test:e2e -- tests/e2e/self-service.spec.js` with the
 ## Manager workspace
 
 - Sign in at `/employee/login`. The Manager dashboard opens a sole assigned branch or prompts for a selection when several are assigned. A branch URL keeps the selection across reloads.
-- The branch dashboard and work queue show current pending requests. Financial Movements lists bank postings for branch funds and customer deposit positions. The queue includes loan and card work with upcoming-workflow labels.
+- The branch dashboard and work queue show current pending requests. Financial Movements lists bank postings for branch funds and customer deposit positions. The queue links to all seven review types.
 - Customers & Search opens local customer records and masked accounts. Customer Activity shows posted account effects recorded in the selected branch. Account controls support reviewed suspension and reactivation.
 - Profile change, account closure and branch transfer reviews open from branch lists or linked pending work. Decisions require a fresh branch and record check and explicit confirmation. An interrupted action can be checked within the verified branch scope using its original key. Branch transfer approval reports the bank’s current stage or scheduled execution time.
 
-Local integration uses the backend’s direct `local` or `test` profile, organization HTTP activation, customer account HTTP activation and a verified synthetic Manager with an active branch assignment. The Playwright Manager tests use intercepted backend responses for both Chromium projects.
+- Loan reviews support rejection, immediate disbursement and revised offers. The bank supplies frozen terms, eligibility and EMI previews. An insufficient-funds receipt leaves the application pending. After funding, a new decision requires fresh checks.
+- Credit card applications and debit and credit card limit requests have separate filters and review forms. Funding requests show the branch’s original request and Admin decision. Each branch can have one pending funding request.
+- The bell and profile menu open the Manager inbox. Notification visibility follows the verified identity and current assignments. Security opens the employee password workflow.
+- The verified session retains an unresolved loan decision for up to 91 days and a limit decision or funding submission for up to 24 hours. Explicit recovery uses the original body and key. The backend’s credit card application decision has no replay receipt. An uncertain decision stays locked for the login and requires reconciliation with bank operations.
+
+Local integration uses the backend’s direct `local` or `test` profile, organization HTTP activation, customer account HTTP activation and a verified synthetic Manager with an active branch assignment. The inbox uses `NOTIFICATION_HTTP_ENABLED`. The Playwright Manager tests use intercepted backend responses for both Chromium projects.
 
 ## Verification
 

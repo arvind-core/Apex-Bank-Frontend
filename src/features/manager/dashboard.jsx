@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import { formatInr } from "@/shared/format";
 import { Button } from "@/shared/ui/button";
 import { movementTypes } from "@/shared/http/manager-paths";
+import { useBranch, branchPath } from "./branch-context";
 import { useBranchQuery } from "./queries";
 import {
   BankTime,
@@ -14,7 +15,7 @@ import {
 } from "./read-ui";
 import { label, options, orderChoices, workLabels } from "./labels";
 
-function Position({ data }) {
+export function Position({ data }) {
   return (
     <section
       aria-label="Branch financial position"
@@ -76,6 +77,7 @@ function MovementTable({ rows }) {
 
 export function BranchDashboard() {
   const query = useBranchQuery("dashboard");
+  const { branchId } = useBranch();
   return (
     <ReadView query={query} busy="Loading branch dashboard…">
       {(data) => (
@@ -97,6 +99,9 @@ export function BranchDashboard() {
             </Button>
           </div>
           <Position data={data.financialPosition} />
+          <Link to={branchPath(branchId, "funding-requests")}>
+            Funding requests
+          </Link>
           <section className="manager-flow" aria-label="Priority work">
             <div className="manager-bar">
               <h2>
@@ -192,6 +197,17 @@ export function Movements() {
   const position = useBranchQuery("financial-position");
   return (
     <div className="manager-flow">
+      <div className="manager-bar">
+        <Button
+          variant="secondary"
+          onClick={() => {
+            query.refresh();
+            position.refresh();
+          }}
+        >
+          Refresh financial records
+        </Button>
+      </div>
       <ReadView query={position}>{(data) => <Position data={data} />}</ReadView>
       <FilterBar
         section="financial-movements"
