@@ -1,2 +1,2 @@
 export { ManagerWorkspace } from "./workspace";
-export { Dashboard, WorkQueue } from "./pages";
+export { Dashboard, ManagerBranchPage } from "./pages";

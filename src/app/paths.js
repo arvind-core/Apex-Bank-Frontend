@@ -1,4 +1,4 @@
-import { matchPath } from "react-router";
+import { isManagerBranchPath } from "@/shared/navigation/manager-paths";
 import {
   accountIdFromPath,
   isSelfServicePath,
@@ -64,17 +64,5 @@ export function safeReturnPath(path, role) {
       accountIdFromPath(path)
       ? path
       : null;
-  if (role !== "MANAGER" || /[?#\\]/.test(path)) return null;
-  for (const page of ["dashboard", "work-queue"]) {
-    const match = matchPath(`/manager/branches/:branchId/${page}`, path);
-    if (
-      match &&
-      /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(
-        match.params.branchId,
-      )
-    ) {
-      return path;
-    }
-  }
-  return null;
+  return role === "MANAGER" && isManagerBranchPath(path) ? path : null;
 }
