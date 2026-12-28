@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { Link, useLocation } from "react-router";
 import { useForm } from "react-hook-form";
 import { loanStatuses, loanSorts } from "@/shared/http/loan-paths";
@@ -6,10 +6,12 @@ import {
   loansPath,
   loanProductsPath,
   isLoansPath,
+  issuedLoanRoute,
+  loanPortfolioPath,
 } from "@/shared/navigation/customer-paths";
 import { Button } from "@/shared/ui/button";
 import { Field, Input } from "@/shared/ui/form";
-import { StatePanel } from "@/shared/ui/feedback";
+import { Skeleton, StatePanel } from "@/shared/ui/feedback";
 import { Visibility } from "./account-presentation";
 import { useCustomer } from "./workspace-context";
 import { useLoanPagesInfiniteQuery } from "./loan-queries";
@@ -18,6 +20,10 @@ import { statusLabel } from "./loan-display";
 import { LoanList } from "./loan-views";
 import { Refresh } from "./read-state";
 import { LoanDetail } from "./loan-detail";
+
+const IssuedLoans = lazy(async () => ({
+  default: (await import("./servicing-views")).IssuedLoans,
+}));
 
 const sorting = [
   "Newest first",
@@ -163,6 +169,7 @@ function Overview({ products }) {
   );
 }
 function LoanContent({ pathname }) {
+  const issued = issuedLoanRoute(pathname);
   const products =
     pathname === loanProductsPath ||
     pathname.startsWith(loanProductsPath + "/");
@@ -177,7 +184,22 @@ function LoanContent({ pathname }) {
       <nav aria-label="Loans" className="customer-actions">
         <Link
           className="customer-link"
-          aria-current={products ? undefined : detail ? "location" : "page"}
+          to={loanPortfolioPath}
+          aria-current={
+            issued?.kind === "portfolio"
+              ? "page"
+              : issued
+                ? "location"
+                : undefined
+          }
+        >
+          My loans
+        </Link>
+        <Link
+          className="customer-link"
+          aria-current={
+            products || issued ? undefined : detail ? "location" : "page"
+          }
           to={loansPath}
         >
           Applications
@@ -195,7 +217,11 @@ function LoanContent({ pathname }) {
           </Button>
         )}
       </nav>
-      {detail ? (
+      {issued ? (
+        <Suspense fallback={<Skeleton label="Opening loan servicing…" />}>
+          <IssuedLoans route={issued} />
+        </Suspense>
+      ) : detail ? (
         <LoanDetail id={id} products={products} />
       ) : (
         <Overview products={products} />

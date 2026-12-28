@@ -46,6 +46,27 @@ export const accountPath = (id) =>
 
 export const loansPath = "/customer/loans";
 export const loanProductsPath = loansPath + "/products";
+export const loanPortfolioPath = loansPath + "/portfolio";
+export const issuedLoanPath = (id) =>
+  isCanonicalUuid(id) ? loansPath + "/" + id : null;
+export const issuedSchedulePath = (id) =>
+  issuedLoanPath(id) ? issuedLoanPath(id) + "/emis" : null;
+export const issuedEmiPath = (id, emiId) =>
+  issuedSchedulePath(id) && isCanonicalUuid(emiId)
+    ? issuedSchedulePath(id) + "/" + emiId
+    : null;
+export const issuedPaymentsPath = (id) =>
+  issuedLoanPath(id) ? issuedLoanPath(id) + "/payments" : null;
+export function issuedLoanRoute(path) {
+  if (path === loanPortfolioPath) return { kind: "portfolio" };
+  if (typeof path !== "string") return null;
+  const [, , , id, , emiId] = path.split("/");
+  if (!isCanonicalUuid(id)) return null;
+  if (path === issuedLoanPath(id)) return { kind: "detail", id };
+  if (path === issuedSchedulePath(id)) return { kind: "emis", id };
+  if (path === issuedPaymentsPath(id)) return { kind: "payments", id };
+  return path === issuedEmiPath(id, emiId) ? { kind: "emi", id, emiId } : null;
+}
 export const loanProductPath = (id) =>
   isCanonicalUuid(id) ? loanProductsPath + "/" + id : null;
 export const loanApplicationPath = (id) =>
@@ -53,12 +74,15 @@ export const loanApplicationPath = (id) =>
 export function isLoansPath(path) {
   if (typeof path !== "string") return false;
   const id = path.split("/").at(-1);
-  return [
-    loansPath,
-    loanProductsPath,
-    loanProductPath(id),
-    loanApplicationPath(id),
-  ].includes(path);
+  return (
+    Boolean(issuedLoanRoute(path)) ||
+    [
+      loansPath,
+      loanProductsPath,
+      loanProductPath(id),
+      loanApplicationPath(id),
+    ].includes(path)
+  );
 }
 
 export const cardsPath = "/customer/cards";
