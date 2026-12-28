@@ -1,8 +1,28 @@
-import { createContext, useContext, useEffect, useState } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { useLocation } from "react-router";
 export { branchPath } from "@/shared/navigation/manager-paths";
 
 export const BranchContext = createContext(null);
 export const useBranch = () => useContext(BranchContext);
+
+const subscribeEmpty = () => () => {};
+const versionEmpty = () => 0;
+
+export function useManagerActions() {
+  const { pathname } = useLocation();
+  const { handle } = useBranch();
+  useSyncExternalStore(
+    handle?.subscribe ?? subscribeEmpty,
+    handle?.actionVersion ?? versionEmpty,
+  );
+  return handle?.actions(pathname) ?? [];
+}
 
 export function useTestAssignments({ identity, generation, branchId, source }) {
   const [result, setResult] = useState(null);

@@ -10,7 +10,7 @@ import {
   managerFilters,
   plainReason,
 } from "@/shared/http/manager-paths";
-import { useBranch } from "./branch-context";
+import { useBranch, useManagerActions } from "./branch-context";
 import { ActionPanel } from "./action";
 import { useBranchQuery } from "./queries";
 import {
@@ -191,6 +191,16 @@ export function CustomerDetail({ resourceId }) {
   const { branchId } = useBranch();
   const query = useBranchQuery("customers", resourceId);
   const accounts = useBranchQuery("customer-accounts", resourceId);
+  const actions = useManagerActions().filter(
+    (item) => item.section === "accounts",
+  );
+  const visibleAccounts =
+    query.isError || accounts.isError || !query.data
+      ? []
+      : (accounts.data?.accounts ?? []);
+  const missing = actions.filter(
+    ({ id }) => !visibleAccounts.some(({ accountId }) => accountId === id),
+  );
   return (
     <div className="manager-flow">
       <Link to={branchPath(branchId, "customers")}>Back to customers</Link>
@@ -247,6 +257,10 @@ export function CustomerDetail({ resourceId }) {
                       <p>Account state: {label(account.status)}</p>
                       <ActionPanel
                         proposal={account}
+                        id={account.accountId}
+                        action={actions.find(
+                          (item) => item.id === account.accountId,
+                        )}
                         section="accounts"
                         customerId={resourceId}
                         refresh={accounts.refresh}
@@ -267,6 +281,25 @@ export function CustomerDetail({ resourceId }) {
           </>
         )}
       </ReadView>
+      {missing.map((action, index) => (
+        <section
+          className="manager-card manager-flow"
+          aria-label="Account action"
+          key={action.id}
+        >
+          <h2>
+            {missing.length === 1
+              ? "Account action"
+              : `Account action ${index + 1}`}
+          </h2>
+          <ActionPanel
+            id={action.id}
+            action={action}
+            section="accounts"
+            customerId={resourceId}
+          />
+        </section>
+      ))}
     </div>
   );
 }

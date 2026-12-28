@@ -517,3 +517,241 @@ test("removes review controls when branch assignment is lost during confirmation
     .selectOption(south);
   await expect(page.getByRole("heading", { name: "Test South" })).toBeVisible();
 });
+
+test("keeps a closure decision locked across a branch switch and recovers its exact request by keyboard", async ({
+  page,
+  backend,
+}) => {
+  setup(backend);
+  const detail = "account-closure-requests/" + closureRef;
+  const decision = scoped(north, detail + "/decision");
+  const receipt = {
+    ...closureRequest,
+    status: "APPROVED",
+    reviewedAt,
+    reviewedBy: employeeRef,
+  };
+  let writes = 0;
+  mounted(backend, north, detail, closureRequest);
+  mounted(backend, south, "dashboard", snapshot(south));
+  backend.handlers.set(decision, (route) =>
+    ++writes === 1
+      ? reply(route, { code: "SERVICE_UNAVAILABLE" }, 503)
+      : reply(route, receipt),
+  );
+
+  await page.goto(ui(north, detail));
+  await review(page);
+  await page.getByRole("button", { name: "Confirm action" }).click();
+  const unconfirmed = page.getByRole("heading", {
+    name: "The bank response could not be confirmed",
+  });
+  const recover = page.getByRole("button", {
+    name: "Check and recover original response",
+  });
+  await expect(unconfirmed).toBeVisible();
+  await page
+    .getByRole("combobox", { name: "Branch", exact: true })
+    .selectOption(south);
+  await expect(page.getByRole("heading", { name: "Test South" })).toBeVisible();
+  await expect(unconfirmed).toHaveCount(0);
+  await page.goBack();
+  await expect(unconfirmed).toBeVisible();
+  await page.getByRole("button", { name: "Profile", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Security", exact: true }).click();
+  await expect(page).toHaveURL("/manager/security");
+  await expect(unconfirmed).toHaveCount(0);
+  await page.goBack();
+  await expect(unconfirmed).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Review decision" }),
+  ).toHaveCount(0);
+  expect(writes).toBe(1);
+  await assertNarrow(page);
+  await accessibility(page);
+
+  await recover.focus();
+  await expect(recover).toBeFocused();
+  await page.keyboard.press("Enter");
+  const confirmed = page.getByRole("heading", {
+    name: "Bank response confirmed",
+  });
+  await expect(confirmed).toBeVisible();
+  await expect(confirmed).toBeFocused();
+  await expect(
+    page.getByRole("heading", { name: "Pending", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Review decision" }),
+  ).toHaveCount(0);
+  const calls = backend.calls.filter(({ path }) => path === decision);
+  expect(calls).toHaveLength(2);
+  expect(
+    calls.map(({ method, body, headers }) => [
+      method,
+      body,
+      headers["idempotency-key"],
+    ]),
+  ).toEqual([
+    [
+      "POST",
+      '{"decision":"APPROVE"}',
+      expect.stringMatching(/^[a-f0-9-]{36}$/),
+    ],
+    ["POST", '{"decision":"APPROVE"}', calls[0].headers["idempotency-key"]],
+  ]);
+});
+
+test("recovers a source transfer on its original branch after the detail moves and returns 404", async ({
+  page,
+  backend,
+}) => {
+  setup(backend);
+  const section = "branch-transfer-requests";
+  const detail = section + "/" + transferRef;
+  const decision = scoped(north, detail + "/decision");
+  let advanced = false;
+  const destination = {
+    ...transferRequest,
+    status: "PENDING_DESTINATION_BRANCH_APPROVAL",
+    sourceApprovedAt: reviewedAt,
+  };
+  backend.handlers.set(scoped(north, detail), (route) =>
+    advanced
+      ? reply(route, { code: "BRANCH_TRANSFER_NOT_FOUND" }, 404)
+      : reply(route, transferRequest),
+  );
+  mounted(backend, south, "dashboard", snapshot(south));
+  mounted(backend, south, detail, destination);
+  backend.handlers.set(decision, (route) => {
+    if (advanced) return reply(route, destination);
+    advanced = true;
+    return reply(route, {}, 503);
+  });
+
+  await page.goto(ui(north, detail));
+  await review(page);
+  await page.getByRole("button", { name: "Confirm action" }).click();
+  const recover = page.getByRole("button", {
+    name: "Check and recover original response",
+  });
+  await expect(recover).toBeVisible();
+  await page
+    .getByRole("combobox", { name: "Branch", exact: true })
+    .selectOption(south);
+  await page.getByRole("link", { name: "Review branch transfer" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Destination branch review" }),
+  ).toBeVisible();
+  await expect(recover).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Review decision" }),
+  ).toBeVisible();
+  await page.goBack();
+  await page.goBack();
+  await expect(
+    page.getByRole("heading", { name: "Record unavailable" }),
+  ).toBeVisible();
+  await expect(page.getByText(transferRequest.reason)).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Review decision" }),
+  ).toHaveCount(0);
+  await expect(recover).toBeVisible();
+  await assertNarrow(page);
+  await recover.click();
+  await expect(
+    page.getByRole("heading", { name: "Bank response confirmed" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Record unavailable" }),
+  ).toBeVisible();
+  const calls = backend.calls.filter(
+    ({ method, path }) => method === "POST" && path.startsWith(assignedPath),
+  );
+  expect(calls).toHaveLength(2);
+  expect(
+    calls.map(({ path, body, headers }) => [
+      path,
+      body,
+      headers["idempotency-key"],
+    ]),
+  ).toEqual([
+    [
+      decision,
+      '{"decision":"APPROVE"}',
+      expect.stringMatching(/^[a-f0-9-]{36}$/),
+    ],
+    [decision, '{"decision":"APPROVE"}', calls[0].headers["idempotency-key"]],
+  ]);
+});
+
+test("shows generic account recovery when the bank temporarily hides the account", async ({
+  page,
+  backend,
+}) => {
+  setup(backend);
+  const detail = "customers/" + customerRef;
+  const suspension = scoped(north, "accounts/" + accountRef + "/suspension");
+  let available = true;
+  let account = activeAccount;
+  let posts = 0;
+  mounted(backend, north, detail, {
+    customer: customerRow,
+    accounts: [activeAccount],
+    pendingRequests: [],
+  });
+  mounted(backend, south, "dashboard", snapshot(south));
+  backend.handlers.set(scoped(north, detail + "/accounts"), (route) =>
+    available
+      ? reply(route, { accounts: [account] })
+      : reply(route, { code: "CUSTOMER_NOT_FOUND" }, 404),
+  );
+  backend.handlers.set(suspension, (route) => {
+    if (++posts === 1) {
+      available = false;
+      account = { ...activeAccount, status: "SUSPENDED" };
+      return reply(route, {}, 503);
+    }
+    return reply(route, {
+      accountId: accountRef,
+      status: "SUSPENDED",
+      suspendedUntil: new Date(Date.now() + 3 * 3600000).toISOString(),
+    });
+  });
+  await page.goto(ui(north, detail));
+  await page.getByLabel("Duration").fill("3");
+  await page
+    .getByLabel("Suspension reason")
+    .fill("Reviewed by bank operations");
+  await page.getByRole("button", { name: "Review suspension" }).click();
+  await page.getByRole("button", { name: "Confirm action" }).click();
+  const recovery = page.getByRole("button", {
+    name: "Check and recover original response",
+  });
+  await expect(recovery).toBeVisible();
+  await page
+    .getByRole("combobox", { name: "Branch", exact: true })
+    .selectOption(south);
+  await expect(page.getByRole("heading", { name: "Test South" })).toBeVisible();
+  await page.goBack();
+  await expect(
+    page.getByRole("heading", { name: "Record unavailable" }),
+  ).toBeVisible();
+  await expect(page.getByText("****7311", { exact: false })).toHaveCount(0);
+  await expect(recovery).toBeVisible();
+  await recovery.click();
+  await expect(recovery).toBeEnabled();
+  expect(posts).toBe(1);
+  available = true;
+  await recovery.click();
+  await expect(
+    page.getByRole("heading", { name: "Bank response confirmed" }),
+  ).toBeVisible();
+  const calls = backend.calls.filter(({ path }) => path === suspension);
+  expect(calls).toHaveLength(2);
+  expect(calls[1].body).toBe(calls[0].body);
+  expect(calls[1].headers["idempotency-key"]).toBe(
+    calls[0].headers["idempotency-key"],
+  );
+  await assertNarrow(page);
+});

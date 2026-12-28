@@ -132,7 +132,7 @@ export function createSessionCoordinator({
   const publish = (value) => store.dispatch(updateSession(value));
 
   function clear(value) {
-    manager.close();
+    manager.reset();
     passwords.clear();
     generation += 1;
     privateWork.abort();
@@ -222,7 +222,14 @@ export function createSessionCoordinator({
   }
 
   function establish(candidate, identity, audience) {
-    manager.close();
+    const previous = state();
+    if (
+      previous.status === "verified" &&
+      previous.audience === audience &&
+      sameIdentity(previous.identity, identity)
+    )
+      manager.close();
+    else manager.reset();
     passwords.renewed();
     recoveryIdentity = undefined;
     tabs.rememberRestorationBlock?.(null);

@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { useDispatch } from "react-redux";
 import { Button } from "@/shared/ui/button";
 import { Overlay } from "@/shared/ui/overlay";
+import { useClock } from "@/shared/verification/clock";
 import { useBranch } from "./branch-context";
 import { refreshAfterDecision } from "./queries";
 import { BankTime, DataPairs } from "./read-ui";
@@ -30,34 +31,33 @@ const conflictMessages = {
   ACCOUNT_REACTIVATION_UNCONFIRMED:
     "The account is currently active. The bank’s response cannot confirm which action reactivated it.",
   RECOVERY_EXPIRED:
-    "The original key is outside the bank’s retention window. The action’s outcome remains unconfirmed.",
+    "The bank’s 24-hour recovery window has ended. Review the current record and contact bank operations to reconcile the unconfirmed action.",
 };
 
 export function ActionPanel({
   proposal,
   section,
+  id,
   customerId,
+  action,
   control: Control,
   eligible = true,
   refresh,
 }) {
   const { handle, selected, branchId } = useBranch();
-  const id =
-    proposal.accountId && section === "accounts"
-      ? proposal.accountId
-      : proposal.requestId;
   const [dialog, setDialog] = useState(null);
-  const [result, setResult] = useState(null);
+  const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
   const screen = useRef(null);
   const lock = useRef(false);
   const opener = useRef(null);
+  const outcome = useRef(null);
   const dispatch = useDispatch();
   useLayoutEffect(() => {
     const controller = new AbortController();
     screen.current = controller;
     return () => controller.abort();
-  }, [handle, section, id]);
+  }, [handle, section, id, customerId]);
 
   function review({ operation, body, summary, description, title }, element) {
     if (busy) return;
@@ -66,12 +66,12 @@ export function ActionPanel({
       screen.current.signal,
     );
     if (!attempt) {
-      setResult({ error: { code: "REQUEST_STATE_CONFLICT" } });
+      setError({ code: "REQUEST_STATE_CONFLICT" });
       return;
     }
     opener.current = element;
     setDialog({ attempt, summary, description, title, body });
-    setResult(null);
+    setError(null);
   }
 
   async function submit(recover) {
@@ -81,11 +81,11 @@ export function ActionPanel({
     const signal = screen.current.signal;
     try {
       const next = recover
-        ? await handle.recover(section, id, signal)
+        ? await handle.recover(section, id, signal, customerId)
         : await dialog.attempt.confirm();
       if (signal.aborted) return;
       setDialog(null);
-      setResult(next);
+      setError(next.error ?? null);
       if (next.data) {
         refreshAfterDecision(
           dispatch,
@@ -95,94 +95,125 @@ export function ActionPanel({
           id,
           customerId,
         );
-      } else if (!next.unknown) {
+      } else if (!recover && !next.unknown) {
         refresh?.();
       }
     } finally {
       lock.current = false;
-      if (!signal.aborted) setBusy(false);
+      if (!signal.aborted) {
+        setBusy(false);
+        if (recover)
+          requestAnimationFrame(() => {
+            if (!signal.aborted && document.activeElement === document.body)
+              outcome.current?.focus();
+          });
+      }
     }
   }
 
-  const pending = result?.unknown || handle?.receiptPending(section, id);
+  const pending = action?.pending;
+  const receipt = action?.receipt;
+  const { mono, wall } = useClock(
+    action?.expiresAt,
+    action?.wallExpiresAt,
+    86400000,
+  );
+  const expired =
+    action?.expired ||
+    error?.code === "RECOVERY_EXPIRED" ||
+    (action?.expiresAt !== undefined && mono >= action.expiresAt) ||
+    (action?.wallExpiresAt !== undefined && wall >= action.wallExpiresAt);
   return (
     <>
       {eligible &&
+        proposal &&
         !pending &&
-        (!result?.data ||
-          (section === "accounts" &&
-            result.data.status === proposal.status)) && (
+        (!receipt ||
+          (section === "accounts" && receipt.status === proposal.status)) && (
           <Control row={proposal} section={section} review={review} />
         )}
-      {result?.data && (
+      {receipt && (
         <section
           className="manager-card manager-flow"
           aria-label="Bank receipt"
         >
           <div role="status">
-            <h3>Bank response confirmed</h3>
+            <h3 tabIndex={-1} ref={outcome}>
+              Bank response confirmed
+            </h3>
           </div>
           <DataPairs
             entries={[
-              ["Status", label(result.data.status)],
+              ["Status", label(receipt.status)],
               [
                 "Suspended until (IST)",
-                result.data.suspendedUntil && (
-                  <BankTime value={result.data.suspendedUntil} />
+                receipt.suspendedUntil && (
+                  <BankTime value={receipt.suspendedUntil} />
                 ),
               ],
               [
                 "Reviewed (IST)",
-                (result.data.reviewedAt ?? result.data.decidedAt) && (
-                  <BankTime
-                    value={result.data.reviewedAt ?? result.data.decidedAt}
-                  />
-                ),
+                receipt.reviewedAt && <BankTime value={receipt.reviewedAt} />,
               ],
               [
                 "Scheduled execution (IST)",
-                result.data.scheduledAt && (
-                  <BankTime value={result.data.scheduledAt} />
-                ),
+                receipt.scheduledAt && <BankTime value={receipt.scheduledAt} />,
               ],
             ]}
           />
-          {result.data.status === "SCHEDULED" && (
+          {receipt.status === "SCHEDULED" && (
             <p>Migration is scheduled for the time shown.</p>
           )}
           {section === "account-closure-requests" &&
-            result.data.status === "APPROVED" && (
+            receipt.status === "APPROVED" && (
               <p>The bank approved the request and started closure cooling.</p>
             )}
         </section>
       )}
-      {pending && (
+      {pending === "working" && (
+        <section
+          className="manager-card manager-flow"
+          aria-label="Action in progress"
+        >
+          <div role="status">
+            <h3 tabIndex={-1} ref={outcome}>
+              Checking the bank…
+            </h3>
+          </div>
+          <p>Wait for the current action to finish before trying again.</p>
+        </section>
+      )}
+      {pending === "unknown" && (
         <section
           className="manager-card manager-flow"
           aria-label="Unconfirmed action"
         >
           <div role="alert">
-            <h3>The bank response could not be confirmed</h3>
+            <h3 tabIndex={-1} ref={outcome}>
+              The bank response could not be confirmed
+            </h3>
           </div>
           <p>
-            {conflictMessages[result?.error?.code] ??
-              "Check the current record and retry the original action with the same key. The current state alone cannot confirm this attempt."}
+            {expired
+              ? conflictMessages.RECOVERY_EXPIRED
+              : (conflictMessages[error?.code] ??
+                "Check the current record and recover the original bank response. The current state alone cannot confirm this attempt.")}
           </p>
-          <Button
-            variant="secondary"
-            disabled={busy || result?.error?.code === "RECOVERY_EXPIRED"}
-            onClick={() => void submit(true)}
-          >
-            {busy
-              ? "Checking the bank…"
-              : "Check and recover original response"}
-          </Button>
+          {!expired && (
+            <Button
+              variant="secondary"
+              disabled={busy}
+              onClick={() => void submit(true)}
+            >
+              Check and recover original response
+            </Button>
+          )}
         </section>
       )}
-      {result?.error && !pending && (
+      {error && !pending && !receipt && (
         <p role="alert" className="feedback-error">
-          {conflictMessages[result.error.code] ??
-            result.error.message ??
+          {conflictMessages[error.code] ??
+            error.message ??
             "The bank could not confirm the action. Check the record again."}
         </p>
       )}

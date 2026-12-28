@@ -10,7 +10,7 @@ import {
   transferStatuses,
   workSections,
 } from "@/shared/http/manager-paths";
-import { useBranch } from "./branch-context";
+import { useBranch, useManagerActions } from "./branch-context";
 import { ActionPanel } from "./action";
 import { useBranchQuery } from "./queries";
 import {
@@ -251,15 +251,16 @@ function DecisionForm({ row, section, review }) {
   );
 }
 
-function DecisionArea({ row, section, query }) {
+function DecisionArea({ row, section, query, resourceId, action }) {
   const { branchId } = useBranch();
   const cutoff =
-    query.serverAt && Number.isFinite(query.observedAt)
+    row && query.serverAt && Number.isFinite(query.observedAt)
       ? query.observedAt + Date.parse(row.validTill) - query.serverAt - 1000
       : 0;
   const { mono } = useClock(cutoff, 0, 30000);
   const expired = cutoff !== 0 && mono >= cutoff;
   const eligible =
+    row &&
     !query.isError &&
     !query.isLoading &&
     !expired &&
@@ -273,8 +274,10 @@ function DecisionArea({ row, section, query }) {
     <>
       <ActionPanel
         proposal={row}
+        action={action}
+        id={resourceId}
         section={section}
-        customerId={row.customerId}
+        customerId={row?.customerId}
         refresh={query.refresh}
         control={DecisionForm}
         eligible={eligible}
@@ -290,6 +293,9 @@ export function ReviewDetail({ section, resourceId }) {
   const { branchId } = useBranch();
   const query = useBranchQuery(section, resourceId);
   const row = query.data;
+  const action = useManagerActions().find(
+    (item) => item.section === section && item.id === resourceId,
+  );
   return (
     <div className="manager-flow">
       <Link to={branchPath(branchId, section)}>Back to request list</Link>
@@ -333,7 +339,13 @@ export function ReviewDetail({ section, resourceId }) {
           </section>
         )}
       </ReadView>
-      {row && <DecisionArea row={row} section={section} query={query} />}
+      <DecisionArea
+        row={row}
+        section={section}
+        query={query}
+        resourceId={resourceId}
+        action={action}
+      />
     </div>
   );
 }

@@ -61,21 +61,46 @@ const query = (session, handle, section, branch = north, params) =>
 const assign = (session, handle) =>
   session.manager.read(handle.key, { path: "/manager/branches" });
 
-async function auth(handler, identity = manager) {
+async function auth(handler, identity = manager, { beforeRequest } = {}) {
   let token = 0;
+  let activeIdentity = identity;
   const adapter = vi.fn(async (config) => {
     if (config.url.endsWith("/refresh"))
       return response(access("manager-token-" + ++token));
-    if (config.url.endsWith("/auth/me")) return response(identity);
+    if (config.url.endsWith("/auth/me")) return response(activeIdentity);
+    if (config.url.endsWith("/logout")) return response(null, 204);
     return handler(config);
   });
   const tabs = memoryTabs();
+  const transport = axios.create({ adapter });
+  const request = createTransport(transport);
   const { store, session } = createBankStore({
-    transport: axios.create({ adapter }),
+    ...(beforeRequest
+      ? { request: (...args) => beforeRequest(request, ...args) }
+      : { transport }),
     tabs,
   });
   await session.restore(identity === customer ? "customer" : "employee");
-  return { adapter, store, session, tabs };
+  return {
+    adapter,
+    store,
+    session,
+    tabs,
+    async signIn(nextIdentity) {
+      activeIdentity = nextIdentity;
+      return session.acceptSignIn(
+        nextIdentity === customer ? "customer" : "employee",
+        async () => ({
+          status: 200,
+          data: {
+            ...access("fresh-login"),
+            status: "AUTHENTICATED",
+            user: nextIdentity,
+          },
+        }),
+      );
+    },
+  };
 }
 
 describe("Manager wire contracts", () => {
@@ -436,6 +461,528 @@ describe("reviewed Manager actions", () => {
     expect(writes[0][2]).toMatch(/^[a-f0-9-]{36}$/);
   });
 
+  it.each(["branch switch", "assignment refresh", "bearer renewal"])(
+    "blocks a replacement decision and recovers the original write after %s",
+    async (change) => {
+      const writes = [];
+      const receipt = {
+        ...closureRequest,
+        status: "APPROVED",
+        reviewedBy: employeeRef,
+        reviewedAt,
+      };
+      let expireBearer = false;
+      const { session, store } = await auth((request) => {
+        if (request.url === assignedPath) return response({ branches });
+        if (request.method === "get") {
+          if (expireBearer) {
+            expireBearer = false;
+            return response({ code: "AUTHENTICATION_REQUIRED" }, 401, {
+              "www-authenticate": 'Bearer error="invalid_token"',
+            });
+          }
+          return response(closureRequest);
+        }
+        writes.push([
+          request.method,
+          request.url,
+          request.data,
+          request.headers.get("Idempotency-Key"),
+        ]);
+        return writes.length === 1 ? response({}, 503) : response(receipt);
+      });
+      const openNorth = () =>
+        session.manager.open(north, () => ui(north, detailPath));
+      let handle = openNorth();
+      await assign(session, handle);
+      expect(await handle.review(intent, signal()).confirm()).toMatchObject({
+        unknown: true,
+      });
+      if (change === "branch switch") {
+        const other = session.manager.open(south, () => ui(south, "dashboard"));
+        await assign(session, other);
+        handle = openNorth();
+      }
+      if (change === "bearer renewal") {
+        expireBearer = true;
+        await query(session, handle, detailPath);
+        expect(store.getState().auth.revision).toBe(2);
+        handle = openNorth();
+      }
+      await assign(session, handle);
+      expect(handle.review(intent, signal())).toBeNull();
+      expect(
+        handle.review({ ...intent, body: { decision: "REJECT" } }, signal()),
+      ).toBeNull();
+      expect(writes).toHaveLength(1);
+      expect(await handle.recover(section, closureRef, signal())).toMatchObject(
+        { data: receipt },
+      );
+      expect(writes).toEqual([writes[0], writes[0]]);
+      expect(writes[0].slice(0, 3)).toEqual([
+        "post",
+        scoped(north, detailPath + "/decision"),
+        '{"decision":"APPROVE"}',
+      ]);
+    },
+  );
+
+  const approval = {
+    ...closureRequest,
+    status: "APPROVED",
+    reviewedBy: employeeRef,
+    reviewedAt,
+  };
+  const openClosure = (session) =>
+    session.manager.open(north, () => ui(north, detailPath));
+  const postCalls = (adapter) =>
+    adapter.mock.calls
+      .map(([config]) => config)
+      .filter(
+        ({ method, url }) => method === "post" && url.startsWith(assignedPath),
+      );
+  const writeShape = ({ method, url, data, headers }) => [
+    method,
+    url,
+    data,
+    headers.get("Idempotency-Key"),
+  ];
+
+  it.each(["assignments", "detail", "permit"])(
+    "releases an undispatched confirmation after leaving during %s",
+    async (phase) => {
+      const slow = deferred();
+      const entered = deferred();
+      let hold = false;
+      const { session, adapter } = await auth(
+        (config) => {
+          const assignment = config.url === assignedPath;
+          const reply = response(
+            assignment
+              ? { branches }
+              : config.method === "get"
+                ? closureRequest
+                : approval,
+          );
+          if (hold && phase === (assignment ? "assignments" : "detail")) {
+            hold = false;
+            entered.resolve();
+            return slow.promise.then(() => reply);
+          }
+          return reply;
+        },
+        manager,
+        {
+          beforeRequest: async (request, ...args) => {
+            if (
+              hold &&
+              phase === "permit" &&
+              args[0].method === "POST" &&
+              args[0].path.includes("/manager/")
+            ) {
+              hold = false;
+              entered.resolve();
+              await slow.promise;
+            }
+            return request(...args);
+          },
+        },
+      );
+      const first = openClosure(session);
+      await assign(session, first);
+      hold = true;
+      const abandoned = first.review(intent, signal()).confirm();
+      await entered.promise;
+      const other = session.manager.open(south, () => ui(south, "dashboard"));
+      await assign(session, other);
+      const reopened = openClosure(session);
+      await assign(session, reopened);
+      expect(reopened.actions(ui(north, detailPath))).toEqual([]);
+      expect(await reopened.review(intent, signal()).confirm()).toMatchObject({
+        data: approval,
+      });
+      slow.resolve();
+      expect(await abandoned).toMatchObject({ notDispatched: true });
+      expect(postCalls(adapter)).toHaveLength(1);
+    },
+  );
+
+  it.each(["security roundtrip", "assignment refresh"])(
+    "keeps a dispatched action locked through %s and publishes settlement to the authorized scope",
+    async (change) => {
+      const late = deferred();
+      const entered = deferred();
+      let posts = 0;
+      const { session, adapter } = await auth((config) => {
+        if (config.url === assignedPath) return response({ branches });
+        if (config.method === "get") return response(closureRequest);
+        if (++posts !== 1) return response(approval);
+        entered.resolve();
+        return late.promise;
+      });
+      const original = openClosure(session);
+      await assign(session, original);
+      const inFlight = original.review(intent, signal()).confirm();
+      await entered.promise;
+      let active = original;
+      if (change === "security roundtrip") {
+        original.close();
+        expect(original.actions(ui(north, detailPath))).toEqual([]);
+        active = openClosure(session);
+      }
+      await assign(session, active);
+      const updates = vi.fn();
+      const unsubscribe = active.subscribe(updates);
+      expect(active.actions(ui(north, detailPath))).toMatchObject([
+        { pending: "working" },
+      ]);
+      expect(active.review(intent, signal())).toBeNull();
+      expect(await active.recover(section, closureRef, signal())).toMatchObject(
+        { notDispatched: true },
+      );
+      late.resolve(response(approval));
+      expect(await inFlight).toMatchObject({
+        error: { code: "CANCELLED" },
+        notDispatched: false,
+      });
+      expect(updates).toHaveBeenCalled();
+      expect(active.actions(ui(north, detailPath))).toMatchObject([
+        { pending: "unknown" },
+      ]);
+      expect(await active.recover(section, closureRef, signal())).toMatchObject(
+        { data: approval },
+      );
+      expect(postCalls(adapter).map(writeShape)).toEqual([
+        writeShape(postCalls(adapter)[0]),
+        writeShape(postCalls(adapter)[0]),
+      ]);
+      expect(active.actions(ui(north, detailPath))).toMatchObject([
+        { receipt: { status: "APPROVED" } },
+      ]);
+      expect(await active.recover(section, closureRef, signal())).toMatchObject(
+        { notDispatched: true },
+      );
+      unsubscribe();
+    },
+  );
+
+  it("hides the journal during assignment denial and unavailability, then recovers after reassignment", async () => {
+    let assignments = response({ branches });
+    let detail = response(closureRequest);
+    let writes = 0;
+    const { session, adapter } = await auth((config) => {
+      if (config.url === assignedPath) return assignments;
+      if (config.method === "get") return detail;
+      return ++writes === 1 ? response({}, 503) : response(approval);
+    });
+    const handle = openClosure(session);
+    const route = ui(north, detailPath);
+    await assign(session, handle);
+    await handle.review(intent, signal()).confirm();
+    assignments = response({ branches: [branches[1]] });
+    detail = response({ code: "ACCESS_DENIED" }, 403);
+    await query(session, handle, detailPath);
+    await vi.waitFor(() => expect(handle.snapshot().status).toBe("denied"));
+    expect(handle.actions(route)).toEqual([]);
+    expect(await handle.recover(section, closureRef, signal())).toMatchObject({
+      notDispatched: true,
+    });
+    assignments = response({}, 503);
+    await assign(session, handle);
+    expect(handle.snapshot().status).toBe("unavailable");
+    expect(handle.actions(route)).toEqual([]);
+    expect(handle.review(intent, signal())).toBeNull();
+    assignments = response({ branches });
+    detail = response(closureRequest);
+    await assign(session, handle);
+    expect(handle.actions(route)).toMatchObject([{ pending: "unknown" }]);
+    expect(handle.review(intent, signal())).toBeNull();
+    expect(await handle.recover(section, closureRef, signal())).toMatchObject({
+      data: approval,
+    });
+    expect(postCalls(adapter).map(writeShape)).toEqual([
+      writeShape(postCalls(adapter)[0]),
+      writeShape(postCalls(adapter)[0]),
+    ]);
+  });
+
+  it.each(["logout", "cross-tab reset", "invalid session"])(
+    "erases the old generation after %s even if a late write settles after signing back in",
+    async (reason) => {
+      const late = deferred();
+      const entered = deferred();
+      const nextEntered = deferred();
+      const nextResponse = deferred();
+      let deniedRead = false;
+      let writes = 0;
+      const { session, tabs, signIn, adapter } = await auth((config) => {
+        if (config.url === assignedPath) return response({ branches });
+        if (config.method === "get")
+          return deniedRead
+            ? response({ code: "AUTHENTICATION_REQUIRED" }, 401)
+            : response(closureRequest);
+        if (++writes > 1) {
+          nextEntered.resolve();
+          return nextResponse.promise;
+        }
+        entered.resolve();
+        return late.promise;
+      });
+      const old = openClosure(session);
+      await assign(session, old);
+      const inFlight = old.review(intent, signal()).confirm();
+      await entered.promise;
+      if (reason === "cross-tab reset") tabs.invalidate(true);
+      else if (reason === "logout") await session.signOut();
+      else {
+        deniedRead = true;
+        await query(session, old, detailPath);
+        deniedRead = false;
+      }
+      expect(old.actions(ui(north, detailPath))).toEqual([]);
+      expect(await signIn(admin)).toBe(true);
+      expect(openClosure(session)).toBeNull();
+      expect(await signIn({ ...manager, userId: employeeRef })).toBe(true);
+      const otherIdentity = openClosure(session);
+      await assign(session, otherIdentity);
+      expect(otherIdentity.actions(ui(north, detailPath))).toEqual([]);
+      expect(await signIn(manager)).toBe(true);
+      const fresh = openClosure(session);
+      await assign(session, fresh);
+      expect(fresh.actions(ui(north, detailPath))).toEqual([]);
+      expect(await fresh.recover(section, closureRef, signal())).toMatchObject({
+        notDispatched: true,
+      });
+      const nextWrite = fresh.review(intent, signal()).confirm();
+      await nextEntered.promise;
+      late.resolve(response(approval));
+      expect(await inFlight).toMatchObject({
+        error: { code: "CANCELLED" },
+        notDispatched: false,
+      });
+      expect(fresh.actions(ui(north, detailPath))).toMatchObject([
+        { pending: "working" },
+      ]);
+      nextResponse.resolve(response(approval));
+      expect(await nextWrite).toMatchObject({ data: approval });
+      const [oldWrite, newWrite] = postCalls(adapter);
+      expect(newWrite.headers.get("Idempotency-Key")).not.toBe(
+        oldWrite.headers.get("Idempotency-Key"),
+      );
+    },
+  );
+
+  it("retains the original dispatch age through renewal and never opens a new write after expiration", async () => {
+    let current = 1000;
+    const clock = vi
+      .spyOn(performance, "now")
+      .mockImplementation(() => current);
+    try {
+      let expireBearer = false;
+      const { session, adapter } = await auth((config) => {
+        if (config.url === assignedPath) return response({ branches });
+        if (config.method !== "get") return response({}, 503);
+        if (expireBearer)
+          return response({ code: "AUTHENTICATION_REQUIRED" }, 401, {
+            "www-authenticate": 'Bearer error="invalid_token"',
+          });
+        return response(closureRequest);
+      });
+      const first = openClosure(session);
+      await assign(session, first);
+      await first.review(intent, signal()).confirm();
+      const deadline = 1000 + 86400000;
+      current = deadline - 1;
+      expireBearer = true;
+      await query(session, first, detailPath);
+      const next = openClosure(session);
+      await assign(session, next);
+      expect(next.actions(ui(north, detailPath))).toMatchObject([
+        { pending: "unknown", expiresAt: deadline },
+      ]);
+      current = deadline;
+      expect(await next.recover(section, closureRef, signal())).toMatchObject({
+        unknown: true,
+        error: { code: "RECOVERY_EXPIRED" },
+      });
+      expect(next.review(intent, signal())).toBeNull();
+      expect(postCalls(adapter)).toHaveLength(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("keeps an expired pending review locked without replaying it", async () => {
+    let expired = false;
+    const { session, adapter } = await auth((config) => {
+      if (config.url === assignedPath) return response({ branches });
+      if (config.method === "get")
+        return response(
+          closureRequest,
+          200,
+          expired
+            ? { date: new Date(closureRequest.validTill).toUTCString() }
+            : {},
+        );
+      return response({}, 503);
+    });
+    const handle = openClosure(session);
+    await assign(session, handle);
+    expect(await handle.review(intent, signal()).confirm()).toMatchObject({
+      unknown: true,
+    });
+    expired = true;
+    expect(await handle.recover(section, closureRef, signal())).toMatchObject({
+      notDispatched: true,
+    });
+    expect(handle.actions(ui(north, detailPath))).toMatchObject([
+      { pending: "unknown" },
+    ]);
+    expect(handle.review(intent, signal())).toBeNull();
+    expect(postCalls(adapter)).toHaveLength(1);
+  });
+
+  it("preserves the uncertain key after a network failure and recovery conflict", async () => {
+    let writes = 0;
+    const { session, adapter } = await auth((config) => {
+      if (config.url === assignedPath) return response({ branches });
+      if (config.method === "get")
+        return response(writes > 1 ? approval : closureRequest);
+      if (++writes === 1) throw new Error("Connection interrupted");
+      return response({ code: "REQUEST_ALREADY_RESOLVED" }, 409);
+    });
+    const first = openClosure(session);
+    await assign(session, first);
+    expect(await first.review(intent, signal()).confirm()).toMatchObject({
+      unknown: true,
+      error: { code: "NETWORK" },
+    });
+    const next = openClosure(session);
+    await assign(session, next);
+    expect(await next.recover(section, closureRef, signal())).toMatchObject({
+      unknown: true,
+      error: { status: 409 },
+    });
+    expect((await query(session, next, detailPath)).data.status).toBe(
+      "APPROVED",
+    );
+    expect(next.actions(ui(north, detailPath))).toMatchObject([
+      { pending: "unknown" },
+    ]);
+    expect(next.review(intent, signal())).toBeNull();
+    expect(postCalls(adapter).map(writeShape)).toEqual([
+      writeShape(postCalls(adapter)[0]),
+      writeShape(postCalls(adapter)[0]),
+    ]);
+  });
+
+  it("keeps the same key when recovery receives an invalid bearer and requires a fresh explicit confirmation", async () => {
+    let count = 0;
+    const { session, store, adapter } = await auth((config) => {
+      if (config.url === assignedPath) return response({ branches });
+      if (config.method === "get") return response(closureRequest);
+      count += 1;
+      if (count === 1) return response({}, 503);
+      if (count === 2)
+        return response({ code: "AUTHENTICATION_REQUIRED" }, 401, {
+          "www-authenticate": 'Bearer error="invalid_token"',
+        });
+      return response(approval);
+    });
+    const first = openClosure(session);
+    await assign(session, first);
+    await first.review(intent, signal()).confirm();
+    await first.recover(section, closureRef, signal());
+    expect(store.getState().auth.revision).toBe(2);
+    expect(postCalls(adapter)).toHaveLength(2);
+    expect(first.actions(ui(north, detailPath))).toEqual([]);
+    const current = openClosure(session);
+    await assign(session, current);
+    expect(current.actions(ui(north, detailPath))).toMatchObject([
+      { pending: "unknown" },
+    ]);
+    expect(await current.recover(section, closureRef, signal())).toMatchObject({
+      data: approval,
+    });
+    const writes = postCalls(adapter);
+    expect(writes.map(writeShape)).toEqual(
+      Array(3).fill(writeShape(writes[0])),
+    );
+    expect(writes.map(({ headers }) => headers.get("Authorization"))).toEqual([
+      "Bearer manager-token-1",
+      "Bearer manager-token-1",
+      "Bearer manager-token-2",
+    ]);
+  });
+
+  it("keeps account controls locked for the original customer route and freezes the suspension payload", async () => {
+    let account = activeAccount;
+    let runs = 0;
+    const { session, adapter } = await auth((config) => {
+      if (config.url === assignedPath) return response({ branches });
+      if (config.method === "get") return response({ accounts: [account] });
+      if (++runs === 1) {
+        account = { ...account, status: "SUSPENDED" };
+        return response({}, 503);
+      }
+      return response({
+        accountId: accountRef,
+        status: "SUSPENDED",
+        suspendedUntil: "2090-01-01T00:00:00Z",
+      });
+    });
+    const target = ui(north, "customers/" + customerRef);
+    const record = {
+      section: "accounts",
+      id: accountRef,
+      customerId: customerRef,
+      proposal: activeAccount,
+      operation: "suspension",
+      body: { duration: { unit: "DAYS", value: 2 }, reason: "Reviewed" },
+    };
+    const original = session.manager.open(north, () => target);
+    await assign(session, original);
+    const attempt = original.review(record, signal());
+    record.body.duration.value = 14;
+    record.body.reason = "Later draft";
+    expect(await attempt.confirm()).toMatchObject({ unknown: true });
+    const wrongTarget = ui(north, "customers/" + employeeRef);
+    const wrong = session.manager.open(north, () => wrongTarget);
+    await assign(session, wrong);
+    expect(wrong.actions(wrongTarget)).toEqual([]);
+    expect(
+      await wrong.recover("accounts", accountRef, signal(), employeeRef),
+    ).toMatchObject({ notDispatched: true });
+    const next = session.manager.open(north, () => target);
+    await assign(session, next);
+    expect(
+      next.review(
+        {
+          ...record,
+          proposal: account,
+          operation: "reactivation",
+          body: undefined,
+        },
+        signal(),
+      ),
+    ).toBeNull();
+    expect(next.actions(target)).toMatchObject([
+      { id: accountRef, pending: "unknown" },
+    ]);
+    expect(
+      await next.recover("accounts", accountRef, signal(), customerRef),
+    ).toMatchObject({ data: { status: "SUSPENDED" } });
+    const writes = postCalls(adapter);
+    expect(writes.map(writeShape)).toEqual([
+      writeShape(writes[0]),
+      writeShape(writes[0]),
+    ]);
+    expect(JSON.parse(writes[0].data)).toEqual({
+      duration: { unit: "DAYS", value: 2 },
+      reason: "Reviewed",
+    });
+  });
+
   it("cancels during preflight assignment loss and on logout", async () => {
     const pending = deferred();
     let checks = 0;
@@ -526,6 +1073,73 @@ describe("reviewed Manager actions", () => {
     expect(writes[0]).toBe(writes[1]);
   });
 
+  it.each([
+    ["source denial", north, transferRequest, 403, "ACCESS_DENIED"],
+    ["source general missing route", north, transferRequest, 404, "HTTP_404"],
+    [
+      "destination stage missing",
+      south,
+      {
+        ...transferRequest,
+        status: "PENDING_DESTINATION_BRANCH_APPROVAL",
+        sourceApprovedAt: reviewedAt,
+      },
+      404,
+      "BRANCH_TRANSFER_NOT_FOUND",
+    ],
+  ])(
+    "blocks transfer recovery for %s",
+    async (_meaning, branch, proposal, status, code) => {
+      const section = "branch-transfer-requests";
+      const target = ui(branch, section + "/" + transferRef);
+      let route = target;
+      let missing = false;
+      const { session, adapter } = await auth((request) => {
+        if (request.url === assignedPath) return response({ branches });
+        if (request.method === "post") {
+          missing = true;
+          return response({}, 503);
+        }
+        return missing ? response({ code }, status) : response(proposal);
+      });
+      const handle = session.manager.open(branch, () => route);
+      await assign(session, handle);
+      expect(
+        await handle
+          .review(
+            {
+              section,
+              id: transferRef,
+              proposal,
+              operation: "decision",
+              body: { decision: "APPROVE" },
+            },
+            signal(),
+          )
+          .confirm(),
+      ).toMatchObject({ unknown: true });
+      route = ui(branch, section + "/" + profileRef);
+      expect(
+        (await query(session, handle, section + "/" + profileRef, branch)).error
+          .status,
+      ).toBe(status);
+      expect(handle.actions(route)).toEqual([]);
+      expect(
+        await handle.recover(section, transferRef, signal()),
+      ).toMatchObject({ notDispatched: true });
+      route = target;
+      expect(
+        await handle.recover(section, transferRef, signal()),
+      ).toMatchObject({ notDispatched: true });
+      expect(
+        adapter.mock.calls.filter(([request]) =>
+          request.url.endsWith("/decision"),
+        ),
+      ).toHaveLength(1);
+      if (status === 403) expect(handle.actions(target)).toEqual([]);
+    },
+  );
+
   it("reactivates only reviewed suspended accounts and sends no body", async () => {
     const suspended = { ...activeAccount, status: "SUSPENDED" };
     const handler = vi.fn(({ url, method }) =>
@@ -592,7 +1206,9 @@ describe("Manager outcomes across concurrent changes", () => {
       signal,
     );
     expect(await reviewed.confirm()).toMatchObject({ unknown: true });
-    expect(await handle.recover("accounts", accountRef, signal)).toMatchObject({
+    expect(
+      await handle.recover("accounts", accountRef, signal, customerRef),
+    ).toMatchObject({
       unknown: true,
       error: { code: "ACCOUNT_REACTIVATION_UNCONFIRMED" },
     });
@@ -750,7 +1366,14 @@ describe("Manager outcomes across concurrent changes", () => {
         error: { code: "INVALID_RESPONSE" },
       });
       malformed = false;
-      expect(await handle.recover(section, id, signal)).toMatchObject({
+      const reopened = session.manager.open(branch, () =>
+        ui(branch, section + "/" + id),
+      );
+      await assign(session, reopened);
+      expect(
+        reopened.review({ section, id, proposal, operation, body }, signal),
+      ).toBeNull();
+      expect(await reopened.recover(section, id, signal)).toMatchObject({
         data: receipt,
       });
     },

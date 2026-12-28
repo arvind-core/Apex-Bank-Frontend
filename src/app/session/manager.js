@@ -13,7 +13,10 @@ import {
   normalizeManagerReceipt,
 } from "@/shared/http/manager-response";
 
-const cancelled = () => ({ error: apiError("CANCELLED"), notDispatched: true });
+const cancelled = (notDispatched = true) => ({
+  error: apiError("CANCELLED"),
+  notDispatched,
+});
 const denied = () => ({ error: apiError(403), notDispatched: true });
 const invalid = () => ({ error: apiError("INVALID_RESPONSE") });
 const day = 24 * 60 * 60 * 1000;
@@ -33,7 +36,9 @@ const managerPermits = new WeakMap();
 export function takeManagerPermit(input, bearer) {
   const permit = managerPermits.get(input);
   managerPermits.delete(input);
-  return !!permit && permit.bearer === bearer && permit.valid();
+  if (!permit || permit.bearer !== bearer || !permit.valid()) return false;
+  permit.onDispatch?.();
+  return true;
 }
 
 export function createManagerSession({
@@ -47,9 +52,17 @@ export function createManagerSession({
 }) {
   let next = 0;
   let active;
+  // Handles share the journal for one verified login. A generation reset replaces it.
+  let journal = new Map();
 
   function close() {
     active?.close();
+  }
+
+  function reset() {
+    close();
+    journal.clear();
+    journal = new Map();
   }
 
   function open(branch, pathname) {
@@ -68,11 +81,12 @@ export function createManagerSession({
     let branchWork = new AbortController();
     let snapshot = { status: "pending", branches: [] };
     const listeners = new Set();
-    const attempts = new Map();
+    const attempts = journal;
+    const receipts = new Map();
+    let actionVersion = 0;
     let assignmentFetch = 0;
     let refreshAfterDenial = false;
-    const valid = () => {
-      synchronize();
+    const isCurrent = () => {
       const current = state();
       return (
         active?.key === key &&
@@ -85,6 +99,10 @@ export function createManagerSession({
         current.audience === "employee"
       );
     };
+    const valid = () => {
+      synchronize();
+      return isCurrent();
+    };
     const publish = (result) => {
       snapshot = result;
       listeners.forEach((listener) => listener());
@@ -92,7 +110,7 @@ export function createManagerSession({
     const dropBranch = () => {
       branchWork.abort();
       branchWork = new AbortController();
-      attempts.clear();
+      receipts.clear();
     };
     const markDenied = () => {
       dropBranch();
@@ -105,17 +123,24 @@ export function createManagerSession({
         void assignments({ preserveDenial: true });
       }
     };
-    const authorized = () =>
-      valid() &&
+    const hasAssignment = () =>
+      isCurrent() &&
       snapshot.status === "assigned" &&
       isCanonicalUuid(branch) &&
       snapshot.branches.some((item) => item.branchId === branch);
+    const authorized = () => valid() && hasAssignment();
     const combine = (signals) => AbortSignal.any(signals.filter(Boolean));
 
     async function call(
       args,
       signal,
-      { assignment = false, writing = false, pageGuard, dispatchGuard } = {},
+      {
+        assignment = false,
+        writing = false,
+        pageGuard,
+        dispatchGuard,
+        onDispatch,
+      } = {},
     ) {
       const validForDispatch = () =>
         !signal.aborted &&
@@ -129,6 +154,7 @@ export function createManagerSession({
       const input = { ...args, signal };
       managerPermits.set(input, {
         bearer: credential.accessToken,
+        onDispatch,
         valid: () =>
           validForDispatch() &&
           Date.parse(credential.expiresAt) > now() &&
@@ -137,13 +163,12 @@ export function createManagerSession({
       let result;
       try {
         result = await request(input, credential.accessToken, "MANAGER");
+      } catch {
+        result = { error: apiError("NETWORK") };
       } finally {
         managerPermits.delete(input);
       }
-      if (!validForDispatch())
-        return writing && !result.notDispatched
-          ? { ...cancelled(), notDispatched: false }
-          : cancelled();
+      if (!validForDispatch()) return cancelled();
       if (result.error?.status === 401) {
         if (result.invalidBearer)
           await renew(credential.audience, credential.identity);
@@ -248,10 +273,7 @@ export function createManagerSession({
       signal,
     ) {
       if (!authorized() || !signal || signal.aborted || !proposal) return null;
-      const target =
-        section === "accounts"
-          ? `/manager/branches/${branch}/customers/${customerId}`
-          : `/manager/branches/${branch}/${section}/${id}`;
+      const target = actionPath(section, id, customerId);
       if (
         pathname() !== target ||
         (section === "accounts" &&
@@ -259,19 +281,19 @@ export function createManagerSession({
         (section !== "accounts" && proposal.requestId !== id)
       )
         return null;
+      const resource = resourceKey(section, id);
+      if (attempts.has(resource)) return null;
       const original = structuredClone(proposal);
-      const key = crypto.randomUUID();
       const frozen = body === undefined ? undefined : structuredClone(body);
-      const write = {
+      if (frozen?.duration) Object.freeze(frozen.duration);
+      const write = Object.freeze({
         path: managerApiPath(branch, section, id) + "/" + operation,
         method: "POST",
-        headers: { "Idempotency-Key": key },
-        ...(frozen === undefined ? {} : { body: frozen }),
-      };
+        headers: Object.freeze({ "Idempotency-Key": crypto.randomUUID() }),
+        ...(frozen === undefined ? {} : { body: Object.freeze(frozen) }),
+      });
       const spec = managerWrite(write);
-      if (!spec || !supports(spec, proposal)) return null;
-      const resource = section + "/" + id;
-      if (attempts.has(resource)) return null;
+      if (!spec || !supports(spec, original)) return null;
       const readPath =
         section === "accounts"
           ? managerApiPath(branch, "customers", customerId) + "/accounts"
@@ -288,122 +310,166 @@ export function createManagerSession({
           )
             return cancelled();
           consumed = true;
-          const attempt = {
-            spec,
-            proposal: original,
-            write,
-            readPath,
-            target,
-            started: performance.now(),
-            phase: "preflight",
-          };
+          const attempt = { spec, proposal: original, write, readPath, target };
           attempts.set(resource, attempt);
+          receipts.delete(resource);
           return run(resource, attempt, signal, false);
         },
       };
     }
 
+    function resourceKey(section, id) {
+      return `${branch}/${section}/${id}`;
+    }
+
+    function actionPath(section, id, customerId) {
+      return section === "accounts"
+        ? `/manager/branches/${branch}/customers/${customerId}`
+        : `/manager/branches/${branch}/${section}/${id}`;
+    }
+
+    const pastRetention = (attempt) => {
+      attempt.expired ||=
+        attempt.startedAt !== undefined &&
+        (performance.now() >= attempt.startedAt + day ||
+          now() >= attempt.wallStartedAt + day);
+      return attempt.expired;
+    };
+    const expired = () => ({
+      error: apiError("RECOVERY_EXPIRED"),
+      unknown: true,
+    });
+
     async function run(resource, attempt, screen, recovery) {
       const { spec, proposal, write, readPath, target } = attempt;
       const signal = combine([root.signal, owner, branchWork.signal, screen]);
-      const pageGuard = () => pathname() === target;
-      if (signal.aborted || !authorized() || !pageGuard()) {
-        if (recovery) attempt.phase = "unknown";
-        else attempts.delete(resource);
-        return cancelled();
+      const flight = { dispatched: false };
+      attempt.flight = flight;
+      const live = () =>
+        attempts.get(resource) === attempt && attempt.flight === flight;
+      const currentPage = () =>
+        !signal.aborted && authorized() && pathname() === target;
+      const changed = () => active?.actionChanged(target);
+      let resolved = false;
+
+      function settle() {
+        if (!live()) return;
+        if (resolved || attempt.startedAt === undefined)
+          attempts.delete(resource);
+        else attempt.flight = undefined;
+        changed();
       }
-      const assignment = await assignments({ signal, preflight: true });
-      if (assignment.error || signal.aborted || !authorized() || !pageGuard()) {
-        if (!recovery) attempts.delete(resource);
-        else attempt.phase = "unknown";
-        return assignment.error
-          ? { ...assignment, notDispatched: true }
-          : cancelled();
+      function cancelPreflight() {
+        if (!flight.dispatched) settle();
       }
-      const fresh = await read({ path: readPath }, signal);
-      const serverNow = () =>
-        fresh.serverAt &&
-        fresh.serverAt + performance.now() - fresh.observedAt + 1000;
-      const row =
-        spec.section === "accounts"
-          ? fresh.data?.accounts.find((item) => item.accountId === spec.id)
-          : fresh.data;
-      const changed =
-        !row ||
-        compare(row) !== compare(proposal) ||
-        !supports(spec, row, serverNow());
-      // A transfer's prior stage is scoped out after approval. The bank checks
-      // the original fingerprint and assignment before returning that receipt.
-      const scopedTransfer =
-        spec.section === workSections.BRANCH_TRANSFER &&
-        fresh.error?.status === 404;
-      if (
-        signal.aborted ||
-        !authorized() ||
-        !pageGuard() ||
-        (!recovery && changed) ||
-        (recovery && fresh.error && !scopedTransfer) ||
-        (recovery && row && supports(spec, row) && changed)
-      ) {
-        if (!recovery) attempts.delete(resource);
-        else attempt.phase = "unknown";
-        return fresh.error
-          ? { ...fresh, notDispatched: true }
-          : {
-              error: apiError(409, { code: "REQUEST_STATE_CONFLICT" }),
-              notDispatched: true,
-            };
+      signal.addEventListener("abort", cancelPreflight, { once: true });
+      try {
+        if (!currentPage()) return cancelled();
+        changed();
+        const result = await verifyAndSend();
+        if (!live() || !currentPage()) return cancelled(!flight.dispatched);
+        if (!flight.dispatched) return { ...result, notDispatched: true };
+
+        const receipt =
+          !result.error && result.status === 200
+            ? normalizeManagerReceipt(
+                spec,
+                result.data,
+                proposal,
+                write.body,
+                managerServerTime(result.serverDate),
+              )
+            : null;
+        if (receipt) {
+          resolved = true;
+          receipts.set(resource, {
+            target,
+            section: spec.section,
+            id: spec.id,
+            receipt: {
+              status: receipt.status,
+              suspendedUntil: receipt.suspendedUntil,
+              reviewedAt: receipt.reviewedAt ?? receipt.decidedAt,
+              scheduledAt: receipt.scheduledAt,
+            },
+          });
+          return { data: receipt };
+        }
+        if (
+          !recovery &&
+          [400, 401, 403, 404, 409, 422, 429].includes(result.error?.status)
+        ) {
+          resolved = true;
+          return result;
+        }
+        return { error: result.error ?? invalid().error, unknown: true };
+      } catch {
+        if (!live() || !currentPage()) return cancelled(!flight.dispatched);
+        return flight.dispatched || recovery
+          ? { ...invalid(), unknown: true }
+          : { ...invalid(), notDispatched: true };
+      } finally {
+        signal.removeEventListener("abort", cancelPreflight);
+        settle();
       }
-      if (
-        recovery &&
-        spec.operation === "reactivation" &&
-        row?.status === "ACTIVE"
-      ) {
-        // A fresh reactivation key can also return ACTIVE for an already-active
-        // account. This response cannot attribute the change to this attempt.
-        attempt.phase = "unknown";
-        return {
-          error: apiError("ACCOUNT_REACTIVATION_UNCONFIRMED"),
-          unknown: true,
-        };
+
+      async function verifyAndSend() {
+        if (recovery && pastRetention(attempt)) return expired();
+        const assignment = await assignments({ signal, preflight: true });
+        if (assignment.error || !currentPage())
+          return assignment.error ? assignment : cancelled();
+        const fresh = await read({ path: readPath }, signal);
+        const serverNow = () =>
+          fresh.serverAt &&
+          fresh.serverAt + performance.now() - fresh.observedAt + 1000;
+        if (!currentPage()) return cancelled();
+        const row =
+          spec.section === "accounts"
+            ? fresh.data?.accounts.find((item) => item.accountId === spec.id)
+            : fresh.data;
+        const needsEligibility = !recovery || (row && supports(spec, row));
+        const eligible = () => row && supports(spec, row, serverNow());
+        const sameProposal = row && compare(row) === compare(proposal);
+        // A source approval can move its request to the destination queue.
+        const movedSource =
+          spec.section === workSections.BRANCH_TRANSFER &&
+          proposal.status === "PENDING_CURRENT_BRANCH_APPROVAL" &&
+          write.body.decision === "APPROVE" &&
+          fresh.error?.status === 404 &&
+          fresh.error.code === "BRANCH_TRANSFER_NOT_FOUND";
+        if (fresh.error && !(recovery && movedSource)) return fresh;
+        if (
+          (needsEligibility && (!eligible() || !sameProposal)) ||
+          (spec.section === "accounts" && !row)
+        ) {
+          return { error: apiError(409, { code: "REQUEST_STATE_CONFLICT" }) };
+        }
+        if (
+          recovery &&
+          spec.operation === "reactivation" &&
+          row?.status === "ACTIVE"
+        ) {
+          return {
+            error: apiError("ACCOUNT_REACTIVATION_UNCONFIRMED"),
+            unknown: true,
+          };
+        }
+        if (recovery && pastRetention(attempt)) return expired();
+        return call(write, signal, {
+          writing: true,
+          pageGuard: () => live() && pathname() === target,
+          dispatchGuard: () =>
+            (!needsEligibility || eligible()) &&
+            (!recovery || !pastRetention(attempt)),
+          onDispatch: () => {
+            flight.dispatched = true;
+            if (attempt.startedAt === undefined) {
+              attempt.startedAt = performance.now();
+              attempt.wallStartedAt = now();
+            }
+          },
+        });
       }
-      if (recovery && performance.now() - attempt.started >= day) {
-        attempt.phase = "unknown";
-        return { error: apiError("RECOVERY_EXPIRED"), unknown: true };
-      }
-      attempt.phase = "dispatched";
-      const result = await call(write, signal, {
-        writing: true,
-        pageGuard,
-        dispatchGuard: () => recovery || supports(spec, proposal, serverNow()),
-      });
-      if (!authorized()) return cancelled();
-      if (result.notDispatched) {
-        if (!recovery) attempts.delete(resource);
-        else attempt.phase = "unknown";
-        return result;
-      }
-      const receipt =
-        !result.error && result.status === 200
-          ? normalizeManagerReceipt(
-              spec,
-              result.data,
-              proposal,
-              write.body,
-              managerServerTime(result.serverDate),
-            )
-          : null;
-      if (receipt) {
-        attempts.delete(resource);
-        return { data: receipt };
-      }
-      const status = result.error?.status;
-      if (!recovery && [400, 401, 403, 404, 409, 422, 429].includes(status)) {
-        attempts.delete(resource);
-        return result;
-      }
-      attempt.phase = "unknown";
-      return { error: result.error ?? invalid().error, unknown: true };
     }
 
     const handle = {
@@ -411,20 +477,59 @@ export function createManagerSession({
       read,
       revalidate: () => assignments({ preflight: true }),
       review,
-      receiptPending(section, id) {
-        return attempts.get(section + "/" + id)?.phase === "unknown";
+      actionVersion: () => actionVersion,
+      actionChanged(target) {
+        if (!hasAssignment() || pathname() !== target) return;
+        actionVersion += 1;
+        listeners.forEach((listener) => listener());
       },
-      async recover(section, id, signal) {
-        const resource = section + "/" + id;
+      actions(target) {
+        if (!hasAssignment() || pathname() !== target) return [];
+        const records = [];
+        for (const {
+          target: route,
+          section,
+          id,
+          receipt,
+        } of receipts.values()) {
+          if (route === target) records.push({ section, id, receipt });
+        }
+        for (const attempt of attempts.values()) {
+          const {
+            target: route,
+            spec,
+            flight,
+            startedAt,
+            wallStartedAt,
+          } = attempt;
+          if (route === target)
+            records.push({
+              section: spec.section,
+              id: spec.id,
+              pending: flight ? "working" : "unknown",
+              expiresAt: startedAt === undefined ? undefined : startedAt + day,
+              wallExpiresAt:
+                wallStartedAt === undefined ? undefined : wallStartedAt + day,
+              expired: attempt.expired,
+            });
+        }
+        return records;
+      },
+      async recover(section, id, signal, customerId) {
+        const resource = resourceKey(section, id);
         const attempt = attempts.get(resource);
         if (
-          attempt?.phase !== "unknown" ||
           !authorized() ||
+          !signal ||
           signal.aborted ||
-          pathname() !== attempt.target
+          !attempt ||
+          attempt.flight ||
+          attempt.startedAt === undefined ||
+          pathname() !== attempt.target ||
+          actionPath(section, id, customerId) !== attempt.target
         )
           return cancelled();
-        attempt.phase = "preflight";
+        if (pastRetention(attempt)) return expired();
         return run(resource, attempt, signal, true);
       },
       subscribe(listener) {
@@ -433,9 +538,10 @@ export function createManagerSession({
       },
       snapshot: () => snapshot,
       close() {
+        if (active?.key === key) active = undefined;
         root.abort();
         dropBranch();
-        if (active?.key === key) active = undefined;
+        publish({ status: "pending", branches: [] });
       },
     };
     active = handle;
@@ -445,6 +551,7 @@ export function createManagerSession({
   return {
     open,
     close,
+    reset,
     read(key, args, signal) {
       return active?.key === key ? active.read(args, signal) : denied();
     },
