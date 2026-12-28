@@ -31,6 +31,17 @@ import { readFileError, readStatementFile } from "./statement-file";
 import axios, { AxiosHeaders } from "axios";
 import { apiError, retryTime } from "./errors";
 
+import {
+  isSelfService,
+  isSharedChallenge,
+  selfRead,
+  selfWrite,
+  expectedStatus,
+  mobile,
+  pending,
+  privateChallenge,
+} from "./self-service";
+import { permitted } from "./private-challenge";
 import { apiPrefix, photoPath } from "./paths";
 import { isUpiApiPath, upisPath } from "./upi-paths";
 import {
@@ -236,7 +247,9 @@ export function createTransport(
         method !== "GET" ||
         !credential ||
         body !== undefined ||
-        params !== undefined)
+        headers !== undefined ||
+        params !== undefined ||
+        (role && role !== "CUSTOMER"))
     ) {
       throw new TypeError("Expected an authorized profile photo read");
     }
@@ -244,6 +257,17 @@ export function createTransport(
     const upi = isUpiApiPath(path);
     const payment = isPaymentApi(path);
     const args = { path, method, body, params, headers, responseMedia };
+    const self =
+      !jpeg &&
+      (isSelfService(path) || (isSharedChallenge(path) && !!credential));
+    if (
+      self &&
+      (!credential ||
+        role !== "CUSTOMER" ||
+        !(selfRead(args) || selfWrite(args)) ||
+        (privateChallenge(args) && !permitted(input)))
+    )
+      throw new TypeError("Invalid customer self-service request");
     const loan = isLoanApi(path);
     const loanWrite = loan ? loanRequestSpec(input) : null;
     if (
@@ -251,7 +275,7 @@ export function createTransport(
       (!credential || role !== "CUSTOMER" || !(isLoanRead(args) || loanWrite))
     )
       throw new TypeError("Invalid customer loan request");
-    const card = isCardApi(path);
+    const card = isCardApi(path) && path !== pending;
     const credit = isCreditApi(path);
     const cardWrite = card ? cardWriteSpec(args) : null;
     if (
@@ -282,13 +306,15 @@ export function createTransport(
     } else if (credential) {
       requestHeaders.set("Authorization", `Bearer ${credential}`, true);
     }
-    if ((upi || payment || history || card || loan) && method !== "GET")
+    if ((upi || payment || history || card || loan || self) && method !== "GET")
       requestHeaders.set(
         "Content-Type",
-        body === undefined ? false : "application/json",
+        body === undefined || body instanceof FormData
+          ? false
+          : "application/json",
         true,
       );
-    if (card || loan) requestHeaders.set("Accept", "application/json");
+    if (card || loan || self) requestHeaders.set("Accept", "application/json");
     if (file)
       requestHeaders.set(
         "Accept",
@@ -296,12 +322,14 @@ export function createTransport(
       );
     if (jpeg) requestHeaders.set("Accept", "image/jpeg");
     try {
+      if (self && privateChallenge(args) && !permitted(input))
+        return { error: apiError("CANCELLED"), notDispatched: true };
       const response = await instance.request({
         url: apiPrefix + path,
         method,
         params,
         responseType: jpeg || file ? "blob" : "text",
-        ...((jpeg || upi || payment || history || card || loan) && {
+        ...((jpeg || upi || payment || history || card || loan || self) && {
           fetchOptions: { redirect: "error", cache: "no-store" },
         }),
         validateStatus: () => true,
@@ -332,6 +360,22 @@ export function createTransport(
           (path.startsWith("/auth/") && path !== identityPath && !credential),
       });
       const { status } = response;
+      if (
+        (self || (jpeg && role === "CUSTOMER")) &&
+        status >= 200 &&
+        status < 300 &&
+        (!/(?:^|,)\s*no-store\s*(?:,|$)/i.test(
+          response.headers["cache-control"] ?? "",
+        ) ||
+          (self &&
+            (!expectedStatus(args).includes(status) ||
+              (status === 204 && response.data !== "") ||
+              (status !== 204 &&
+                !/^application\/json(?:\s*;|$)/i.test(
+                  response.headers["content-type"] ?? "",
+                )))))
+      )
+        return { error: apiError("INVALID_RESPONSE") };
       if (
         (card || loan) &&
         (cardWrite?.reveal || (status >= 200 && status < 300)) &&
@@ -368,7 +412,12 @@ export function createTransport(
         return status === 200 &&
           /^image\/jpeg(?:\s*;|$)/i.test(type) &&
           response.data instanceof Blob &&
-          response.data.size > 0
+          response.data.size > 0 &&
+          (role !== "CUSTOMER" ||
+            (response.data.size <= 2097152 &&
+              (!response.headers["content-length"] ||
+                response.headers["content-length"] ===
+                  String(response.data.size))))
           ? { data: response.data, status }
           : { error: apiError("INVALID_RESPONSE") };
       }
@@ -445,8 +494,31 @@ export function createTransport(
       return {
         error: apiError(
           status,
-          payment || history || card || loan ? { code: json?.code } : json,
-          payment || history || card || loan ? undefined : response.headers,
+          self
+            ? {
+                code: json?.code,
+                ...(path.startsWith(mobile) &&
+                  status === 409 &&
+                  json?.code === "SCHEDULED_PAYMENT_CONFIRMATION_REQUIRED" &&
+                  json.details &&
+                  Object.keys(json.details).length === 1 &&
+                  Number.isSafeInteger(
+                    json.details.affectedScheduledPaymentCount,
+                  ) &&
+                  json.details.affectedScheduledPaymentCount > 0 &&
+                  json.details.affectedScheduledPaymentCount <= 2147483647 && {
+                    details: {
+                      affectedScheduledPaymentCount:
+                        json.details.affectedScheduledPaymentCount,
+                    },
+                  }),
+              }
+            : payment || history || card || loan
+              ? { code: json?.code }
+              : json,
+          self || payment || history || card || loan
+            ? undefined
+            : response.headers,
         ),
         invalidBearer:
           status === 401 &&
@@ -455,7 +527,7 @@ export function createTransport(
             response.headers["www-authenticate"] ?? "",
           ),
         retryAt:
-          history || card || loan
+          self || history || card || loan
             ? historyRetry(response, card || loan ? undefined : json, path)
             : retryTime(
                 response.headers["retry-after"],

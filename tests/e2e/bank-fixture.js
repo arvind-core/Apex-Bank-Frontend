@@ -71,6 +71,14 @@ const test = base.extend({
     const upis = new Map();
     const handlers = new Map([
       [
+        "/api/v1/notifications/unread-count",
+        (route) =>
+          route.fulfill({
+            json: { count: 0 },
+            headers: { "cache-control": "no-store" },
+          }),
+      ],
+      [
         "/api/v1/credit-cards",
         (route) =>
           route.fulfill({ json: [], headers: { "cache-control": "no-store" } }),

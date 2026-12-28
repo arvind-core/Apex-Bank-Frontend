@@ -551,6 +551,7 @@ test("registers with a retryable completion, signs in, changes password and sign
   });
   backend.handlers.set(verifiedProof, (route) =>
     route.fulfill({
+      headers: { "cache-control": "no-store" },
       json: proof(
         route.request().headers().authorization
           ? "CHANGE_PASSWORD"
@@ -833,6 +834,7 @@ test("keeps a customer avatar through navigation, reloads it with the restored i
   );
   backend.handlers.set(api + "/customers/me", (route) =>
     route.fulfill({
+      headers: { "cache-control": "no-store" },
       json: {
         nickname: "Sample",
         profilePhoto: { available: true, url: path },
@@ -841,6 +843,7 @@ test("keeps a customer avatar through navigation, reloads it with the restored i
   );
   backend.handlers.set(path, (route) =>
     route.fulfill({
+      headers: { "cache-control": "no-store" },
       contentType: "image/jpeg",
       body: Buffer.from(data, "base64"),
     }),

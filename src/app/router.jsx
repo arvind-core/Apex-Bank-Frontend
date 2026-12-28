@@ -3,6 +3,11 @@ import { createBrowserRouter } from "react-router";
 import { Landing } from "@/features/public";
 import {
   moneyRequestsPath,
+  profilePath,
+  newProfileChangePath,
+  preferencesPath,
+  notificationsPath,
+  pendingPath,
   scheduledPaymentsPath,
 } from "@/shared/navigation/customer-paths";
 import { authRoutes, securityPath } from "./paths";
@@ -26,6 +31,14 @@ const SignInEntry = defer(auth, "SignInEntry");
 const Security = defer(auth, "Security");
 const ManagerWorkspace = defer(manager, "ManagerWorkspace");
 const AdminWorkspace = defer(admin, "AdminWorkspace");
+const Profile = defer(customer, "Profile");
+const Preferences = defer(customer, "Preferences");
+const NewProfileChange = defer(customer, "NewProfileChange");
+const ProfileChange = defer(customer, "ProfileChange");
+const Notifications = defer(customer, "Notifications");
+const Notification = defer(customer, "Notification");
+const PendingRequests = defer(customer, "PendingRequests");
+const PendingDetail = defer(customer, "PendingDetail");
 const Loans = defer(customer, "Loans");
 const Cards = defer(customer, "Cards");
 const Credit = defer(customer, "Credit");
@@ -165,6 +178,54 @@ export function buildRoutes({ theme, session, assignmentSource, avatar }) {
             CustomerDashboard,
             "Dashboard",
             "Customer dashboard",
+          ),
+          page(
+            profilePath.slice(10),
+            Profile,
+            "Profile & settings",
+            "Profile & settings",
+          ),
+          page(
+            preferencesPath.slice(10),
+            Preferences,
+            "Preferences",
+            "Preferences",
+          ),
+          page(
+            newProfileChangePath.slice(10),
+            NewProfileChange,
+            "Request profile change",
+            "Request profile change",
+          ),
+          page(
+            profilePath.slice(10) + "/changes/:requestId",
+            ProfileChange,
+            "Profile change",
+            "Profile change",
+          ),
+          page(
+            notificationsPath.slice(10),
+            Notifications,
+            "Notifications",
+            "Notifications",
+          ),
+          page(
+            notificationsPath.slice(10) + "/:notificationId",
+            Notification,
+            "Notification",
+            "Notification",
+          ),
+          page(
+            pendingPath.slice(10),
+            PendingRequests,
+            "Pending requests",
+            "Pending requests",
+          ),
+          page(
+            pendingPath.slice(10) + "/:requestType/:requestId",
+            PendingDetail,
+            "Request details",
+            "Request details",
           ),
           page("loans", Loans, "Loans & EMIs", "Loans & EMIs"),
           page("loans/products", Loans, "Loan products", "Loan products"),

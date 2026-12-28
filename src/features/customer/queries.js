@@ -1,3 +1,4 @@
+import { isSelfService } from "@/shared/http/self-service";
 import { isLoanApi } from "@/shared/http/loan-paths";
 import { isCardApi } from "@/shared/http/card-paths";
 import { isHistoryApi } from "@/shared/http/history-paths";
@@ -48,6 +49,7 @@ export async function readCustomer(
   }
 
   const scoped =
+    isSelfService(path) ||
     isHistoryApi(path) ||
     isLoanApi(path) ||
     isCardApi(path) ||
@@ -198,7 +200,25 @@ const customerApi = bankApi.injectEndpoints({
           baseQuery,
           arg,
           "/customers/me/dashboard",
-          parseDashboard,
+          (data, timing) => {
+            const snapshot = parseDashboard(data);
+            if (!snapshot) return null;
+            const date = Date.parse(timing.serverDate);
+            if (
+              !Number.isFinite(date) ||
+              new Date(date).toUTCString() !== timing.serverDate
+            )
+              return snapshot;
+            return {
+              ...snapshot,
+              clock: {
+                server: date + 999,
+                wall: timing.wall,
+                mono: timing.mono,
+                confirmed: true,
+              },
+            };
+          },
         ),
     }),
     customerAccounts: build.infiniteQuery({
@@ -361,6 +381,27 @@ export function refreshCustomerReads(
   const { dispatch, getState } = store;
   const targets = [
     ["customerDashboard", tag("CustomerDashboard", userId)],
+    ...[
+      "customerPending",
+      "pendingAccount",
+      "notifications",
+      "notification",
+      "unreadCount",
+    ]
+      .filter((name) => customerApi.endpoints[name])
+      .map((name) => [
+        name,
+        tag(
+          {
+            customerPending: "CustomerPendingRequests",
+            pendingAccount: "CustomerPendingRequests",
+            notifications: "NotificationList",
+            notification: "NotificationDetail",
+            unreadCount: "NotificationCount",
+          }[name],
+          userId,
+        ),
+      ]),
     ["customerAccounts", tag("CustomerAccounts", userId)],
   ];
   if ((financial || paymentSignal) && customerApi.endpoints.customerHistory)

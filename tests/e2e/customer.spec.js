@@ -77,6 +77,7 @@ test.describe("customer account reads", () => {
     );
     backend.handlers.set("/api/v1/customers/me", (route) =>
       route.fulfill({
+        headers: { "cache-control": "no-store" },
         json: {
           nickname: "Synthetic " + "LongName".repeat(14),
           profilePhoto: { available: false },
@@ -627,6 +628,7 @@ test.describe("customer account reads", () => {
     );
     backend.handlers.set(photoPath, (route) =>
       route.fulfill({
+        headers: { "cache-control": "no-store" },
         contentType: "image/jpeg",
         body: Buffer.from(jpeg, "base64"),
       }),
@@ -651,6 +653,7 @@ test.describe("customer account reads", () => {
     );
     backend.handlers.set("/api/v1/customers/me", (route) =>
       route.fulfill({
+        headers: { "cache-control": "no-store" },
         json: secondCustomer
           ? {
               nickname: "sample@example.test",

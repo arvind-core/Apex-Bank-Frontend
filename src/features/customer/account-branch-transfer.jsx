@@ -747,14 +747,14 @@ function Result({ view, busy, onCheck, onRetry, onDismiss, isExpired }) {
   );
 }
 
-export function AccountBranchTransfer({ account, fresh }) {
+export function AccountBranchTransfer({ account, fresh, requestId }) {
   const { transfer, userId } = useCustomer();
   const id = account.accountId;
   const views = useSyncExternalStore(transfer.subscribe, transfer.get);
   const view = views.get(id);
   const [recoverOnEntry] = useState(() => Boolean(view?.action));
   const [open, setOpen] = useState(
-    () => recoverOnEntry || view?.busy === "dispatch",
+    () => !!requestId || recoverOnEntry || view?.busy === "dispatch",
   );
   const [history, setHistory] = useState(false);
   const [historyGeneration, refreshHistory] = useState(0);
@@ -795,6 +795,7 @@ export function AccountBranchTransfer({ account, fresh }) {
     !closure.isFetching &&
     closure.currentData?.totalElements === 0;
   const allowStart =
+    !requestId &&
     fresh &&
     view?.accountVerified &&
     evidence?.latest &&
@@ -808,13 +809,14 @@ export function AccountBranchTransfer({ account, fresh }) {
     fresh &&
     view?.accountVerified &&
     visible &&
+    (!requestId || row?.requestId === requestId) &&
     canCancelTransfer(row, clock, now) &&
     !view?.conflict;
 
   useLayoutEffect(() => () => transfer.leave(id), [id, transfer]);
   useEffect(() => {
-    if (recoverOnEntry) void transfer.check(id);
-  }, [id, recoverOnEntry, transfer]);
+    if (recoverOnEntry || requestId) void transfer.check(id);
+  }, [id, recoverOnEntry, transfer, requestId]);
   useEffect(() => {
     if (
       open &&

@@ -21,3 +21,7 @@ export { Cards, DebitCard } from "./cards-page";
 export { Loans } from "./loans-page";
 export { Credit } from "./credit-page";
 export { CardTransactions } from "./card-history";
+export { Profile, Preferences } from "./profile";
+export { ProfileChange, NewProfileChange } from "./profile-change";
+export { PendingRequests, PendingDetail } from "./pending";
+export { Notifications, Notification } from "./notifications";

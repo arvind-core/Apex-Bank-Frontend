@@ -1,8 +1,7 @@
 import { issuedEmiPath } from "@/shared/navigation/customer-paths";
 import { servicingReadPath } from "@/shared/http/servicing-paths";
-import { apiPrefix, isCanonicalUuid } from "@/shared/http/paths";
-import { loanApplicationApi } from "@/shared/http/loan-paths";
-import { debitCardApi } from "@/shared/http/card-paths";
+import { apiPrefix } from "@/shared/http/paths";
+import { requestLink } from "./request-contract";
 import * as z from "zod/mini";
 import { formatBankDate, formatInr } from "@/shared/format";
 import { isAccountId } from "@/shared/navigation/customer-paths";
@@ -275,6 +274,8 @@ const request = z.object({
   validTill: z.nullish(instant),
   direction: z.nullish(z.enum(["INCOMING", "OUTGOING"])),
   maskedHint: z.nullish(z.union([maskedAccount, maskedCard])),
+  createdAt: z.optional(instant),
+  cancellationAllowed: z.optional(z.boolean()),
   navigation: z.optional(z.unknown()),
 });
 // Keep inconsistent loan navigation as plain dashboard text. Other
@@ -289,6 +290,8 @@ const loanRequest = z.object({
     "Accepted loan offer awaiting funds",
   ]),
   validTill: z.nullish(instant),
+  createdAt: z.optional(instant),
+  cancellationAllowed: z.optional(z.boolean()),
   navigation: z.optional(z.unknown()),
 });
 const activity = z.object({
@@ -374,29 +377,10 @@ export function parseDashboard(payload) {
   const data = result.data;
   data.pendingRequests.items = data.pendingRequests.items.map(
     ({ navigation, ...item }) => {
-      if (
-        item.requestType === "LOAN_APPLICATION" &&
-        ["PENDING_REVIEW", "OFFER_PENDING", "ACCEPTED_AWAITING_FUNDS"].includes(
-          item.status,
-        ) &&
-        isCanonicalUuid(item.requestId) &&
-        (navigation == null ||
-          (typeof navigation === "object" &&
-            !Array.isArray(navigation) &&
-            (!Object.hasOwn(navigation, "detailPath") ||
-              navigation.detailPath ===
-                apiPrefix + loanApplicationApi(item.requestId))))
-      )
-        return { ...item, loanApplicationId: item.requestId };
-      if (item.requestType === "LOAN_APPLICATION")
+      const to = requestLink({ ...item, navigation });
+      if (item.requestType === "LOAN_APPLICATION" && !to)
         return { ...item, requestId: undefined, status: "UNAVAILABLE" };
-      const cardId = navigation?.cardId;
-      return item.requestType === "DEBIT_CARD_LIMIT" &&
-        item.status === "PENDING" &&
-        isCanonicalUuid(cardId) &&
-        navigation.detailPath === apiPrefix + debitCardApi(cardId)
-        ? { ...item, cardId }
-        : item;
+      return { ...item, to };
     },
   );
   return data;

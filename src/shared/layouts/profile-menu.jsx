@@ -1,4 +1,5 @@
 import { useRef, useState, useSyncExternalStore } from "react";
+import { profilePath } from "@/shared/navigation/customer-paths";
 import { Link } from "react-router";
 import { UserRound } from "lucide-react";
 import { Button } from "@/shared/ui/button";
@@ -57,6 +58,11 @@ export function ProfileMenu({
       >
         {presentation.label && (
           <div className="profile-name">{presentation.label}</div>
+        )}
+        {securityPath === "/customer/security" && (
+          <MenuItem asChild>
+            <Link to={profilePath}>Profile &amp; settings</Link>
+          </MenuItem>
         )}
         <ThemeMenu theme={theme} />
         <MenuItem asChild>

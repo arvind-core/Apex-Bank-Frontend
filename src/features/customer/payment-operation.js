@@ -625,6 +625,10 @@ export function createCustomerPayments() {
     submit,
     verifyCode,
     beneficiaries,
+    mappingChanged() {
+      if (intent && !job?.dispatched && get().stage !== "unknown") clear();
+      instructions.mappingChanged();
+    },
     instructions,
     check,
     select,

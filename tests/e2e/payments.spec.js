@@ -939,6 +939,7 @@ test("phone photo grants are used only for an authorized JPEG and cleared on lea
   };
   wire(backend, path, "GET", null, (route) =>
     route.fulfill({
+      headers: { "cache-control": "no-store" },
       contentType: "image/jpeg",
       body: Buffer.from(jpeg, "base64"),
     }),
@@ -968,7 +969,11 @@ test("phone photo grants are used only for an authorized JPEG and cleared on lea
   await button(page, "Start again").click();
   state.photo = { ...state.photo, url: path };
   wire(backend, path, "GET", null, (route) =>
-    route.fulfill({ contentType: "image/jpeg", body: "invalid" }),
+    route.fulfill({
+      headers: { "cache-control": "no-store" },
+      contentType: "image/jpeg",
+      body: "invalid",
+    }),
   );
   await reviewPhone();
   await expect(avatar).toHaveCount(0);

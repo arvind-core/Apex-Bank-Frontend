@@ -1,6 +1,7 @@
 import { matchPath } from "react-router";
 import {
   accountIdFromPath,
+  isSelfServicePath,
   isHistoryPath,
   isCardsPath,
   isLoansPath,
@@ -49,7 +50,8 @@ export function safeReturnPath(path, role) {
   if (typeof path !== "string" || !Object.hasOwn(dashboards, role)) return null;
   if (path === dashboards[role] || path === securityPath(role)) return path;
   if (role === "CUSTOMER")
-    return path === accountsPath ||
+    return isSelfServicePath(path) ||
+      path === accountsPath ||
       path === accountOpeningPath ||
       path === upiPagePath ||
       path === payPath ||

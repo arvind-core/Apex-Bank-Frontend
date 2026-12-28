@@ -118,6 +118,7 @@ test("opens a first account from the empty dashboard and fences an older snapsho
   setup(backend, { types: () => openingTypes(!opened, true) });
   backend.handlers.set(profilePath, (route) =>
     route.fulfill({
+      headers: { "cache-control": "no-store" },
       json: {
         nickname: "Fixture Customer",
         profilePhoto: { available: true, url: photoPath },
@@ -126,6 +127,7 @@ test("opens a first account from the empty dashboard and fences an older snapsho
   );
   backend.handlers.set(photoPath, (route) =>
     route.fulfill({
+      headers: { "cache-control": "no-store" },
       contentType: "image/jpeg",
       body: Buffer.from(jpeg, "base64"),
     }),

@@ -1,3 +1,4 @@
+import { isSelfService, selfRead, profile, pending } from "./self-service";
 import { isLoanApi, isLoanRead } from "./loan-paths";
 import { isCardApi, isCardRead } from "./card-paths";
 import { isHistoryApi, isHistoryRead } from "./history-paths";
@@ -7,11 +8,23 @@ import { isPaymentApi, isPaymentRead } from "./payment-paths";
 
 export async function bankBaseQuery({ writeFor, ...args }, api) {
   try {
-    if (/^\/auth(?:\/|$)/.test(args.path) || args.responseMedia)
+    if (
+      /^\/+(?:api\/v1\/+)?auth(?:\/|$)/i.test(args.path) ||
+      args.responseMedia
+    )
       return { error: apiError("INVALID_RESPONSE") };
     if (
+      isSelfService(args.path) &&
+      (writeFor ||
+        args.protected !== true ||
+        !selfRead(args) ||
+        api.getState().auth?.status !== "verified" ||
+        api.getState().auth?.identity?.role !== "CUSTOMER")
+    )
+      return { error: apiError(403) };
+    if (
       (isHistoryApi(args.path) ||
-        isCardApi(args.path) ||
+        (isCardApi(args.path) && args.path !== pending) ||
         isLoanApi(args.path)) &&
       (writeFor ||
         args.protected !== true ||
@@ -48,7 +61,10 @@ export async function bankBaseQuery({ writeFor, ...args }, api) {
           },
         }
       : {
-          data: result.data,
+          data:
+            args.path === profile
+              ? { customerId: result.data?.customerId }
+              : result.data,
           meta: {
             status: result.status,
             pending: result.pending,
@@ -65,6 +81,13 @@ export const bankApi = createApi({
   baseQuery: bankBaseQuery,
   tagTypes: [
     "CustomerDashboard",
+    "CustomerProfile",
+    "CustomerPreferences",
+    "CustomerPendingRequests",
+    "ProfileRequest",
+    "NotificationList",
+    "NotificationDetail",
+    "NotificationCount",
     "CustomerAccounts",
     "CustomerAccount",
     "CustomerUpis",
