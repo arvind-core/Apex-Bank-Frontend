@@ -6,6 +6,7 @@ import {
   useState,
   useMemo,
   useLayoutEffect,
+  useEffect,
   useRef,
   useSyncExternalStore,
 } from "react";
@@ -1040,7 +1041,7 @@ function Flow({ view, service }) {
     </Step>
   );
 }
-function Instructions({ base }) {
+export function Instructions({ base, requestId }) {
   const { payments, userId } = useCustomer();
   const service = payments.instructions;
   const view = useSyncExternalStore(service.subscribe, service.get);
@@ -1060,7 +1061,7 @@ function Instructions({ base }) {
   const apply = (next) => setFilters({ params: next, version: view.version });
   const query = useCustomerInstructionsQuery(
     { userId, base, params, version: view.version },
-    { refetchOnMountOrArgChange: true },
+    { refetchOnMountOrArgChange: true, skip: !!requestId },
   );
   const heading = useRef(null);
   const showing = view.base === base && view.stage !== "list";
@@ -1071,7 +1072,15 @@ function Instructions({ base }) {
   useLayoutEffect(() => {
     service.enter(token, base);
     return () => service.leave(token);
-  }, [service, token, base]);
+  }, [service, token, base, requestId]);
+  useEffect(() => {
+    if (requestId)
+      void service.open(
+        base === moneyRequests
+          ? { moneyRequestId: requestId }
+          : { id: requestId },
+      );
+  }, [service, token, base, requestId]);
   useLayoutEffect(() => {
     service.setPage(base, params);
   }, [service, base, params]);
@@ -1091,6 +1100,8 @@ function Instructions({ base }) {
       </header>
       {showing ? (
         <Flow {...{ view, service }} />
+      ) : requestId ? (
+        <p>Request unavailable. Check the latest bank records.</p>
       ) : (
         <>
           {blocked && (

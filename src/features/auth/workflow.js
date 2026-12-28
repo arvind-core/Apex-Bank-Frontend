@@ -9,6 +9,7 @@ export function useWorkflow(session) {
   const cancel = useCallback(() => {
     active.current?.abort();
     active.current = null;
+    privateValues.current.passwordWorkflow?.dispose();
     privateValues.current = {};
   }, []);
   const restart = useCallback(() => {
@@ -77,6 +78,7 @@ export function useWorkflow(session) {
       privateValues.current[name] = value;
     },
     forget() {
+      privateValues.current.passwordWorkflow?.dispose();
       privateValues.current = {};
     },
   };

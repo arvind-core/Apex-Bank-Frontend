@@ -7,10 +7,9 @@ import { formatBankDate } from "@/shared/format";
 import {
   accountsPath,
   cardsPath,
-  loanApplicationPath,
+  pendingPath,
   issuedLoanPath,
   loanPortfolioPath,
-  debitCardPath,
   historyPath,
   statementsPath,
   transactionPath,
@@ -205,7 +204,12 @@ export function RequestsAndDues({ snapshot }) {
   return (
     <div className="customer-columns">
       <section className="customer-panel">
-        <h2>Pending requests</h2>
+        <div className="customer-section-heading">
+          <h2>Pending requests</h2>
+          <Link to={pendingPath} className="customer-link">
+            View all pending requests
+          </Link>
+        </div>
         <p className="muted">
           {pendingRequests.totalElements} pending{" "}
           {pendingRequests.totalElements === 1 ? "request" : "requests"}
@@ -214,29 +218,8 @@ export function RequestsAndDues({ snapshot }) {
           <ul className="customer-rows">
             {pendingRequests.items.map((item, index) => (
               <li key={item.requestType + (item.requestId ?? index)}>
-                {item.requestType === "MONEY_REQUEST" ||
-                item.requestType === "SCHEDULED_PAYMENT" ? (
-                  <Link
-                    className="text-link"
-                    to={
-                      item.requestType === "MONEY_REQUEST"
-                        ? moneyRequestsPath
-                        : scheduledPaymentsPath
-                    }
-                  >
-                    {item.summary}
-                  </Link>
-                ) : item.requestType === "LOAN_APPLICATION" &&
-                  loanApplicationPath(item.loanApplicationId) ? (
-                  <Link
-                    className="text-link"
-                    to={loanApplicationPath(item.loanApplicationId)}
-                  >
-                    {item.summary}
-                  </Link>
-                ) : item.requestType === "DEBIT_CARD_LIMIT" &&
-                  debitCardPath(item.cardId) ? (
-                  <Link className="text-link" to={debitCardPath(item.cardId)}>
+                {item.to ? (
+                  <Link className="text-link" to={item.to}>
                     {item.summary}
                   </Link>
                 ) : (

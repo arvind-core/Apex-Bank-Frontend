@@ -78,6 +78,17 @@ Live local integration requires the pinned backend’s direct `local` or `test` 
 
 Vitest checks the card request and response contracts, session isolation and recovery. Desktop and mobile Chromium exercise issuance, verification, servicing, pending limits, replacement, purchase receipts and paginated history against intercepted bank responses. Disclosure tests cover separate attempts, resend timing, expiry, navigation and sign-out with synthetic credentials and capture disabled. Live email delivery, postings, session enforcement and credential disclosure remain unverified.
 
+## Customer self-service
+
+- **Profile & settings** in the customer menu opens `/customer/profile`. Customers can edit their nickname and manage a static JPEG, PNG or WebP photo up to 2 MB. Legal name and address changes use `/customer/profile/changes/new` and `/customer/profile/changes/:requestId`. The bank checks branch eligibility, decides which requests are visible and applies approved changes.
+- Mobile changes replace the default phone UPI identity. The bank reports affected scheduled payments and requires consent before verification. Primary email changes verify both addresses and require a new sign-in with the User ID. `/customer/profile/preferences` covers marketing email, non-critical Telegram alerts and Telegram linking. Critical alerts remain mandatory.
+- The bell opens a preview. `/customer/notifications` and `/customer/notifications/:notificationId` support filtering and explicit read actions. A transaction UUID opens History for reference lookup. Delivery and financial status come from separate bank records.
+- `/customer/pending-requests` uses the bank’s paged snapshot for all nine request types. Closure, branch transfer, money request and scheduled payment details use `/customer/pending-requests/:requestType/:requestId` with `account-closure`, `branch-transfer`, `money-request` or `scheduled-payment`. Other entries open their own workflows. Each action checks current eligibility. The profile and dashboard expose no customer score history.
+
+For isolated integration use backend `6b9aad105e8c0955274c8422178f6fc39c6cb555`, direct `local` or `test`, `server.forward-headers-strategy=none`, synthetic customers, an isolated mailbox and the login, session, JWT and OTP switches above. Enable `CUSTOMER_PROFILE_HTTP_ENABLED` for profile and photos, and `CUSTOMER_ACCOUNT_HTTP_ENABLED` for owned accounts, pending requests and the dashboard. Mobile verification uses profile HTTP and OTP. Primary email uses `CUSTOMER_EMAIL_CHANGE_HTTP_ENABLED`, JWT and OTP. Telegram uses `TELEGRAM_LINK_HTTP_ENABLED`, profile HTTP, JWT and OTP. The inbox uses `NOTIFICATION_HTTP_ENABLED` for `apexbank.notification.http-enabled`. Photo storage, grants and provider credentials belong to the backend.
+
+Run `npm test` and `npm run test:e2e -- tests/e2e/self-service.spec.js` with the locked Chromium installation. The browser fixtures intercept banking calls, use synthetic challenges and generate a local test image. They check the Telegram link without opening it. For interrupted writes, check current bank records first. Deliberate retries retain the original key and payload in the verified SPA session. Photo and mobile recovery use a 24-hour limit, including the original mobile proof reference. Profile submissions use the bank’s 91-day retention and may return a later decision. Reload or sign-out clears private recovery material.
+
 ## Verification
 
 | Command                | Checks                                                              |

@@ -666,10 +666,34 @@ describe("definitive rejection of a verified customer identity", () => {
     ]);
   });
 
+  it("rejects generic profile writes before dispatch without revoking the session", async () => {
+    const { auth, session, request } = testStore(
+      ({ path }) => path === profile.path && rejectedIdentity,
+    );
+    await session.restore("customer");
+    expect(
+      (await session.authorizedRequest({ ...profile, method: "POST" })).error
+        .status,
+    ).toBe(403);
+    expect(
+      (
+        await session.authorizedRequest({
+          ...read,
+          path: "/auth/login",
+          method: "POST",
+        })
+      ).error.status,
+    ).toBe(403);
+    expect(auth().status).toBe("verified");
+    expect(request.mock.calls.map(([args]) => args.path)).toEqual([
+      "/auth/refresh",
+      "/auth/me",
+    ]);
+    session.dispose();
+  });
   it.each([
     [read, rejectedIdentity],
-    [{ ...profile, method: "POST" }, rejectedIdentity],
-    [{ ...read, path: "/auth/login", method: "POST" }, rejectedIdentity],
+
     [profile, fail(401, "OTP_REQUIRED")],
     [profile, fail(403, "ACCESS_DENIED")],
   ])("keeps unrelated denials local to their request", async (args, denial) => {

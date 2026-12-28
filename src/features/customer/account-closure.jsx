@@ -490,6 +490,7 @@ export function AccountClosure({
   accountReadFailed,
   fresh,
   lifecycleBusy,
+  requestId,
 }) {
   const { closure, transfer, userId, revealed } = useCustomer();
   const { accountId } = account;
@@ -502,7 +503,7 @@ export function AccountClosure({
   const [editing, setEditing] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [status, setStatus] = useState("");
-  const [selected, setSelected] = useState(null);
+  const [selected, setSelected] = useState(requestId ?? null);
   const heading = useRef(null);
   const reviewHeading = useRef(null);
   const detailHeading = useRef(null);
@@ -869,6 +870,9 @@ export function AccountClosure({
             />
           )}
           {allowCancel &&
+            (!requestId ||
+              (currentDetail?.requestId === requestId &&
+                displayedPending?.requestId === requestId)) &&
             displayedPending &&
             !["cancel", "review", "retry"].includes(view?.kind) && (
               <Button
@@ -882,7 +886,8 @@ export function AccountClosure({
                 Withdraw pending request
               </Button>
             )}
-          {pendingVerified &&
+          {!requestId &&
+            pendingVerified &&
             pendingPage.totalElements === 0 &&
             fresh &&
             !view &&

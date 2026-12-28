@@ -147,6 +147,9 @@ export function refreshLoanReads(store, userId, applicationId, accountId) {
   const tags = [
     loanTag(userId + "/applications"),
     tag("CustomerDashboard", userId),
+    tag("CustomerPendingRequests", userId),
+    tag("NotificationCount", userId),
+    tag("NotificationList", userId),
   ];
   if (applicationId) tags.push(loanTag(userId + "/" + applicationId));
   if (accountId)

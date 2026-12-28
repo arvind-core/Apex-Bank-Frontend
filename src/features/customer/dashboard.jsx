@@ -1,3 +1,4 @@
+import { useExpiry } from "./self-service-hooks";
 import { useState, useSyncExternalStore } from "react";
 import { ShieldCheck } from "lucide-react";
 import { formatBankDate } from "@/shared/format";
@@ -49,6 +50,7 @@ export function Dashboard() {
     { userId },
     { refetchOnMountOrArgChange: true },
   );
+  useExpiry(query, query.currentData?.pendingRequests?.items, "validTill");
   const snapshot =
     query.currentData?.asOf && (!query.error || isTransient(query.error.status))
       ? query.currentData

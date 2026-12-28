@@ -141,7 +141,12 @@ export async function freshHistory(store, arg, signal) {
 }
 export function refreshCredit(store, intent, result) {
   const { userId, cardId, operation, accountId } = intent;
-  const tags = [tag("CustomerDashboard", userId)];
+  const tags = [
+    tag("CustomerDashboard", userId),
+    tag("CustomerPendingRequests", userId),
+    tag("NotificationCount", userId),
+    tag("NotificationList", userId),
+  ];
   const add = (kind, id) => tags.push(creditTag({ userId, cardId, kind, id }));
   if (operation === "apply") {
     add("applications");

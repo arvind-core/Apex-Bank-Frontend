@@ -1,5 +1,38 @@
 import { isCanonicalUuid } from "@/shared/http/paths";
 
+export const profilePath = "/customer/profile";
+export const newProfileChangePath = profilePath + "/changes/new";
+export const preferencesPath = profilePath + "/preferences";
+export const notificationsPath = "/customer/notifications";
+export const pendingPath = "/customer/pending-requests";
+export const profileChangePath = (id) =>
+  isCanonicalUuid(id) ? profilePath + "/changes/" + id : null;
+export const notificationPath = (id) =>
+  isCanonicalUuid(id) ? notificationsPath + "/" + id : null;
+export const requestSegments = {
+  ACCOUNT_CLOSURE: "account-closure",
+  BRANCH_TRANSFER: "branch-transfer",
+  MONEY_REQUEST: "money-request",
+  SCHEDULED_PAYMENT: "scheduled-payment",
+};
+export const pendingDetailPath = (type, id) =>
+  Object.hasOwn(requestSegments, type) && isCanonicalUuid(id)
+    ? pendingPath + "/" + requestSegments[type] + "/" + id
+    : null;
+export function isSelfServicePath(path) {
+  if (typeof path !== "string") return false;
+  const id = path.split("/").at(-1);
+  return [
+    profilePath,
+    newProfileChangePath,
+    preferencesPath,
+    notificationsPath,
+    pendingPath,
+    profileChangePath(id),
+    notificationPath(id),
+    ...Object.keys(requestSegments).map((type) => pendingDetailPath(type, id)),
+  ].includes(path);
+}
 export const historyPath = "/customer/history";
 export const statementsPath = historyPath + "/statements";
 export const isReference = (value) =>

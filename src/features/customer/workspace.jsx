@@ -20,6 +20,9 @@ import {
   moneyRequestsPath,
   scheduledPaymentsPath,
 } from "@/shared/navigation/customer-paths";
+import { createSelfService } from "./self-service";
+import { NotificationBell } from "./notifications";
+import { pendingPath } from "@/shared/navigation/customer-paths";
 import { CustomerContext, emptyFilters } from "./workspace-context";
 import "./customer.css";
 
@@ -35,7 +38,7 @@ const customerNav = [
   { label: "History", icon: History, to: historyPath, end: false },
   { label: "Cards", icon: CreditCard, to: cardsPath, end: false },
   { label: "Loans & EMIs", icon: Landmark, to: loansPath, end: false },
-  { label: "Pending requests", icon: ListChecks },
+  { label: "Pending requests", icon: ListChecks, to: pendingPath, end: false },
 ];
 
 export function CustomerWorkspace({
@@ -52,8 +55,12 @@ export function CustomerWorkspace({
 }) {
   const store = useStore();
   const { identity } = props;
+  const [self] = useState(() =>
+    createSelfService({ store, identity, session, avatar: props.avatar }),
+  );
   useLayoutEffect(() => {
     const signal = session.verifiedWorkSignal(identity);
+    self.connect();
     opening.connect(store, identity, signal);
     lifecycle.connect(store, identity, signal);
     closure.connect(store, identity, signal);
@@ -70,6 +77,7 @@ export function CustomerWorkspace({
     payments,
     statementService,
     session,
+    self,
     store,
     transfer,
     upi,
@@ -89,6 +97,7 @@ export function CustomerWorkspace({
     <CustomerContext.Provider
       value={{
         ...selection,
+        self,
         selectFilters: (filters) =>
           setSelection(({ version }) => ({ filters, version: version + 1 })),
         revealed,
@@ -112,6 +121,7 @@ export function CustomerWorkspace({
     >
       <Workspace
         {...props}
+        notifications={<NotificationBell />}
         density="customer"
         title="Customer workspace"
         home="/customer/dashboard"

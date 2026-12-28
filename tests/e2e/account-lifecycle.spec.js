@@ -219,6 +219,7 @@ test("suspends a primary account after keyboard review and explicit confirmation
   );
   backend.handlers.set("/api/v1/customers/me", (route) =>
     route.fulfill({
+      headers: { "cache-control": "no-store" },
       json: {
         nickname: "Fixture Customer",
         profilePhoto: { available: true, url: photoPath },
@@ -227,6 +228,7 @@ test("suspends a primary account after keyboard review and explicit confirmation
   );
   backend.handlers.set(photoPath, (route) =>
     route.fulfill({
+      headers: { "cache-control": "no-store" },
       contentType: "image/jpeg",
       body: Buffer.from(jpeg, "base64"),
     }),

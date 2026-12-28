@@ -83,6 +83,52 @@
     text-align: start;
   }
 }
+.self-photo {
+  width: 96px;
+  height: 96px;
+  object-fit: cover;
+  border-radius: 50%;
+}
+.self-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 12px;
+}
+.self-filters .field,
+.self-filters .input {
+  min-width: 0;
+  max-width: 100%;
+}
+.self-bell {
+  position: relative;
+}
+.self-bell span {
+  position: absolute;
+  top: 0;
+  right: 0;
+  background: var(--primary);
+  color: var(--primary-text);
+  font-size: 0.6875rem;
+  padding: 1px 4px;
+  border-radius: 1rem;
+}
+.self-preview.menu {
+  display: grid;
+  gap: 12px;
+  width: min(23rem, calc(100vw - 24px));
+  max-height: var(--radix-popover-content-available-height);
+  overflow: auto;
+  padding: 16px;
+  overflow-wrap: anywhere;
+  z-index: 40;
+}
+.self-preview .customer-rows {
+  display: grid;
+  gap: 12px;
+}
+.self-preview .customer-rows li {
+  padding-block: 8px;
+}
 .customer-page {
   display: grid;
   gap: 24px;

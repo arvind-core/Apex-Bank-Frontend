@@ -99,7 +99,13 @@ export const {
 
 export function refreshCardReads(store, intent, result) {
   const { userId, cardId, accountId, operation } = intent;
-  const tags = [tag("CustomerCards", userId), tag("CustomerDashboard", userId)];
+  const tags = [
+    tag("CustomerCards", userId),
+    tag("CustomerDashboard", userId),
+    tag("CustomerPendingRequests", userId),
+    tag("NotificationCount", userId),
+    tag("NotificationList", userId),
+  ];
   if (cardId) tags.push(tag("CustomerCard", scoped(intent)));
   if (result?.cardId)
     tags.push(tag("CustomerCard", scoped({ userId, cardId: result.cardId })));

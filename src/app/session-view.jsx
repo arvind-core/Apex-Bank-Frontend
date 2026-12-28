@@ -74,6 +74,14 @@ export function SessionNotice({ session }) {
           : "Sign in again and start the UPI PIN action from the beginning."}
       </p>
     );
+  if (auth.emailChange)
+    return (
+      <p role="status" className="session-notice">
+        {auth.emailChange === "confirmed"
+          ? "Primary email changed. Sign in with your User ID. Your code will go to your new email."
+          : "Email change unconfirmed. Sign in with your User ID and check your profile."}
+      </p>
+    );
   if (auth.passwordChanged)
     return (
       <p role="status" className="session-notice">
@@ -122,6 +130,7 @@ export function RoleGate({ role, audience, session, children }) {
       auth.audience === audience &&
       !auth.logout &&
       !auth.passwordChanged &&
+      !auth.emailChange &&
       !auth.reauthenticate
     )
       session.returnTarget.remember(destination, role);
@@ -130,6 +139,7 @@ export function RoleGate({ role, audience, session, children }) {
     auth.audience,
     auth.logout,
     auth.passwordChanged,
+    auth.emailChange,
     auth.reauthenticate,
     auth.status,
     destination,

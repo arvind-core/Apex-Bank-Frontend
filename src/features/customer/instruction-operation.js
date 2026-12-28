@@ -33,7 +33,12 @@ import {
   recordId,
   sameRecord,
 } from "./instruction-contract";
-import { openRecord, readRecord, refreshRecords } from "./instruction-queries";
+import {
+  instructionApi,
+  openRecord,
+  readRecord,
+  refreshRecords,
+} from "./instruction-queries";
 
 const retention = 86400000;
 const verifyPath = transfers + "/verify-recipient";
@@ -381,6 +386,15 @@ export function createInstructions(session, immediateLocked) {
       ...(base === moneyRequests && { direction: "INCOMING" }),
     };
     publish({ version });
+    active.store.dispatch(
+      instructionApi.util.invalidateTags(
+        [
+          "CustomerPendingRequests",
+          "NotificationCount",
+          "NotificationList",
+        ].map((type) => ({ type, id: active.userId })),
+      ),
+    );
     const [list, details] = await Promise.all([
       refreshRecords(active, base, params, version),
       body
@@ -506,9 +520,10 @@ export function createInstructions(session, immediateLocked) {
     publish({
       stage: "detail",
       record,
-      error: sameRecord(record, item)
-        ? null
-        : "The bank updated these details. Review the current record.",
+      error:
+        !item.end || sameRecord(record, item)
+          ? null
+          : "The bank updated these details. Review the current record.",
     });
     if (
       !currentRecord(record) &&
@@ -961,6 +976,14 @@ export function createInstructions(session, immediateLocked) {
     close,
     create,
     open,
+    mappingChanged() {
+      if (
+        !locked() &&
+        intent &&
+        ["schedule", "request", "accept"].includes(intent.kind)
+      )
+        clear({ error: changed, version: get().version + 1 });
+    },
     resolve,
     verify,
     review,
