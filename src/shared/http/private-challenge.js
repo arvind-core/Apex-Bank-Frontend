@@ -1,5 +1,4 @@
 import {
-  privateChallenge,
   selfWrite,
   mobile,
   email,
@@ -7,6 +6,12 @@ import {
   idPath,
   count,
 } from "./self-service";
+import {
+  passwordSpec,
+  passwordPath,
+  passwordVerifyPath,
+} from "./password-change";
+import { apiError } from "./errors";
 import { utc, instantKey, instantMs } from "./history-paths";
 import { uuid } from "./payment-paths";
 import { codeSchema, maxCodeLength } from "@/shared/verification/email-code";
@@ -18,20 +23,33 @@ export function permitted(args, owner) {
   const permit = permits.get(args);
   return (
     !!permit &&
+    !permit.owner.aborted &&
     (!owner || owner === permit.owner) &&
     permit.guard() &&
     permit.payload === JSON.stringify({ ...args, signal: undefined })
   );
 }
-export function sendPrivate(args, owner, guard, send) {
+export function takePermit(args) {
+  if (!permitted(args)) return null;
+  const permit = permits.get(args);
+  permits.delete(args);
+  return {
+    source: permit.source,
+    previous: permit.previous,
+    step: permit.step,
+    kind: permit.kind,
+  };
+}
+function sendPrivate(args, owner, guard, send, evidence) {
   const copy = { ...args };
-  if (!selfWrite(copy) || !privateChallenge(copy) || !guard()) return null;
+  if (!guard()) return null;
   permits.set(copy, {
     owner,
+    ...evidence,
     guard,
     payload: JSON.stringify({ ...copy, signal: undefined }),
   });
-  return send(copy);
+  return Promise.resolve(send(copy)).finally(() => permits.delete(copy));
 }
 export const sample = () => ({ wall: Date.now(), mono: monotonic() });
 export function live(end, now = sample()) {
@@ -59,11 +77,15 @@ const statuses = {
   email: "VERIFICATION_REQUIRED",
   link: "SECOND_FACTOR_REQUIRED",
   unlink: "SECOND_FACTOR_REQUIRED",
+  password: "SECOND_FACTOR_REQUIRED",
+  employee: "SECOND_FACTOR_REQUIRED",
 };
 const purpose = {
   email: "CUSTOMER_EMAIL_CHANGE_CURRENT",
   link: "TELEGRAM_LINK",
   unlink: "TELEGRAM_UNLINK",
+  password: "CHANGE_PASSWORD",
+  employee: "EMPLOYEE_CHANGE_PASSWORD",
 };
 export function readStage(result, kind, step, previous, started) {
   const start = step === "start" || step === "mobileResend";
@@ -74,7 +96,8 @@ export function readStage(result, kind, step, previous, started) {
   if (
     result?.status !== (start ? 202 : 200) ||
     (!start && !resend && (transition ? !advanced : !proof)) ||
-    (start && proof && kind !== "email")
+    (start && proof && kind !== "email" && kind !== "employee") ||
+    (resend && proof)
   )
     return null;
   const status = start
@@ -91,7 +114,8 @@ export function readStage(result, kind, step, previous, started) {
   const schema = (proof ? verified : pending).extend({
     status: z.literal(proof ? "VERIFIED" : status),
     ...(step === "verify" &&
-      kind !== "mobile" && { purpose: z.literal(expectedPurpose) }),
+      kind !== "mobile" &&
+      kind !== "employee" && { purpose: z.literal(expectedPurpose) }),
     ...(resend && { resendOutcome: z.enum(["REUSED", "REQUESTED"]) }),
     ...(start &&
       kind === "mobile" && {
@@ -107,6 +131,9 @@ export function readStage(result, kind, step, previous, started) {
       ? data.challengeId === previous.id
       : data.challengeId !== previous.id) ||
       instantKey(data.serverTime) < instantKey(previous.serverTime) ||
+      (previous.proof &&
+        (!proof ||
+          instantKey(data.expiresAt) !== instantKey(previous.expiresAt))) ||
       (!proof &&
         !transition &&
         (data.codeLength !== previous.length ||
@@ -116,6 +143,12 @@ export function readStage(result, kind, step, previous, started) {
   if (
     proof &&
     instantKey(data.expiresAt) !== instantKey(data.consumptionExpiresAt)
+  )
+    return null;
+  if (
+    previous &&
+    proof &&
+    instantKey(data.serverTime) >= instantKey(previous.expiresAt)
   )
     return null;
   const end = deadline(
@@ -142,7 +175,7 @@ export function readStage(result, kind, step, previous, started) {
     length: data.codeLength,
     wait,
     end:
-      previous && !transition && !proof
+      previous && !transition && (!proof || previous.proof)
         ? {
             wall: Math.min(previous.end.wall, end.wall),
             mono: Math.min(previous.end.mono, end.mono),
@@ -152,7 +185,7 @@ export function readStage(result, kind, step, previous, started) {
     affected: data.affectedScheduledPaymentCount,
   };
 }
-export function stageRequest(kind, stage, proposal, headers, code) {
+function stageRequest(kind, stage, proposal, headers, code) {
   if (!stage || stage.proof || !live(stage.end)) return null;
   const resend = code === undefined;
   if (
@@ -178,7 +211,7 @@ export function stageRequest(kind, stage, proposal, headers, code) {
     ...(resend ? {} : { body: { code } }),
   };
 }
-export function completionRequest(kind, stage, proposal, headers) {
+function completionRequest(kind, stage, proposal, headers) {
   if (!stage?.proof) return null;
   const proof = { verificationChallengeId: stage.id };
   if (kind === "email")
@@ -198,5 +231,128 @@ export function completionRequest(kind, stage, proposal, headers) {
     method: "POST",
     path: telegram + (kind === "unlink" ? "/unlink" : ""),
     body: proof,
+  };
+}
+
+// A channel derives every challenge URL from an accepted response. Callers
+// cannot supply a stage, purpose, or proof to the permit issuer.
+export function createChallengeChannel({
+  kind,
+  owner,
+  proposal,
+  headers,
+  send,
+}) {
+  const password = kind === "password" || kind === "employee";
+  const audience = kind === "employee" ? "employee" : "customer";
+  const path = password
+    ? passwordPath(audience)
+    : kind === "email"
+      ? email + "/change"
+      : kind === "mobile"
+        ? mobile + "/challenges"
+        : telegram + (kind === "unlink" ? "/unlink" : "");
+  const start = {
+    path,
+    method: "POST",
+    body: proposal,
+    ...(headers && { headers }),
+  };
+  const source = {};
+  let stage,
+    previousResponse,
+    closed = false;
+  function close() {
+    closed = true;
+    stage = undefined;
+    previousResponse = undefined;
+    owner.removeEventListener("abort", close);
+  }
+  owner.addEventListener("abort", close, { once: true });
+  function matches(spec) {
+    if (closed || owner.aborted || !stage || !live(stage.end)) return false;
+    if (spec.step === "verify")
+      return (
+        !stage.proof &&
+        spec.id === stage.id &&
+        codeSchema(stage.length).safeParse(spec.body).success
+      );
+    return (
+      spec.step === "complete" &&
+      stage.proof &&
+      spec.body.verificationChallengeId === stage.id &&
+      spec.body.currentPassword === proposal.currentPassword &&
+      spec.body.newPassword === proposal.newPassword
+    );
+  }
+  async function run(step, code, guard) {
+    const previous = stage;
+    const final = step === "complete";
+    const valid = () =>
+      !closed &&
+      !owner.aborted &&
+      stage === previous &&
+      (!password || !previous || live(previous.end)) &&
+      guard();
+    if (
+      !valid() ||
+      (step === "verify" && code === undefined) ||
+      (step !== "verify" && code !== undefined)
+    )
+      return null;
+    let args;
+    if (step === "start") args = start;
+    else if (password) {
+      if (!stage || !live(stage.end)) return null;
+      if (final && stage.proof)
+        args = {
+          method: "POST",
+          path,
+          body: { ...proposal, verificationChallengeId: stage.id },
+        };
+      if (
+        step === "verify" &&
+        !stage.proof &&
+        codeSchema(stage.length).safeParse({ code }).success
+      )
+        args = {
+          method: "POST",
+          path: passwordVerifyPath(audience, stage.id),
+          body: { code },
+        };
+    } else
+      args = final
+        ? completionRequest(kind, stage, proposal, headers)
+        : stageRequest(kind, stage, proposal, headers, code);
+    if (!args || !(password ? passwordSpec(audience, args) : selfWrite(args)))
+      return null;
+    const started = sample();
+    const result = await sendPrivate(args, owner, valid, send, {
+      source,
+      previous: previousResponse,
+      kind,
+      step,
+    });
+    if (!result || final || result.error) return result;
+    if (!valid()) return { error: apiError("CANCELLED"), restart: true };
+    const next = readStage(
+      result,
+      kind,
+      step === "resend" && kind === "mobile" ? "mobileResend" : step,
+      previous,
+      started,
+    );
+    if (!next) return { error: apiError("INVALID_RESPONSE") };
+    stage = next;
+    previousResponse = result;
+    return password ? result : { stage: structuredClone(stage) };
+  }
+  return {
+    run,
+    close,
+    matches,
+    get end() {
+      return stage?.end;
+    },
   };
 }

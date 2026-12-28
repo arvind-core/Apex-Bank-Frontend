@@ -160,14 +160,15 @@ test("profile menu, nickname, private photo upload and removal", async ({
     buffer: Buffer.from(jpeg, "base64"),
   };
   await field(page, "Upload photo").setInputFiles(file);
-  await button(page, "Upload photo").click();
+  await button(page.getByRole("dialog"), "Upload photo").click();
   await expect(button(page, "Profile").locator("img")).toHaveAttribute(
     "src",
     /^blob:/,
   );
   await field(page, "Replace photo").setInputFiles(file);
-  await button(page, "Replace photo").click();
+  await button(page.getByRole("dialog"), "Replace photo").click();
   await expect.poll(() => writes.length).toBe(3);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await button(page, "Remove photo").click();
   await page
     .getByRole("dialog")

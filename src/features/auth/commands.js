@@ -44,6 +44,7 @@ export function createAuthCommands(request, session) {
         signal,
       ),
     resend(audience, flow, id, signal) {
+      if (flow === "change") return unexpected();
       const base = employee(audience)
         ? root(audience) +
           (flow === "login" ? "/challenges" : "/recovery/challenges")

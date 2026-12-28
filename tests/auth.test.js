@@ -18,6 +18,29 @@ const id = "55555555-5555-4555-8555-555555555555";
 const code = "001234";
 const ok = (data, status = 200) => ({ status, data });
 const error = (status, value) => ({ error: apiError(status, { code: value }) });
+function passwordStage(
+  audience,
+  verified = false,
+  status = verified ? 200 : 202,
+) {
+  const serverTime = "2026-12-15T09:00:00Z";
+  const expiresAt = verified ? "2026-12-15T09:01:00Z" : "2026-12-15T09:05:00Z";
+  return ok(
+    {
+      status: verified ? "VERIFIED" : "SECOND_FACTOR_REQUIRED",
+      challengeId: id,
+      serverTime,
+      expiresAt,
+      ...(verified
+        ? {
+            consumptionExpiresAt: expiresAt,
+            ...(audience === "customer" && { purpose: "CHANGE_PASSWORD" }),
+          }
+        : { codeLength: 6, resendAvailableAt: serverTime }),
+    },
+    status,
+  );
+}
 const handoff = ({ userId, role }) =>
   ok({ ...access(), status: "AUTHENTICATED", user: { userId, role } });
 
@@ -27,10 +50,17 @@ describe("authentication wire contracts", () => {
     async (audience) => {
       const identity = audience === "employee" ? manager : customer;
       const root = audience === "employee" ? "/auth/employee" : "/auth";
-      const request = vi.fn(async (args) => {
+      const request = vi.fn(async (args, token) => {
         if (args.path === "/auth/me") return ok(identity);
         if (args.path.endsWith("/verify-second-factor"))
           return handoff(identity);
+        if (
+          args.path.endsWith("/change-password") &&
+          !args.body.verificationChallengeId
+        )
+          return passwordStage(audience);
+        if (token && args.path.endsWith("/verify"))
+          return passwordStage(audience, true);
         return ok(null, 204);
       });
       const tabs = memoryTabs();
@@ -400,12 +430,18 @@ function passwordSession(identity = customer, intercept) {
     if (args.path === "/auth/me") return ok(identity);
     if (args.path === change && args.body.verificationChallengeId)
       return ok(null, 204);
-    if (args.path === change || args.path === verify) return ok({}, 202);
+    if (args.path === change) return passwordStage(audience);
+    if (args.path === verify) return passwordStage(audience, true);
     return ok(null, 204);
   });
   const { session, store } = createBankStore({ tabs, request, now: () => now });
   const commands = createAuthCommands(session.publicRequest, session);
   const begin = (signal) => commands.change(audience, changePasswords, signal);
+  const verifyIssued = () => commands.verify(audience, "change", id, code);
+  const prepare = async () => {
+    await begin();
+    await verifyIssued();
+  };
   const finish = (signal) =>
     commands.finishChange(audience, changePasswords, id, signal);
   return {
@@ -420,6 +456,8 @@ function passwordSession(identity = customer, intercept) {
     verify,
     begin,
     finish,
+    prepare,
+    verifyIssued,
     advance: (ms = tokenLifetime) => {
       now += ms;
     },
@@ -429,27 +467,46 @@ function passwordSession(identity = customer, intercept) {
 
 describe("password-change credential preflight", () => {
   it.each([customer, manager, admin])(
-    "renews before every expired $role action with only one POST per action",
+    "renews expired $role credentials before initiation and requires a fresh attempt for stale stages",
     async (identity) => {
-      const f = passwordSession(identity);
+      const f = passwordSession(identity, ({ path, body }, token) => {
+        if (
+          identity !== customer &&
+          token === "test-token-5" &&
+          path === f.change &&
+          !body.verificationChallengeId
+        )
+          return passwordStage(f.audience, true, 202);
+      });
       await f.session.restore(f.audience);
-      for (const action of [
-        f.begin,
-        f.begin, // Repeat initiation is resend.
-        () => f.commands.verify(f.audience, "change", id, code),
-        f.finish,
-      ]) {
-        f.advance();
-        await action();
+      f.advance();
+      await f.begin();
+      f.advance();
+      await f.begin();
+      f.advance();
+      expect(await f.verifyIssued()).toMatchObject({ restart: true });
+      await f.begin();
+      await f.verifyIssued();
+      f.advance();
+      if (identity === customer) {
+        expect(await f.finish()).toMatchObject({ restart: true });
+        await f.prepare();
       }
+      await f.finish();
       const calls = f.calls().slice(2);
-      expect(calls).toEqual(
-        [f.change, f.change, f.verify, f.change].flatMap((path, index) => [
+      expect(calls).toEqual([
+        ...[2, 3, 4].flatMap((index) => [
           [f.refresh, undefined],
-          ["/auth/me", `test-token-${index + 2}`],
-          [path, `test-token-${index + 2}`],
+          ["/auth/me", "test-token-" + index],
+          [f.change, "test-token-" + index],
         ]),
-      );
+        [f.verify, "test-token-4"],
+        [f.refresh, undefined],
+        ["/auth/me", "test-token-5"],
+        [f.change, "test-token-5"],
+        ...(identity === customer ? [[f.verify, "test-token-5"]] : []),
+        [f.change, "test-token-5"],
+      ]);
       expect(
         f.request.mock.calls
           .filter(([{ path }]) => [f.refresh, "/auth/me"].includes(path))
@@ -532,9 +589,16 @@ describe("password-change credential preflight", () => {
           return ok(verified);
       });
       await f.session.restore(f.audience);
+      await f.prepare();
+      const before = f.calls().length;
       f.advance();
       expect((await f.finish()).error.status).toBe("CANCELLED");
-      expect(f.calls().some(([path]) => path === f.change)).toBe(false);
+      expect(
+        f
+          .calls()
+          .slice(before)
+          .some(([path]) => path === f.change),
+      ).toBe(false);
       expect(f.store.getState().auth).toMatchObject(state);
     },
   );
@@ -566,6 +630,7 @@ describe("password-change credential preflight", () => {
     const hold = deferred();
     const f = passwordSession(admin);
     await f.session.restore(f.audience);
+    await f.prepare();
     const lock = f.tabs.lock(() => hold.promise);
     const write = f.finish();
     f.advance();
@@ -577,19 +642,23 @@ describe("password-change credential preflight", () => {
       audience: "employee",
       reauthenticate: "expired",
     });
-    expect(f.calls()).toHaveLength(2);
+    expect(f.calls().slice(2)).toEqual([
+      [f.change, "test-token-1"],
+      [f.verify, "test-token-1"],
+    ]);
   });
 
   it("observes a dispatched completion after the caller cancels", async () => {
     const started = deferred();
     const response = deferred();
     const f = passwordSession(admin, (args) => {
-      if (args.path === f.change) {
+      if (args.path === f.change && args.body.verificationChallengeId) {
         started.resolve(args.signal);
         return response.promise;
       }
     });
     await f.session.restore(f.audience);
+    await f.prepare();
     const controller = new AbortController();
     const write = f.finish(controller.signal);
     const requestSignal = await started.promise;
@@ -606,13 +675,18 @@ describe("password-change credential preflight", () => {
 
   it("drops a delayed invalid bearer from a superseded credential without clearing the newer session", async () => {
     const delayed = deferred();
-    const f = passwordSession(admin, ({ path }) => {
+    const f = passwordSession(admin, ({ path }, token) => {
+      if (path === "/test-read" && token === "test-token-1")
+        return rejectedBearer;
       if (path === f.change) return delayed.promise;
     });
     await f.session.restore(f.audience);
     const old = f.begin();
     f.advance();
-    await f.commands.verify(f.audience, "change", id, code);
+    await f.session.authorizedRequest({
+      path: "/test-read",
+      replay: "safe-read",
+    });
     delayed.resolve(rejectedBearer);
     expect(await old).toMatchObject({
       restart: true,
@@ -684,11 +758,15 @@ describe("password-change credential preflight", () => {
         path === f.verify ? failure : undefined,
       );
       await f.session.restore(f.audience);
+      await f.begin();
       expect(await f.commands.verify(f.audience, "change", id, code)).toEqual(
         failure,
       );
       expect(f.store.getState().auth.status).toBe("verified");
-      expect(f.calls().slice(2)).toEqual([[f.verify, "test-token-1"]]);
+      expect(f.calls().slice(2)).toEqual([
+        [f.change, "test-token-1"],
+        [f.verify, "test-token-1"],
+      ]);
     },
   );
 });

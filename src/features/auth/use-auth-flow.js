@@ -25,7 +25,10 @@ const purposes = {
 export function useAuthFlow({ flow, audience, session, registrationErrors }) {
   const { view, update, restart, expire, run, privateValues, put, forget } =
     useWorkflow(session);
-  const commands = createAuthCommands(session.publicRequest, session);
+  const commands = createAuthCommands(
+    session.publicRequest,
+    privateValues.current.passwordWorkflow ?? session,
+  );
   const employee = audience === "employee";
   const { challenge, retryAt = 0 } = view;
   const deadline = view.proof
@@ -49,7 +52,7 @@ export function useAuthFlow({ flow, audience, session, registrationErrors }) {
       return;
     }
     const issue = result?.error ? result : unexpected();
-    if (flow === "change" && ended(issue)) put("passwords", undefined);
+    if (flow === "change" && ended(issue)) forget();
     set({
       error: describeError(issue, phase),
       retryAt: issue.retryAt ?? 0,
@@ -132,7 +135,16 @@ export function useAuthFlow({ flow, audience, session, registrationErrors }) {
             ...(uncertain(result) && { step: "uncertain" }),
           });
       } else if (flow === "change") {
-        const result = await commands.change(audience, values, signal);
+        const workflow = session.passwordWorkflow?.();
+        if (workflow) {
+          privateValues.current.passwordWorkflow?.dispose();
+          put("passwordWorkflow", workflow);
+        }
+        const result = await (
+          workflow
+            ? createAuthCommands(session.publicRequest, workflow)
+            : commands
+        ).change(audience, values, signal);
         if (signal.aborted) return;
         const { currentPassword, newPassword } = values;
         acceptPasswordChallenge(result, { currentPassword, newPassword }, set);
@@ -262,6 +274,7 @@ export function useAuthFlow({ flow, audience, session, registrationErrors }) {
             proof: true,
           });
       if (!proof) {
+        if (flow === "change" && uncertain(result)) forget();
         fail(result, set, "code", {
           rotation: view.rotation + 1,
           ...((!result.error || uncertain(result)) && { step: "uncertain" }),

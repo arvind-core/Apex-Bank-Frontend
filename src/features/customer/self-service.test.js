@@ -1,3 +1,4 @@
+import axios from "axios";
 import { it, expect, vi, describe } from "vitest";
 import { access, customer, memoryTabs } from "../../../tests/fixtures";
 import { accountId } from "../../../tests/customer-data";
@@ -383,6 +384,26 @@ describe("customer self-service contracts", () => {
 function responseStage(data, status = 200) {
   return { data, status };
 }
+it("blocks an unissued password challenge before the actual Axios adapter", async () => {
+  const adapter = vi.fn(async ({ url }) =>
+    response(url.endsWith("/refresh") ? access() : customer),
+  );
+  const request = createTransport(axios.create({ adapter }));
+  const { session, store } = createBankStore({ request, tabs: memoryTabs() });
+  await session.restore("customer");
+  expect(store.getState().auth.status).toBe("verified");
+  const path = "/auth/challenges/" + id + "/verify";
+  await session.passwordChangeRequest(
+    "customer",
+    { path, body: { code: "001234" } },
+    new AbortController().signal,
+  );
+  expect(adapter.mock.calls.map(([config]) => config.url)).toEqual([
+    "/api/v1/auth/refresh",
+    "/api/v1/auth/me",
+  ]);
+  session.dispose();
+});
 it("preserves customer-only transport on a renewed protected read", async () => {
   const request = vi.fn(async ({ path }, token) => {
     if (path === "/auth/me") return responseStage(customer);

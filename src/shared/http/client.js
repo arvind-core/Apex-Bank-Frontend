@@ -41,7 +41,8 @@ import {
   pending,
   privateChallenge,
 } from "./self-service";
-import { permitted } from "./private-challenge";
+import { isPasswordPath, passwordSpec } from "./password-change";
+import { permitted, takePermit } from "./private-challenge";
 import { apiPrefix, photoPath } from "./paths";
 import { isUpiApiPath, upisPath } from "./upi-paths";
 import {
@@ -57,6 +58,7 @@ import {
 } from "./payment-paths";
 import { parseReceipt, parseAcceptance } from "./payment-receipt";
 const identityPath = "/auth/me";
+const passwordStatus = { start: 202, verify: 200, complete: 204 };
 const cookiePath = /^\/auth\/(?:employee\/)?(?:logout|refresh)$/;
 const jsonMediaType = /^application\/(?:json|[\w.+-]+\+json)(?:\s*;|$)/i;
 
@@ -223,6 +225,8 @@ export function createTransport(
     timeout: 12_000,
   }),
 ) {
+  // Only replies observed by this transport can authorize a later stage.
+  const issued = new WeakMap();
   return async function request(input, credential, role) {
     const {
       path,
@@ -257,6 +261,34 @@ export function createTransport(
     const upi = isUpiApiPath(path);
     const payment = isPaymentApi(path);
     const args = { path, method, body, params, headers, responseMedia };
+    const password = isPasswordPath(path);
+    const audience =
+      role === "CUSTOMER"
+        ? "customer"
+        : ["MANAGER", "ADMIN"].includes(role)
+          ? "employee"
+          : null;
+    const passwordWrite =
+      password && passwordSpec(audience, { path, method, body });
+    if (
+      password &&
+      (!credential ||
+        !passwordWrite ||
+        params !== undefined ||
+        headers !== undefined ||
+        responseMedia !== undefined ||
+        !permitted(input))
+    )
+      throw new TypeError("Invalid password change request");
+    if (
+      credential &&
+      !session &&
+      /^\/auth\//i.test(path) &&
+      !password &&
+      !isSharedChallenge(path) &&
+      path !== identityPath
+    )
+      throw new TypeError("Invalid authenticated route");
     const self =
       !jpeg &&
       (isSelfService(path) || (isSharedChallenge(path) && !!credential));
@@ -306,7 +338,10 @@ export function createTransport(
     } else if (credential) {
       requestHeaders.set("Authorization", `Bearer ${credential}`, true);
     }
-    if ((upi || payment || history || card || loan || self) && method !== "GET")
+    if (
+      (upi || payment || history || card || loan || self || password) &&
+      method !== "GET"
+    )
       requestHeaders.set(
         "Content-Type",
         body === undefined || body instanceof FormData
@@ -314,7 +349,8 @@ export function createTransport(
           : "application/json",
         true,
       );
-    if (card || loan || self) requestHeaders.set("Accept", "application/json");
+    if (card || loan || self || password)
+      requestHeaders.set("Accept", "application/json");
     if (file)
       requestHeaders.set(
         "Accept",
@@ -322,14 +358,32 @@ export function createTransport(
       );
     if (jpeg) requestHeaders.set("Accept", "image/jpeg");
     try {
-      if (self && privateChallenge(args) && !permitted(input))
+      const permit = takePermit(input);
+      if ((password || (self && privateChallenge(args))) && !permit)
         return { error: apiError("CANCELLED"), notDispatched: true };
+      if (permit && permit.step !== "start") {
+        const previous = issued.get(permit.previous);
+        if (
+          !previous ||
+          previous.source !== permit.source ||
+          previous.role !== role ||
+          (previous.credential !== credential && permit.kind !== "mobile")
+        )
+          return { error: apiError("CANCELLED"), notDispatched: true };
+      }
       const response = await instance.request({
         url: apiPrefix + path,
         method,
         params,
         responseType: jpeg || file ? "blob" : "text",
-        ...((jpeg || upi || payment || history || card || loan || self) && {
+        ...((jpeg ||
+          upi ||
+          payment ||
+          history ||
+          card ||
+          loan ||
+          self ||
+          password) && {
           fetchOptions: { redirect: "error", cache: "no-store" },
         }),
         validateStatus: () => true,
@@ -361,14 +415,16 @@ export function createTransport(
       });
       const { status } = response;
       if (
-        (self || (jpeg && role === "CUSTOMER")) &&
+        (self || password || (jpeg && role === "CUSTOMER")) &&
         status >= 200 &&
         status < 300 &&
         (!/(?:^|,)\s*no-store\s*(?:,|$)/i.test(
           response.headers["cache-control"] ?? "",
         ) ||
-          (self &&
-            (!expectedStatus(args).includes(status) ||
+          ((self || password) &&
+            ((password
+              ? passwordStatus[passwordWrite.step] !== status
+              : !expectedStatus(args).includes(status)) ||
               (status === 204 && response.data !== "") ||
               (status !== 204 &&
                 !/^application\/json(?:\s*;|$)/i.test(
@@ -476,25 +532,31 @@ export function createTransport(
           return { error: apiError("INVALID_RESPONSE") };
       }
       if (status >= 200 && status < 300) {
-        return json === undefined
-          ? { error: apiError("INVALID_RESPONSE") }
-          : {
-              data: json,
-              status,
-              pending: status === 202,
-              ...((credit || loan) &&
-                response.headers.location && {
-                  location: response.headers.location,
-                }),
-              ...(response.headers.date && {
-                serverDate: response.headers.date,
-              }),
-            };
+        if (json === undefined) return { error: apiError("INVALID_RESPONSE") };
+        const result = {
+          data: json,
+          status,
+          pending: status === 202,
+          ...((credit || loan) &&
+            response.headers.location && {
+              location: response.headers.location,
+            }),
+          ...(response.headers.date && {
+            serverDate: response.headers.date,
+          }),
+        };
+        if (permit && permit.step !== "complete") {
+          // A caller holding the reply cannot substitute a different challenge.
+          Object.freeze(json);
+          Object.freeze(result);
+          issued.set(result, { source: permit.source, role, credential });
+        }
+        return result;
       }
       return {
         error: apiError(
           status,
-          self
+          self || password
             ? {
                 code: json?.code,
                 ...(path.startsWith(mobile) &&
@@ -516,7 +578,7 @@ export function createTransport(
             : payment || history || card || loan
               ? { code: json?.code }
               : json,
-          self || payment || history || card || loan
+          self || password || payment || history || card || loan
             ? undefined
             : response.headers,
         ),
@@ -527,7 +589,7 @@ export function createTransport(
             response.headers["www-authenticate"] ?? "",
           ),
         retryAt:
-          self || history || card || loan
+          self || password || history || card || loan
             ? historyRetry(response, card || loan ? undefined : json, path)
             : retryTime(
                 response.headers["retry-after"],

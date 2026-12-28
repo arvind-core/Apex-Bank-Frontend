@@ -529,6 +529,18 @@ test("logout invalidates another tab through storage when BroadcastChannel is un
   ).toBeVisible();
 });
 
+function passwordProof(purpose, now = Date.now()) {
+  const expiresAt = new Date(now + 60000).toISOString();
+  return {
+    status: "VERIFIED",
+    challengeId,
+    expiresAt,
+    serverTime: new Date(now).toISOString(),
+    consumptionExpiresAt: expiresAt,
+    ...(purpose && { purpose }),
+  };
+}
+const privateHeaders = { "cache-control": "no-store" };
 test("registers with a retryable completion, signs in, changes password and signs out", async ({
   page,
   backend,
@@ -552,11 +564,9 @@ test("registers with a retryable completion, signs in, changes password and sign
   backend.handlers.set(verifiedProof, (route) =>
     route.fulfill({
       headers: { "cache-control": "no-store" },
-      json: proof(
-        route.request().headers().authorization
-          ? "CHANGE_PASSWORD"
-          : "REGISTER_CUSTOMER",
-      ),
+      json: route.request().headers().authorization
+        ? passwordProof("CHANGE_PASSWORD")
+        : proof("REGISTER_CUSTOMER"),
     }),
   );
   backend.handlers.set(finishPath, (route) =>
@@ -566,8 +576,12 @@ test("registers with a retryable completion, signs in, changes password and sign
   );
   backend.handlers.set(change, (route) =>
     route.request().postDataJSON().verificationChallengeId
-      ? route.fulfill({ status: 204 })
-      : route.fulfill({ status: 202, json: pending("SECOND_FACTOR_REQUIRED") }),
+      ? route.fulfill({ status: 204, headers: privateHeaders })
+      : route.fulfill({
+          status: 202,
+          headers: privateHeaders,
+          json: pending("SECOND_FACTOR_REQUIRED"),
+        }),
   );
   await page.goto("/register");
   await accessibility(page);
@@ -668,6 +682,10 @@ test("registers with a retryable completion, signs in, changes password and sign
     .getByRole("button", { name: "Continue to email verification" })
     .click();
   await typeCode(page);
+  await expect(
+    page.getByRole("heading", { name: "Confirm password change" }),
+  ).toBeVisible();
+  expect(backend.calls.filter(({ path }) => path === change)).toHaveLength(1);
   await page.getByRole("button", { name: "Change password" }).click();
   await expect(page).toHaveURL("/login");
   await expect(page.getByRole("status")).toContainText("Password changed");
@@ -893,12 +911,19 @@ test("recovers the guarded employee Security destination and changes the employe
   );
   const change = api + "/auth/employee/change-password";
   const verify = change + "/" + challengeId + "/verify";
+  const issued = pending("SECOND_FACTOR_REQUIRED");
   backend.handlers.set(change, (route) =>
     route.request().postDataJSON().verificationChallengeId
-      ? route.fulfill({ status: 204 })
-      : route.fulfill({ status: 202, json: pending("SECOND_FACTOR_REQUIRED") }),
+      ? route.fulfill({ status: 204, headers: privateHeaders })
+      : route.fulfill({
+          status: 202,
+          headers: privateHeaders,
+          json: { ...issued, serverTime: new Date().toISOString() },
+        }),
   );
-  backend.handlers.set(verify, (route) => route.fulfill({ json: proof() }));
+  backend.handlers.set(verify, (route) =>
+    route.fulfill({ headers: privateHeaders, json: passwordProof() }),
+  );
   await page.goto("/manager/security");
   await expect(
     page.getByRole("heading", { name: "Employee sign in" }),
@@ -921,6 +946,10 @@ test("recovers the guarded employee Security destination and changes the employe
     "Code request processed",
   );
   await typeCode(page);
+  await expect(
+    page.getByRole("heading", { name: "Confirm password change" }),
+  ).toBeVisible();
+  expect(backend.calls.filter(({ path }) => path === change)).toHaveLength(2);
   await page
     .getByRole("button", { name: "Change password", exact: true })
     .click();
@@ -1036,8 +1065,8 @@ test("resumes an already verified Admin password change and renews expired crede
   };
   let time = Date.now();
   let rotations = 0;
-  const advance = async () => {
-    time += 300_000;
+  const advance = async (delay = 300_000) => {
+    time += delay;
     await page.clock.setFixedTime(time);
   };
   await page.clock.setFixedTime(time);
@@ -1045,28 +1074,38 @@ test("resumes an already verified Admin password change and renews expired crede
     route.fulfill({
       json: {
         ...sessionToken(++rotations),
-        expiresAt: new Date(time + 300_000).toISOString(),
+        expiresAt: new Date(
+          time + (rotations === 2 ? 30_000 : 300_000),
+        ).toISOString(),
       },
     }),
   );
   backend.handlers.set(me, (route) => route.fulfill({ json: identity.ADMIN }));
   let submissions = 0;
+  const issued = () => ({
+    ...pending("SECOND_FACTOR_REQUIRED"),
+    serverTime: new Date(time).toISOString(),
+    expiresAt: new Date(time + 300000).toISOString(),
+    resendAvailableAt: new Date(time).toISOString(),
+  });
+  let verifiedProof;
   backend.handlers.set(change, (route) => {
     if (route.request().postDataJSON().verificationChallengeId)
-      return route.fulfill({ status: 204 });
+      return route.fulfill({ status: 204, headers: privateHeaders });
     return route.fulfill({
       status: 202,
+      headers: privateHeaders,
       json:
         ++submissions === 1
-          ? pending("SECOND_FACTOR_REQUIRED")
-          : {
-              ...proof(),
-              consumptionExpiresAt: new Date(Date.now() + 60_000).toISOString(),
-            },
+          ? issued()
+          : { ...verifiedProof, serverTime: new Date(time).toISOString() },
     });
   });
   backend.handlers.set(change + "/" + challengeId + "/verify", (route) =>
-    route.fulfill({ json: proof() }),
+    route.fulfill({
+      headers: privateHeaders,
+      json: (verifiedProof = passwordProof(undefined, time)),
+    }),
   );
 
   await page.goto("/admin/security");
@@ -1097,7 +1136,7 @@ test("resumes an already verified Admin password change and renews expired crede
         path === change && JSON.parse(body).verificationChallengeId,
     );
   expect(completions()).toHaveLength(0);
-  await advance();
+  await advance(30_000);
   await page
     .getByRole("button", { name: "Change password", exact: true })
     .click();
@@ -1133,6 +1172,7 @@ test("resumes an already verified Admin password change and renews expired crede
     [employeeRefresh, undefined],
     [me, "Bearer test-bearer-3"],
     [change, "Bearer test-bearer-3"],
+    [change, "Bearer test-bearer-3"],
   ]);
   ordered.filter(({ path }) => path === employeeRefresh).forEach(cookieCall);
   expect(
@@ -1140,6 +1180,68 @@ test("resumes an already verified Admin password change and renews expired crede
       .filter(({ path }) => path === me)
       .every(({ body }) => body === null),
   ).toBe(true);
+});
+
+test("customer password change retries an invalid code and discards confirmation on navigation", async ({
+  page,
+  backend,
+}) => {
+  verified(backend, "CUSTOMER");
+  const change = api + "/auth/change-password";
+  const verify = api + "/auth/challenges/" + challengeId + "/verify";
+  backend.handlers.set(change, (route) =>
+    route.fulfill({
+      status: 202,
+      headers: privateHeaders,
+      json: pending("SECOND_FACTOR_REQUIRED"),
+    }),
+  );
+  backend.handlers.set(verify, (route) =>
+    route.request().postDataJSON().code === digits
+      ? route.fulfill({
+          headers: privateHeaders,
+          json: passwordProof("CHANGE_PASSWORD"),
+        })
+      : route.fulfill({ status: 400, json: { code: "INVALID_OTP" } }),
+  );
+  await page.goto("/customer/security");
+  await fillForm(page, {
+    "Current password": originalPassword,
+    "New password": changedPassword,
+    "Confirm new password": changedPassword,
+  });
+  await page
+    .getByRole("button", { name: "Continue to email verification" })
+    .click();
+  await typeCode(page, "000000");
+  await expect(page.getByRole("alert")).toContainText(
+    "That code did not match",
+  );
+  await typeCode(page);
+  await expect(
+    page.getByRole("heading", { name: "Confirm password change" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Profile", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Profile & settings" }).click();
+  await expect(page).toHaveURL("/customer/profile");
+  await expect(
+    page.getByRole("heading", { name: "Confirm password change" }),
+  ).toHaveCount(0);
+  await page.goBack();
+  await expect(
+    page.getByLabel("Current password", { exact: true }),
+  ).toHaveValue("");
+  await expect(page.getByLabel("Verification code")).toHaveCount(0);
+  const operations = backend.calls.filter(({ path }) =>
+    [change, verify].includes(path),
+  );
+  expect(
+    operations.map(({ path, headers }) => [path, headers.authorization]),
+  ).toEqual([
+    [change, "Bearer test-bearer-1"],
+    [verify, "Bearer test-bearer-1"],
+    [verify, "Bearer test-bearer-1"],
+  ]);
 });
 
 test("an explicit invalid bearer on a customer password-change POST requires sign-in without replay", async ({

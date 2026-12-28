@@ -20,19 +20,15 @@ import {
   profile,
   pending,
   email,
-  mobile,
-  telegram,
 } from "@/shared/http/self-service";
 import {
   permitted,
-  sendPrivate,
+  createChallengeChannel,
   sample,
   live,
-  readStage,
-  stageRequest,
-  completionRequest,
   deadline,
 } from "@/shared/http/private-challenge";
+import { createPasswordService } from "./password-change";
 import { apiError } from "@/shared/http/errors";
 import {
   isPaymentApi,
@@ -134,6 +130,7 @@ export function createSessionCoordinator({
   const publish = (value) => store.dispatch(updateSession(value));
 
   function clear(value) {
+    passwords.clear();
     generation += 1;
     privateWork.abort();
     privateWork = new AbortController();
@@ -222,6 +219,7 @@ export function createSessionCoordinator({
   }
 
   function establish(candidate, identity, audience) {
+    passwords.renewed();
     recoveryIdentity = undefined;
     tabs.rememberRestorationBlock?.(null);
     publish({
@@ -541,7 +539,7 @@ export function createSessionCoordinator({
             scope.sessionSignal,
             onLoanDispatch,
           )
-        : self && privateChallenge(args)
+        : self && permitted(args, scope.sessionSignal)
           ? Object.assign(args, { signal: scope.sessionSignal })
           : { ...args, signal: scope.combined },
       credential.accessToken,
@@ -649,79 +647,21 @@ export function createSessionCoordinator({
     return response;
   }
 
-  async function passwordChangeRequest(
-    audience,
-    args,
-    signal,
-    complete = false,
-  ) {
-    if (
-      isSelfService(args.path) ||
-      (isSharedChallenge(args.path) &&
-        (!/^\/auth\/challenges\/[a-f0-9-]{36}\/verify$/.test(args.path) ||
-          audience !== "customer" ||
-          !selfWrite({ ...args, method: "POST" })))
-    )
-      return cancelled();
-    const scope = writeScope(audience, signal);
-    if (!scope) return cancelled();
-    const { stamp, sessionSignal, combined } = scope;
-
-    async function dispatch() {
-      const credential = scope.credential(() =>
-        deny(audience, false, "expired"),
-      );
-      if (!credential) return cancelled();
-
-      // Observe a dispatched completion even if its confirmation screen closes.
-      const input = {
-        ...args,
-        method: "POST",
-        signal: complete ? sessionSignal : combined,
-      };
-      const response = isSharedChallenge(args.path)
-        ? await sendPrivate(
-            input,
-            sessionSignal,
-            () =>
-              current(stamp) &&
-              !combined.aborted &&
-              state().revision === credential.revision,
-            (raw) => request(raw, credential.accessToken, "CUSTOMER"),
-          )
-        : await request(input, credential.accessToken);
-      if (!current(stamp) || state().revision !== credential.revision)
-        return { ...cancelled(), restart: true };
-      if (response.invalidBearer) {
-        deny(audience, false, "expired");
-        return cancelled();
-      }
-      if (complete && response.status === 204) {
-        observed = tabs.write(true);
-        returnTarget.clear();
-        tabs.rememberRestorationBlock?.("blocked");
-        clear({
-          status: "signed-out",
-          audience,
-          passwordChanged: true,
-        });
-      }
-      return !complete && combined.aborted ? cancelled() : response;
-    }
-
-    try {
-      // Renewal uses the same Web Lock as completion.
-      const ready = scope.prepare();
-      if (ready !== true && !(await ready)) return cancelled();
-      return complete
-        ? ((await tabs.lock(dispatch)) ?? {
-            error: apiError("COORDINATION_UNAVAILABLE"),
-          })
-        : await dispatch();
-    } catch {
-      return { error: apiError("NETWORK") };
-    }
-  }
+  const passwords = createPasswordService({
+    request,
+    state,
+    writeScope,
+    current,
+    expired,
+    deny,
+    tabs,
+    complete(audience) {
+      observed = tabs.write(true);
+      returnTarget.clear();
+      tabs.rememberRestorationBlock?.("blocked");
+      clear({ status: "signed-out", audience, passwordChanged: true });
+    },
+  });
 
   function revoke(intent) {
     const { audience, marker } = intent;
@@ -972,53 +912,38 @@ export function createSessionCoordinator({
       throw new TypeError("Invalid verification purpose");
     proposal = proposal && Object.freeze({ ...proposal });
     headers = headers && Object.freeze({ ...headers });
-    const base =
-      kind === "email"
-        ? email + "/change"
-        : kind === "mobile"
-          ? mobile + "/challenges"
-          : telegram + (kind === "unlink" ? "/unlink" : "");
-    const start = { method: "POST", path: base, body: proposal, headers };
-    let stage,
-      busy = false,
+    let busy = false,
       recovery,
-      closed = false;
+      closed = false,
+      dispatch;
+    const channel = createChallengeChannel({
+      kind,
+      owner,
+      proposal,
+      headers,
+      send: (raw) => dispatch(raw),
+    });
     const close = () => {
       closed = true;
       owner.removeEventListener("abort", close);
-      stage = undefined;
+      channel.close();
       recovery = undefined;
     };
     owner.addEventListener("abort", close, { once: true });
     async function run(step, code) {
-      const previous = stage;
+      const previous = channel.end;
       const final = step === "complete";
       const replay = final && !!recovery;
       const guard = () =>
         !closed &&
         !owner.aborted &&
-        stage === previous &&
-        (replay
-          ? live(recovery)
-          : valid() && (!previous || live(previous.end)));
+        channel.end === previous &&
+        (replay ? live(recovery) : valid() && (!previous || live(previous)));
       if (
         busy ||
         !guard() ||
-        (step === "start" && stage) ||
+        (step === "start" && previous) ||
         !["start", "resend", "verify", "complete"].includes(step)
-      )
-        return { ...cancelled(), notDispatched: true };
-      const args =
-        step === "start"
-          ? start
-          : final
-            ? completionRequest(kind, stage, proposal, headers)
-            : stageRequest(kind, stage, proposal, headers, code);
-      if (
-        !args ||
-        !selfWrite(args) ||
-        (step === "verify" && code === undefined) ||
-        (step !== "verify" && code !== undefined)
       )
         return { ...cancelled(), notDispatched: true };
       busy = true;
@@ -1034,15 +959,12 @@ export function createSessionCoordinator({
           return true;
         },
       };
-      const send = (raw) => {
+      dispatch = (raw) => {
         if (kind === "email" && final) emailOwner.set(raw, customerId);
         return protectedWriteRequest(opts, raw, owner);
       };
       try {
-        const issue = () =>
-          privateChallenge(args)
-            ? sendPrivate(args, owner, guard, send)
-            : send(args);
+        const issue = () => channel.run(step, code, guard);
         const result = await (kind === "email" && final
           ? tabs.lock(issue)
           : issue());
@@ -1056,20 +978,11 @@ export function createSessionCoordinator({
           return result;
         }
         if (!valid()) return cancelled();
-        if (result.error) return result;
-        const next = readStage(
-          result,
-          kind,
-          step === "resend" && kind === "mobile" ? "mobileResend" : step,
-          previous,
-          started,
-        );
-        if (!next) return { error: apiError("INVALID_RESPONSE") };
-        stage = next;
-        return { stage: structuredClone(stage) };
+        return result;
       } catch {
         return { error: apiError("NETWORK"), notDispatched: !dispatched };
       } finally {
+        dispatch = undefined;
         busy = false;
       }
     }
@@ -1082,7 +995,8 @@ export function createSessionCoordinator({
     restore,
     retry,
     acceptSignIn,
-    passwordChangeRequest,
+    passwordChangeRequest: passwords.passwordChangeRequest,
+    passwordWorkflow: passwords.workflow,
     protectedWriteRequest,
     customerCardWrite,
     verifiedWorkSignal(identity) {
@@ -1093,8 +1007,7 @@ export function createSessionCoordinator({
         ? privateWork.signal
         : null;
     },
-    completePasswordChange: (audience, args, signal) =>
-      passwordChangeRequest(audience, args, signal, true),
+    completePasswordChange: passwords.completePasswordChange,
     subscribeInvalidation(listener) {
       invalidations.add(listener);
       return () => invalidations.delete(listener);
