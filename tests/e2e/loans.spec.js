@@ -582,7 +582,7 @@ test("invalid paths issue no loan requests", async ({ page, backend }) => {
     detailRoute + "%2Fmore",
     detailRoute + "/more",
     detailRoute + "?code=bad",
-    route + "/" + loanId,
+    route + "/portfolio/" + loanId,
   ]) {
     await page.goto(url);
     await expect(page.getByRole("heading").first()).toBeVisible();
@@ -1006,6 +1006,10 @@ test("displays a direct approval and hides resolved actions", async ({
   });
   await page.goto(detailRoute);
   await expect(page.getByText("Original request approved")).toBeVisible();
+  await expect(link(page, "View issued loan")).toHaveAttribute(
+    "href",
+    route + "/" + loanId,
+  );
   await expect(page.getByText(loanId, { exact: true })).toBeVisible();
   await expect(button(page, "Cancel application")).toHaveCount(0);
   await expect(button(page, "Review account change")).toHaveCount(0);

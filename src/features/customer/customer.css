@@ -995,3 +995,20 @@
     white-space: normal;
   }
 }
+
+.loan-allocations {
+  display: grid;
+  gap: 6px;
+  padding-inline-start: 1.25rem;
+  list-style: decimal;
+  overflow-wrap: anywhere;
+}
+
+.loan-review-allocations {
+  max-height: 12rem;
+  overflow-y: auto;
+}
+
+.loan-page .customer-panel > details > summary {
+  cursor: pointer;
+}

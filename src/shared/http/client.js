@@ -112,7 +112,7 @@ function exactNumber(field, source, loan) {
   return remainder ? units + "." + remainder : units;
 }
 
-function readJson(response, payment, card, credit, loan) {
+function readJson(response, payment, card, credit, loan, loanPaymentHistory) {
   const numeric = credit ? creditNumericFields : cardNumericFields;
   if (
     typeof response.data !== "string" ||
@@ -126,7 +126,11 @@ function readJson(response, payment, card, credit, loan) {
         loan &&
         loan.has(field) &&
         typeof value !== "number" &&
-        !(field === "approvedAmount" && value === null)
+        !(
+          value === null &&
+          (field === "approvedAmount" ||
+            (loanPaymentHistory && field === "closureFee"))
+        )
       )
         throw new TypeError("Expected numeric JSON");
       if (
@@ -384,6 +388,7 @@ export function createTransport(
                   loan && status >= 200 && status < 300
                     ? loanFields(path, loanWrite)
                     : null,
+                  method === "GET" && /^\/loans\/[^/]+\/payments$/.test(path),
                 );
       if (
         method === "POST" &&

@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Link } from "react-router";
 import {
   loansPath,
+  issuedLoanPath,
   loanProductPath,
   loanApplicationPath,
 } from "@/shared/navigation/customer-paths";
@@ -107,7 +108,14 @@ function Receipt({ result }) {
         {replay ? "Original bank response" : "Confirmed response"}{" "}
         <LoanStatus status={receipt.status} />
       </p>
-      {receipt.loanId && <p>Loan reference {receipt.loanId}</p>}
+      {receipt.status === "DISBURSED" && receipt.loanId && (
+        <>
+          <p>Loan reference {receipt.loanId}</p>
+          <Link className="customer-link" to={issuedLoanPath(receipt.loanId)}>
+            View issued loan
+          </Link>
+        </>
+      )}
       {receipt.status === "ACCEPTED_AWAITING_FUNDS" && (
         <p>
           {replay
@@ -196,6 +204,11 @@ function Application({ application: a, actions, query }) {
               ...(a.loanId ? [["Loan reference", a.loanId]] : []),
             ]}
           />
+          {a.status === "DISBURSED" && a.loanId && (
+            <Link className="customer-link" to={issuedLoanPath(a.loanId)}>
+              View issued loan
+            </Link>
+          )}
           {expired && (
             <p role="alert">
               The deadline has passed. Refresh for the bank’s latest status.

@@ -136,7 +136,16 @@ export async function readCustomer(
 
   // A rejected RTK Query refresh keeps its previous data by default. Discard it
   // on hard failures so a later retry or transient error cannot reveal it again.
-  if (!isTransient(status) && status !== "CANCELLED" && !api.signal.aborted)
+  const laterServicingPage =
+    api.endpoint === "issuedPages" &&
+    params?.page > 0 &&
+    (status === "INVALID_RESPONSE" || status === 400);
+  if (
+    !laterServicingPage &&
+    !isTransient(status) &&
+    status !== "CANCELLED" &&
+    !api.signal.aborted
+  )
     api.dispatch(
       customerApi.util.updateQueryData(api.endpoint, cacheArg, (cached) =>
         "pages" in cached ? { pages: [], pageParams: [] } : { discarded: true },

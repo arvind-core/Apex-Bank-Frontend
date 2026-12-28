@@ -1,3 +1,5 @@
+import { issuedEmiPath } from "@/shared/navigation/customer-paths";
+import { servicingReadPath } from "@/shared/http/servicing-paths";
 import { apiPrefix, isCanonicalUuid } from "@/shared/http/paths";
 import { loanApplicationApi } from "@/shared/http/loan-paths";
 import { debitCardApi } from "@/shared/http/card-paths";
@@ -213,13 +215,26 @@ const amountsDue = z.object({
   overdueAmount: amount,
   nonOverdueAmount: amount,
 });
-const due = z.object({
-  product: z.enum(["CREDIT_CARD", "LOAN"]),
-  obligationId: id,
-  dueDate: z.iso.date(),
-  amount,
-  overdue: z.boolean(),
-});
+const due = z.pipe(
+  z.object({
+    product: z.enum(["CREDIT_CARD", "LOAN"]),
+    obligationId: id,
+    dueDate: z.iso.date(),
+    amount,
+    overdue: z.boolean(),
+    productId: z.optional(z.unknown()),
+    detailPath: z.optional(z.unknown()),
+  }),
+  z.transform(({ productId, detailPath, ...item }) => {
+    const path =
+      item.product === "LOAN" && issuedEmiPath(productId, item.obligationId);
+    return path &&
+      detailPath ===
+        apiPrefix + servicingReadPath("emi", productId, item.obligationId)
+      ? { ...item, loanEmiPath: path }
+      : item;
+  }),
+);
 const request = z.object({
   requestId: id,
   requestType: z.enum([

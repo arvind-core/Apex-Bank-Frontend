@@ -4,12 +4,20 @@ import { uuid, positive } from "./payment-paths";
 import { utc, instantKey } from "./history-paths";
 import { exact } from "./card-fields";
 import { codeSchema } from "@/shared/verification/email-code";
+import {
+  isServicingRead,
+  servicingIntegers,
+  servicingNumbers,
+  servicingWriteSpec,
+} from "./servicing-paths";
 import { paise } from "./payment-receipt";
 
 export const productsApi = "/loan-products";
 export const loansApi = "/loan-applications";
 export const isLoanApi = (path) =>
-  /^\/(?:api\/v1\/)?loan-(?:products|applications)(?:[^\w-]|$)/i.test(path);
+  /^\/(?:api\/v1\/)?(?:loan-(?:products|applications)|loans)(?:[^\w-]|$)/i.test(
+    path,
+  );
 export const loanProductApi = (id) =>
   isCanonicalUuid(id) ? productsApi + "/" + id : null;
 export const loanApplicationApi = (id) =>
@@ -64,6 +72,7 @@ export function isLoanRead({
     responseMedia !== undefined
   )
     return false;
+  if (/^\/loans(?:\/|$)/.test(path)) return isServicingRead(path, params);
   if (path === productsApi || path === loansApi)
     return (
       params === undefined ||
@@ -193,8 +202,14 @@ export function loanWriteSpec({
 // dispatch. Its closure retains the business fields, never the proof,
 // the original dialog signal, or the access token.
 const lookups = new WeakMap();
+function writeSpec(args) {
+  return /^\/loans(?:\/|$)/.test(args.path)
+    ? servicingWriteSpec(args)
+    : loanWriteSpec(args);
+}
+
 function lookupFactory(args, identity, sessionSignal) {
-  const spec = loanWriteSpec(args);
+  const spec = writeSpec(args);
   if (
     spec?.stage !== "final" ||
     !args.body.verificationChallengeId ||
@@ -208,22 +223,31 @@ function lookupFactory(args, identity, sessionSignal) {
     headers: args.headers,
     body: Object.freeze(business),
   });
-  return makeLookup(original, identity.userId, spec, sessionSignal);
+  const wall = Date.now();
+  const mono = performance.now();
+  const retained = () =>
+    !spec.servicing ||
+    (Date.now() >= wall &&
+      Date.now() - wall < 86400000 &&
+      performance.now() >= mono &&
+      performance.now() - mono < 86400000);
+  return makeLookup(original, identity.userId, spec, sessionSignal, retained);
 }
-function makeLookup(original, owner, spec, sessionSignal) {
+function makeLookup(original, owner, spec, sessionSignal, retained) {
   return (isCurrent) => {
-    if (sessionSignal.aborted || !isCurrent()) return null;
+    if (sessionSignal.aborted || !retained() || !isCurrent()) return null;
     const request = Object.freeze({ ...original });
-    lookups.set(request, { spec, owner, sessionSignal, isCurrent });
+    lookups.set(request, { spec, owner, sessionSignal, isCurrent, retained });
     return request;
   };
 }
 
 export function loanRequestSpec(args, identity, signal) {
   const lookup = lookups.get(args);
-  if (!lookup) return loanWriteSpec(args);
+  if (!lookup) return writeSpec(args);
   if (
     lookup.sessionSignal.aborted ||
+    !lookup.retained() ||
     args.signal?.aborted ||
     !lookup.isCurrent() ||
     (identity &&
@@ -305,8 +329,11 @@ export const loanIntegers = new Set([
   "tenureMonths",
   "requestedTenureMonths",
   "codeLength",
+  ...servicingIntegers,
 ]);
 export function loanFields(path, write) {
+  if (/^\/loans(?:\/|$)/.test(path))
+    return new Set(servicingNumbers(path, write));
   if (write?.stage === "start" || write?.stage === "verify")
     return new Set(["codeLength"]);
   if (write?.operation === "preview")

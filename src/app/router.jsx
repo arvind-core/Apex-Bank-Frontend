@@ -180,6 +180,13 @@ export function buildRoutes({ theme, session, assignmentSource, avatar }) {
             "Loan application",
             "Loan application",
           ),
+          ...[
+            ["portfolio", "My loans"],
+            [":loanId", "Loan details"],
+            [":loanId/emis", "EMI schedule"],
+            [":loanId/emis/:emiId", "Installment details"],
+            [":loanId/payments", "Loan payment history"],
+          ].map(([path, label]) => page("loans/" + path, Loans, label, label)),
           page("cards", Cards, "Cards", "Cards"),
           ...[
             ["applications", "Credit card applications"],

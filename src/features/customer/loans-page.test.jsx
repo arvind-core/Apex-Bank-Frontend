@@ -13,7 +13,12 @@ import {
   memoryTabs,
   deferred,
 } from "../../../tests/fixtures";
-import { pending, applicationId, productId } from "../../../tests/loan-data";
+import {
+  pending,
+  applicationId,
+  productId,
+  loanId,
+} from "../../../tests/loan-data";
 import { Loans } from "./loans-page";
 import { CustomerContext } from "./workspace-context";
 
@@ -23,6 +28,8 @@ it("permits only canonical customer loan returns", () => {
   for (const url of [
     "/customer/loans",
     "/customer/loans/products",
+    "/customer/loans/portfolio",
+    "/customer/loans/" + loanId,
     path,
     product,
   ]) {
@@ -35,7 +42,7 @@ it("permits only canonical customer loan returns", () => {
     path + "?account=1",
     path + "#x",
     "https://other.example" + path,
-    "/customer/loans/" + productId,
+    "/customer/loans/portfolio/" + productId,
     product.toUpperCase(),
   ])
     expect(safeReturnPath(url, "CUSTOMER")).toBeNull();

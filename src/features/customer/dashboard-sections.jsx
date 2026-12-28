@@ -8,6 +8,8 @@ import {
   accountsPath,
   cardsPath,
   loanApplicationPath,
+  issuedLoanPath,
+  loanPortfolioPath,
   debitCardPath,
   historyPath,
   statementsPath,
@@ -270,9 +272,16 @@ export function RequestsAndDues({ snapshot }) {
             {nearestDues.map((due) => (
               <li key={due.product + due.obligationId}>
                 <strong>
-                  {due.product === "LOAN"
-                    ? "Loan instalment"
-                    : "Credit card bill"}
+                  {due.product === "LOAN" ? (
+                    <Link
+                      className="text-link"
+                      to={due.loanEmiPath ?? loanPortfolioPath}
+                    >
+                      Loan instalment
+                    </Link>
+                  ) : (
+                    "Credit card bill"
+                  )}
                 </strong>
                 <DueLine due={due} businessDate={businessDate} />
               </li>
@@ -379,7 +388,11 @@ export function CreditAndLoans({ snapshot }) {
           <ul className="customer-rows">
             {activeLoans.map((loan) => (
               <li key={loan.loanId}>
-                <h3>Loan</h3>
+                <h3>
+                  <Link className="text-link" to={issuedLoanPath(loan.loanId)}>
+                    View loan
+                  </Link>
+                </h3>
                 <dl className="customer-facts">
                   <dt>Outstanding principal</dt>
                   <dd>

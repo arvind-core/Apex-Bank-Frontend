@@ -8,6 +8,7 @@ import { bankNow } from "./history-queries";
 import { useClock } from "@/shared/verification/clock";
 import {
   loanApplicationPath,
+  issuedLoanPath,
   loansPath,
 } from "@/shared/navigation/customer-paths";
 import { VerificationForm } from "./card-operation";
@@ -403,6 +404,14 @@ export function LoanDialog({
               </p>
             )}
             {receipt.loanId && <p>Loan reference {receipt.loanId}</p>}
+            {receipt.status === "DISBURSED" && receipt.loanId && (
+              <Link
+                className="customer-link"
+                to={issuedLoanPath(receipt.loanId)}
+              >
+                View issued loan
+              </Link>
+            )}
             <Button asChild onClick={close}>
               <Link to={loanApplicationPath(receipt.applicationId)}>
                 View current application
