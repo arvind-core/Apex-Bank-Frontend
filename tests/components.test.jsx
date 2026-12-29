@@ -16,6 +16,13 @@ import { StatusBadge } from "@/shared/ui/feedback";
 import { ConfirmDialog } from "@/shared/ui/overlay";
 import { createTheme } from "@/shared/ui/theme-state";
 import { access, deferred, manager, memoryTabs } from "./fixtures";
+import {
+  assignedPath,
+  branches,
+  north,
+  scoped,
+  snapshot,
+} from "./manager-data";
 
 const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -112,13 +119,24 @@ describe("accessible primitives", () => {
 
 function renderRoute(
   path,
-  { assignmentSource, extend, identity = manager } = {},
+  {
+    assignmentSource,
+    extend,
+    identity = manager,
+    bankReply,
+    reactStrictMode,
+  } = {},
 ) {
   vi.spyOn(window, "scrollTo").mockImplementation(() => {});
   const adapter = vi.fn(async ({ url }) => ({
     status: 200,
-    headers: { "content-type": "application/json" },
-    data: JSON.stringify(url.endsWith("/me") ? identity : access()),
+    headers: {
+      "content-type": "application/json",
+      "cache-control": "no-store",
+    },
+    data: JSON.stringify(
+      bankReply?.(url) ?? (url.endsWith("/me") ? identity : access()),
+    ),
   }));
   const { store, session } = createBankStore({
     request: createTransport(axios.create({ adapter })),
@@ -132,11 +150,31 @@ function renderRoute(
     <Provider store={store}>
       <RouterProvider router={router} />
     </Provider>,
+    { reactStrictMode },
   );
   return { adapter, router };
 }
 
 describe("guarded Manager branch routing", () => {
+  it("loads the assigned branch dashboard once when StrictMode replays effects", async () => {
+    const dashboard = scoped(north, "dashboard");
+    const { adapter } = renderRoute(dashboard.slice("/api/v1".length), {
+      reactStrictMode: true,
+      bankReply: (url) =>
+        ({
+          [assignedPath]: { branches: [branches[0]] },
+          [dashboard]: snapshot(north),
+        })[url],
+    });
+
+    expect(
+      await screen.findByRole("heading", { name: branches[0].name }),
+    ).toBeVisible();
+    expect(
+      adapter.mock.calls.filter(([call]) => call.url === dashboard),
+    ).toHaveLength(1);
+  });
+
   it("cancels a delayed branch read when the URL changes and hides unverified branches", async () => {
     const slow = deferred();
     const branches = [

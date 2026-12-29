@@ -30,13 +30,27 @@ export const rewardCategory = z
     message:
       "Use 1 to 40 uppercase ASCII letters, digits or underscores, starting with a letter.",
   });
-export const policyReason = z
+// PolicyCatalog applies a code-point limit to typed settings. The established
+// updates still apply the Java String.length limit.
+const establishedPolicies = new Set([
+  "debitCardPolicy",
+  "creditCardPolicy",
+  "trustScorePolicy",
+  "loanValidityPolicy",
+  "branchTransferValidityPolicy",
+  "branchFundingPolicy",
+  "profileChangeValidityPolicy",
+]);
+const reasonLimit = 500;
+export const policyReasonMaxLength = (key) =>
+  establishedPolicies.has(key) ? reasonLimit : reasonLimit * 2;
+const reasonFits = (key, reason) =>
+  (establishedPolicies.has(key) ? reason.length : [...reason].length) <=
+  reasonLimit;
+
+const policyReason = z
   .string()
   .min(1, "Enter a reason for the change.")
-  .refine(
-    (reason) => reason.length <= 500,
-    "Use at most 500 UTF-16 code units.",
-  )
   .refine(
     (reason) =>
       reason === strip(reason) &&
@@ -285,7 +299,12 @@ export function configurationBody(key) {
       expectedVersion: version
         .min(policyVersionFloor(key))
         .max(Number.MAX_SAFE_INTEGER - 1),
-      reason: policyReason,
+      reason: policyReason.refine(
+        (reason) => reasonFits(key, reason),
+        establishedPolicies.has(key)
+          ? "Use at most 500 UTF-16 code units."
+          : "Use at most 500 Unicode code points.",
+      ),
     })
   );
 }
@@ -400,7 +419,7 @@ const historyBase = strict({
   actorId: adminId.nullish(),
   previousValue: z.unknown().optional(),
   value: z.unknown().optional(),
-  reason: bankText(500),
+  reason: bankText(reasonLimit * 2),
   changedAt: utc,
 });
 
@@ -412,6 +431,7 @@ function history(raw, filters) {
     const row = historyBase.safeParse(item).data;
     if (
       !row ||
+      !reasonFits(row.settingKey, row.reason) ||
       row.version >= previousVersion ||
       (filters.version !== undefined && row.version !== filters.version) ||
       (filters.settingKey && row.settingKey !== filters.settingKey) ||

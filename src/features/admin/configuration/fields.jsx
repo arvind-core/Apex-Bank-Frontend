@@ -4,6 +4,7 @@ import { decimalInput, integerInput } from "@/shared/http/admin/exact";
 import { cardDefaults, policies } from "@/shared/http/admin/policy-catalog";
 import {
   configurationBody,
+  policyReasonMaxLength,
   readPath,
   rewardCategory,
 } from "@/shared/http/admin/configuration";
@@ -384,7 +385,7 @@ export function PolicyEditor({ setting, begin, busy }) {
         name="reason"
         label="Change reason"
         multiline
-        maxLength={500}
+        maxLength={policyReasonMaxLength(settingKey)}
       />
       {form.formState.errors.root?.message && (
         <p role="alert" className="feedback-error">

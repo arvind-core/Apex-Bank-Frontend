@@ -67,16 +67,28 @@ export function useManagerQuery(key, path, params, noticeScope) {
   const result = useSelector(select);
   useEffect(() => {
     if (!key || !path) return;
-    const other = JSON.parse(serialized) ?? undefined;
-    const query = dispatch(
-      managerApi.endpoints.managerView.initiate(
-        { key, path, params: other, noticeScope },
-        { forceRefetch: true },
-      ),
-    );
+    let active = true;
+    let query;
+    // Let StrictMode replay setup and cleanup before starting a request.
+    // Otherwise RTK Query deduplicates the second setup against the aborted read.
+    queueMicrotask(() => {
+      if (!active) return;
+      query = dispatch(
+        managerApi.endpoints.managerView.initiate(
+          {
+            key,
+            path,
+            params: JSON.parse(serialized) ?? undefined,
+            noticeScope,
+          },
+          { forceRefetch: true },
+        ),
+      );
+    });
     return () => {
-      query.abort();
-      query.unsubscribe();
+      active = false;
+      query?.abort();
+      query?.unsubscribe();
     };
   }, [dispatch, key, path, serialized, noticeScope]);
   const refresh = () =>
