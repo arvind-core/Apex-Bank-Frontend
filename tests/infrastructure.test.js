@@ -69,7 +69,7 @@ describe("frontend infrastructure", () => {
     });
     const job = workflow.jobs.verify;
     expect(Object.keys(workflow.jobs)).toEqual(["verify"]);
-    expect(job["timeout-minutes"]).toBe(15);
+    expect(job["timeout-minutes"]).toBe(25);
     expect(job.steps.slice(0, 2).map(({ uses }) => uses)).toEqual([
       expect.stringMatching(/^actions\/checkout@[0-9a-f]{40}$/),
       expect.stringMatching(/^actions\/setup-node@[0-9a-f]{40}$/),
