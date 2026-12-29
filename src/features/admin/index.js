@@ -17,3 +17,16 @@ export {
   EmployeeInvitations,
 } from "./personnel";
 export { AdminInbox } from "./notifications";
+export {
+  ConfigurationCatalog,
+  ConfigurationCategory,
+  ConfigurationSetting,
+  ConfigurationHistory,
+} from "./configuration/views";
+export { LoanProducts, NewLoanProduct, LoanProduct } from "./products/views";
+export {
+  AuditSearch,
+  AuditDetail,
+  AuditExportRequest,
+  AuditExportStatus,
+} from "./audit/views";

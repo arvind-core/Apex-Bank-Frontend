@@ -1,6 +1,6 @@
 # Apex Bank Frontend
 
-A single React SPA for a simulated Indian bank. The public site introduces accounts, cards and loans, with a masked example of account overview. Customers and employees can sign in with a User ID, password and email verification code. The app supports customer registration, User ID and password recovery, employee invitation acceptance and authenticated password changes. Registration creates a customer identity. The verified customer workspace includes a financial dashboard, account opening, an account list and account details. The Manager workspace supports branch operations and customer servicing. The Admin workspace covers bank-wide finance, branch funding, organization and employee access.
+A single React SPA for a simulated Indian bank. The public site introduces accounts, cards and loans, with a masked example of account overview. Customers and employees can sign in with a User ID, password and email verification code. The app supports customer registration, User ID and password recovery, employee invitation acceptance and authenticated password changes. Registration creates a customer identity. The verified customer workspace includes a financial dashboard, account opening, an account list and account details. The Manager workspace supports branch operations and customer servicing. The Admin workspace covers bank-wide finance, branch funding, organization, employee access, bank policies, loan products and audit exports.
 
 ## Local setup
 
@@ -105,7 +105,7 @@ Local integration uses the backend’s direct `local` or `test` profile, organiz
 
 ## Admin organization workspace
 
-Admin sign-in opens the bank-wide workspace. Organization links to branch records, initial funding through branch creation, operational details, Manager assignments and consolidation. Personnel links to Manager records, lifecycle actions, employee provisioning and invitation replacement. Bank Configuration and Audit & Exports are deferred. The profile menu provides the authenticated account reference and existing password-change workflow.
+Admin sign-in opens the bank-wide workspace. Organization links to branch records, initial funding through branch creation, operational details, Manager assignments and consolidation. Personnel links to Manager records, lifecycle actions, employee provisioning and invitation replacement. The profile menu provides the authenticated account reference and existing password-change workflow.
 
 Branch creation uses the bank’s configured allocation. The creation screen can show the current amount and its configuration version when the bank provides them. A confirmed creation receipt records its original opening position separately from current branch records. Save the consolidation status link from the acceptance receipt to check processing later, including after branch closure. The bank controls scheduling, migration and settlement.
 
@@ -128,6 +128,18 @@ The pinned inbox exposes `/admin/branch-funding-requests` for pending funding no
 Use backend `6b9aad105e8c0955274c8422178f6fc39c6cb555` with a direct `local` or `test` profile, `server.forward-headers-strategy=none` and the same-origin development proxy. Enable JWT, login, OTP, session enforcement, employee OTP and employee security including employee HTTP (`EMPLOYEE_AUTH_HTTP_ENABLED`). Configure the employee policies, Redis admission, an isolated mailbox and a synthetic eligible Admin. Enable `ORGANIZATION_HTTP_ENABLED` for funding and policy reads and `CENTRAL_LEDGER_HTTP_ENABLED` for ledger routes. The dashboard requires both. Use the default Asia/Kolkata business zone, valid branch financial positions, configured funding limits and sufficient simulated capital. Enable `NOTIFICATION_HTTP_ENABLED` for the inbox.
 
 The tests use synthetic, intercepted responses. Live accounting, session cookies, workers and delivery require separate backend integration.
+
+## Admin configuration, loan products and audit
+
+Bank Configuration displays all supported bank policies, their current state and the shared configuration version. Edit typed fields, review the change and enter a reason before confirming. History shows the bank’s revisions and older pages. A confirmed update receipt retains its original version. The setting screen refreshes the current policy separately.
+
+Loan Products supports a bank-ordered directory, creation, term changes and activation or deactivation. The product code is permanent. Deactivated products remain available to Admins and existing loans retain their terms. Audit & Exports supports exact metadata filters, India Standard Time inputs and sanitized status details. The requesting Admin can open the temporary CSV for up to 15 minutes after acceptance. Exports are limited to 5,000 rows and 5 MiB of UTF-8 data.
+
+The backend retains configuration update receipts for 24 hours for the keyed policies. Debit and credit card policy updates use the shared version and have no replay receipt. After an interrupted card policy update, check current policy and history and reconcile with bank operations. A configuration write with an unresolved outcome locks other policy edits in that login. Loan product writes and export acceptances also support explicit recovery with their original key and body inside 24 hours. An export replay returns the same job and its current status without extending access. The recovery journal stays in memory and clears on sign-out or reload.
+
+Use pinned backend `6b9aad105e8c0955274c8422178f6fc39c6cb555` with the same direct local/test employee sign-in, JWT and Organization HTTP activation described above. Initialize the active bank configuration singleton through authorized backend setup and use synthetic Admins, products and audit events. The export scheduler runs in direct `local` when started with `--apexbank.audit.export-worker-enabled=true`. The `test` profile excludes that scheduler. Keep backend credentials and setup outside Vite. The frontend exposes policy editing, temporary CSV access and read-only history.
+
+The frontend tests use source-derived synthetic responses in desktop and mobile Chromium. Live worker execution, cookies, database and audit accounting, and CSV streaming require isolated backend integration.
 
 ## Verification
 

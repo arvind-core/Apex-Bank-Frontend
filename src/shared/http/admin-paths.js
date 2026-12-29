@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { adminFeatureIntent, adminFeatureRequest } from "./admin/requests";
 import { isCanonicalUuid } from "./paths";
 import { noticeRequest } from "./notifications";
 import {
@@ -214,8 +215,20 @@ export function adminRequest({
   headers,
   body,
   responseMedia,
+  policyView,
 }) {
-  if (responseMedia !== undefined || typeof path !== "string") return null;
+  if (typeof path !== "string") return null;
+  const feature = adminFeatureRequest({
+    path,
+    method,
+    params,
+    headers,
+    body,
+    responseMedia,
+    policyView,
+  });
+  if (feature) return feature;
+  if (responseMedia !== undefined || policyView !== undefined) return null;
   if (noticeRequest({ path, method, params, headers, body }))
     return { kind: "notice", status: 200, read: method === "GET" };
   if (!isAdminApi(path)) return null;
@@ -338,6 +351,8 @@ export function adminRequest({
 }
 
 export function adminIntent(route, kind, body) {
+  const feature = adminFeatureIntent(route, kind, body);
+  if (feature) return feature;
   const finance = financeIntent(route, kind, body);
   if (finance) return finance;
   const page = adminRoute(route);

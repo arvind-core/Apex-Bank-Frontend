@@ -17,7 +17,16 @@ import {
 } from "./admin-finance";
 import { adminResponse } from "@/shared/http/admin-response";
 import {
+  adminFeatureDeclined,
+  adminFeatureReadable,
+  adminFeatureWrite,
+} from "@/shared/http/admin/requests";
+import { auditSearch } from "@/shared/http/admin/audit";
+import { proposedProduct } from "@/shared/http/admin/products";
+import {
   adminRoute,
+  auditHome,
+  auditExportStatus,
   invitations,
   newBranch,
   branchDetails,
@@ -109,6 +118,14 @@ function locks(intent, context) {
   const branch = (value) => "branch:" + value;
   const employee = (value) => "employee:" + value;
   switch (kind) {
+    case "configUpdate":
+      return ["bank-configuration"];
+    case "productCreate":
+      return ["product-code:" + body.code];
+    case "productUpdate":
+      return ["product:" + id, "product-code:" + context.current.code];
+    case "auditExport":
+      return ["audit-export"];
     case "inject":
       return ["central-injection"];
     case "fundingDecision":
@@ -170,6 +187,8 @@ export function createAdminSession({
   let journal = new Map();
   let invitationEmployee;
   let period = Object.freeze({});
+  let appliedAudit = Object.freeze({});
+  const exportEvidence = new Map();
   const close = () => active?.close();
 
   function reset() {
@@ -177,6 +196,8 @@ export function createAdminSession({
     journal.clear();
     invitationEmployee = undefined;
     period = Object.freeze({});
+    appliedAudit = Object.freeze({});
+    exportEvidence.clear();
     journal = new Map();
   }
 
@@ -199,6 +220,10 @@ export function createAdminSession({
     const entries = journal;
     const listeners = new Set();
     let marking = false;
+    let downloading = false;
+    let exportWindow;
+    let checkingExport = false;
+    let exportRetryAt;
     const noticed = new Set();
     let snapshot = [];
     const fresh = () => {
@@ -282,6 +307,7 @@ export function createAdminSession({
           (!guard || guard()),
         dispatch: onDispatch ?? (() => {}),
       });
+      const sent = { wall: now(), mono: performance.now() };
       let result;
       try {
         result = await request(input, original.accessToken, "ADMIN");
@@ -297,21 +323,92 @@ export function createAdminSession({
         return cancelled();
       }
       if (result.error) return result;
+      if (spec.kind === "auditDownload")
+        return result.status === 200 && result.data instanceof Blob
+          ? { data: result.data }
+          : failure("INVALID_RESPONSE");
       const data = adminResponse(spec, args, result, context);
       if (!data) return failure("INVALID_RESPONSE");
+      if (spec.kind === "auditExportStatus") {
+        const server = Date.parse(result.serverDate ?? "");
+        const remaining = data.expiresAt
+          ? Date.parse(data.expiresAt) -
+            (Number.isFinite(server) ? server + 1000 : sent.wall)
+          : 0;
+        const safeRemaining = Math.max(0, Math.min(remaining, 15 * 60000));
+        return {
+          data: {
+            ...data,
+            deadline: {
+              wall: sent.wall + safeRemaining,
+              mono: sent.mono + safeRemaining,
+              started: sent.wall,
+              startedMono: sent.mono,
+            },
+          },
+          retryAt: result.retryAt,
+        };
+      }
       return { data };
     }
 
     async function read(args, signal) {
-      const spec = adminRequest(args);
+      if (args.policyView !== undefined) return cancelled();
+      const scopedArgs =
+        route.settingKey && args.path === pathname
+          ? { ...args, policyView: true }
+          : args;
+      const spec = adminRequest(scopedArgs);
       if (
         !spec?.read ||
+        !adminFeatureReadable(spec, route) ||
         (financeRead(spec.kind) &&
           !financeReadable(spec.kind, route, spec.id)) ||
         (spec.kind === "initialFunding" && pathname !== newBranch)
       )
         return { ...failure(403), notDispatched: true };
-      const result = await call(args, { signal });
+      if (spec.kind === "auditExportStatus") {
+        if (checkingExport || (exportRetryAt ?? 0) > now()) return cancelled();
+        checkingExport = true;
+        try {
+          const result = await call(scopedArgs, { signal });
+          if (!live()) return cancelled();
+          exportRetryAt = result.retryAt;
+          if (result.error) {
+            exportWindow = undefined;
+            return result;
+          }
+          const current = result.data;
+          const previous = exportEvidence.get(spec.id);
+          if (
+            previous &&
+            ((current.expiresAt && current.expiresAt !== previous.expiresAt) ||
+              (previous.status === "EXPIRED" && current.status !== "EXPIRED") ||
+              (["FAILED", "READY"].includes(previous.status) &&
+                current.status !== previous.status &&
+                current.status !== "EXPIRED"))
+          ) {
+            exportWindow = undefined;
+            return failure("INVALID_RESPONSE");
+          }
+          if (previous && previous.expiresAt === current.expiresAt) {
+            current.deadline.wall = Math.min(
+              previous.deadline.wall,
+              current.deadline.wall,
+            );
+            current.deadline.mono = Math.min(
+              previous.deadline.mono,
+              current.deadline.mono,
+            );
+          }
+          exportWindow = freeze(current);
+          exportEvidence.set(spec.id, exportWindow);
+          return result;
+        } finally {
+          checkingExport = false;
+        }
+      }
+      const result = await call(scopedArgs, { signal });
       if (result.data && spec.kind === "notice") {
         for (const item of result.data.items ?? [result.data]) {
           if (item.id) noticed.add(item.id);
@@ -335,6 +432,60 @@ export function createAdminSession({
         }
       }
       return result;
+    }
+
+    function ready(status) {
+      return (
+        status?.status === "READY" &&
+        now() >= status.deadline.started &&
+        now() < status.deadline.wall &&
+        performance.now() < status.deadline.mono
+      );
+    }
+
+    async function download() {
+      if (
+        downloading ||
+        pathname !== auditExportStatus(route.id) ||
+        !live() ||
+        exportWindow?.exportId !== route.id ||
+        !ready(exportWindow)
+      )
+        return cancelled();
+      downloading = true;
+      try {
+        const current = await read({ path: pathname });
+        if (current.error) return current;
+        if (current.data !== exportWindow || !ready(exportWindow))
+          return exportWindow?.status === "PENDING" ||
+            exportWindow?.status === "FAILED"
+            ? failure(409, "AUDIT_EXPORT_NOT_READY")
+            : failure(410, "AUDIT_EXPORT_EXPIRED");
+        const result = await call(
+          {
+            path: pathname + "/download",
+            responseMedia: "audit-csv",
+          },
+          { guard: () => current.data === exportWindow && ready(exportWindow) },
+        );
+        if (result.error) return result;
+        if (!live() || current.data !== exportWindow || !ready(exportWindow))
+          return cancelled();
+        const url = URL.createObjectURL(result.data);
+        const anchor = document.createElement("a");
+        anchor.href = url;
+        anchor.download = "audit-logs.csv";
+        try {
+          document.body.append(anchor);
+          anchor.click();
+        } finally {
+          anchor.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
+        return { data: true };
+      } finally {
+        downloading = false;
+      }
     }
 
     async function notice(args, signal) {
@@ -361,6 +512,28 @@ export function createAdminSession({
 
     async function preflight(intent, expected) {
       const { kind, id, body } = intent;
+      if (adminFeatureWrite(kind)) {
+        if (kind === "auditExport" || kind === "productCreate")
+          return { data: {} };
+        const { data: current, error } = await read({ path: intent.path });
+        if (error) return { error };
+        if (!live()) return cancelled();
+        if (
+          !current ||
+          current.version !== body.expectedVersion ||
+          (expected && !unchanged(expected.current, current))
+        )
+          return failure(409, "ADMIN_REVIEW_CHANGED");
+        if (kind === "configUpdate") {
+          if (unchanged(body.value, current.value))
+            return failure(422, "ADMIN_NO_CHANGE");
+          return { data: { current } };
+        }
+        const proposed = proposedProduct(current, body);
+        return proposed
+          ? { data: { current, proposed } }
+          : failure(422, "ADMIN_NO_CHANGE");
+      }
       if (financeWrite(kind)) {
         const result = await financePreflight(
           intent,
@@ -493,6 +666,11 @@ export function createAdminSession({
         const result = await preflight(intent);
         if (result.error || !live()) return result.error ? result : cancelled();
         const context = freeze(result.data);
+        if (
+          ["configUpdate", "productUpdate"].includes(kind) &&
+          (!basis || !unchanged(basis, context.current))
+        )
+          return failure(409, "ADMIN_REVIEW_CHANGED");
         if (
           kind === "patchBranch" &&
           (!unchanged(profile(basis), context.branch) ||
@@ -771,8 +949,10 @@ export function createAdminSession({
           !recovering &&
           (financeWrite(intent.kind)
             ? financeDeclined(intent.kind, result.error)
-            : result.invalidBearer ||
-              rejected.get(result.error?.status)?.has(result.error?.code))
+            : adminFeatureWrite(intent.kind)
+              ? adminFeatureDeclined(intent.kind, result.error)
+              : result.invalidBearer ||
+                rejected.get(result.error?.status)?.has(result.error?.code))
         ) {
           entries.delete(ref);
         }
@@ -795,11 +975,13 @@ export function createAdminSession({
       const { id, kind } = entry.intent;
       const result = await read({
         path:
-          kind === "deactivate"
-            ? managerDetails(id)
-            : kind === "assign"
-              ? branchDetails(id) + "/manager"
-              : branchDetails(id),
+          kind === "configUpdate"
+            ? pathname
+            : kind === "deactivate"
+              ? managerDetails(id)
+              : kind === "assign"
+                ? branchDetails(id) + "/manager"
+                : branchDetails(id),
       });
       if (result.data && live()) {
         entry.checked = true;
@@ -817,6 +999,26 @@ export function createAdminSession({
           period = freeze(structuredClone(dates));
       },
       read,
+      download,
+      exportRetryAt: () => exportRetryAt,
+      appliedAudit,
+      rememberAudit(filters) {
+        const result = auditSearch.safeParse(filters);
+        if (live() && pathname === auditHome && result.success) {
+          const criteria = { ...result.data };
+          delete criteria.page;
+          delete criteria.pageSize;
+          appliedAudit = freeze(criteria);
+        }
+      },
+      configurationLock() {
+        if (!live() || !route.settingKey) return null;
+        const entry = Array.from(entries.values()).find(
+          ({ status, scopes }) =>
+            status !== "confirmed" && scopes.includes("bank-configuration"),
+        );
+        return entry && entry.path !== pathname ? entry.path : null;
+      },
       notice,
       review,
       edit,

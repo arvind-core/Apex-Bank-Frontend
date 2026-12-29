@@ -1,6 +1,8 @@
 import { hasAdminPermit, takeAdminPermit } from "@/app/session/admin";
 import { adminRequest, isAdminApi } from "./admin-paths";
 import { financeWrite } from "./admin-finance-paths";
+import { adminFeatureJson, adminFeatureWrite } from "./admin/requests";
+import { readAuditCsv } from "./admin/audit";
 import { readAdminJson } from "./admin-response";
 import { noticeRequest } from "./notifications";
 import { takeManagerPermit } from "@/app/session/manager";
@@ -250,6 +252,7 @@ export function createTransport(
       headers,
       signal,
       responseMedia,
+      policyView,
     } = input;
     validatePath(path);
     const jpeg = responseMedia === "jpeg";
@@ -257,8 +260,6 @@ export function createTransport(
     const file =
       history &&
       isStatementFile({ path, method, body, params, headers, responseMedia });
-    if (responseMedia !== undefined && !jpeg && !file)
-      throw new TypeError("Unexpected response media");
     if (
       jpeg &&
       (!photoPath.test(path) ||
@@ -274,7 +275,15 @@ export function createTransport(
     const session = cookiePath.test(path);
     const upi = isUpiApiPath(path);
     const payment = isPaymentApi(path);
-    const args = { path, method, body, params, headers, responseMedia };
+    const args = {
+      path,
+      method,
+      body,
+      params,
+      headers,
+      responseMedia,
+      policyView,
+    };
     const admin = isAdminApi(path) || (role === "ADMIN" && noticeRequest(args));
     const adminSpec = admin && adminRequest(args);
     if (
@@ -282,6 +291,9 @@ export function createTransport(
       (role !== "ADMIN" || !credential || !adminSpec || !hasAdminPermit(input))
     )
       throw new TypeError("Invalid Admin request");
+    const auditCsv = adminSpec?.kind === "auditDownload";
+    if (responseMedia !== undefined && !jpeg && !file && !auditCsv)
+      throw new TypeError("Unexpected response media");
     const manager = !admin && isManagerApi(path);
     const managerPost = manager && managerWrite(args);
     const staffAmount =
@@ -408,8 +420,10 @@ export function createTransport(
         "Accept",
         fileMedia(responseMedia) + ", application/json",
       );
+    if (auditCsv) requestHeaders.set("Accept", "text/csv, application/json");
     if (jpeg) requestHeaders.set("Accept", "image/jpeg");
     try {
+      const featureJson = adminFeatureJson(adminSpec, body);
       const permit = takePermit(input);
       if ((password || (self && privateChallenge(args))) && !permit)
         return { error: apiError("CANCELLED"), notDispatched: true };
@@ -431,7 +445,8 @@ export function createTransport(
         url: apiPrefix + path,
         method,
         params,
-        responseType: jpeg || file ? "blob" : "text",
+        responseType: jpeg || file || auditCsv ? "blob" : "text",
+        ...(auditCsv && { maxContentLength: 5 * 1024 * 1024 }),
         ...((jpeg ||
           upi ||
           payment ||
@@ -446,27 +461,29 @@ export function createTransport(
         }),
         validateStatus: () => true,
         transformResponse: [(data) => data],
-        data: staffAmount
-          ? exactNumericJson(body, staffAmount, positive)
-          : loanWrite?.field
-            ? exactNumericJson(body, loanWrite.field, principal)
-            : cardWrite
-              ? cardWrite.credit
-                ? body === undefined
-                  ? undefined
-                  : exactNumericJson(
-                      body,
-                      Object.hasOwn(body, "requestedLimit")
-                        ? "requestedLimit"
-                        : "amount",
-                      positive,
-                    )
-                : cardWrite.operation === "purchases"
-                  ? exactNumericJson(body, "amount", positive)
-                  : exactNumericJson(body, "requestedLimit", decimal)
-              : payment && body !== undefined
-                ? paymentJson(body)
-                : body,
+        data:
+          featureJson ??
+          (staffAmount
+            ? exactNumericJson(body, staffAmount, positive)
+            : loanWrite?.field
+              ? exactNumericJson(body, loanWrite.field, principal)
+              : cardWrite
+                ? cardWrite.credit
+                  ? body === undefined
+                    ? undefined
+                    : exactNumericJson(
+                        body,
+                        Object.hasOwn(body, "requestedLimit")
+                          ? "requestedLimit"
+                          : "amount",
+                        positive,
+                      )
+                  : cardWrite.operation === "purchases"
+                    ? exactNumericJson(body, "amount", positive)
+                    : exactNumericJson(body, "requestedLimit", decimal)
+                : payment && body !== undefined
+                  ? paymentJson(body)
+                  : body),
         headers: requestHeaders,
         signal,
         withCredentials:
@@ -484,7 +501,8 @@ export function createTransport(
           ) ||
           (status === 204
             ? response.data !== ""
-            : !/^application\/json(?:\s*;|$)/i.test(
+            : !auditCsv &&
+              !/^application\/json(?:\s*;|$)/i.test(
                 response.headers["content-type"] ?? "",
               )))
       )
@@ -549,6 +567,8 @@ export function createTransport(
         )
       )
         return { error: apiError("INVALID_RESPONSE") };
+      if (auditCsv && status >= 200 && status < 300)
+        return readAuditCsv(response);
       if (file && status >= 200 && status < 300)
         return readStatementFile(response, responseMedia);
       if (jpeg && status >= 200 && status < 300) {
@@ -571,7 +591,7 @@ export function createTransport(
           ? null
           : jpeg
             ? undefined
-            : file
+            : file || auditCsv
               ? await readFileError(response)
               : admin && status >= 200 && status < 300
                 ? readAdminJson(response.data, adminSpec.kind)
@@ -592,7 +612,7 @@ export function createTransport(
       // Only a bank error envelope can release a financial write lock.
       if (
         admin &&
-        financeWrite(adminSpec.kind) &&
+        (financeWrite(adminSpec.kind) || adminFeatureWrite(adminSpec.kind)) &&
         status >= 400 &&
         status !== 401 &&
         (!/^application\/json(?:\s*;|$)/i.test(
@@ -658,12 +678,23 @@ export function createTransport(
           data: json,
           status,
           pending: status === 202,
-          ...((credit || loan || adminSpec?.kind === "decommission") &&
+          ...((credit ||
+            loan ||
+            adminSpec?.kind === "decommission" ||
+            adminSpec?.kind === "productCreate" ||
+            adminSpec?.kind === "auditExport") &&
             response.headers.location !== undefined && {
               location: response.headers.location,
             }),
           ...(response.headers.date && {
             serverDate: response.headers.date,
+          }),
+          ...(adminSpec?.kind === "auditExportStatus" && {
+            retryAt: retryTime(
+              response.headers["retry-after"],
+              Date.now(),
+              true,
+            ),
           }),
         };
         if (permit && permit.step !== "complete") {

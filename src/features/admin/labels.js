@@ -5,6 +5,29 @@ export const label = (value) =>
     .replace(/^[a-z]/, (letter) => letter.toUpperCase());
 export const choices = (values) => values.map((value) => [value, label(value)]);
 const messages = {
+  ADMIN_NO_CHANGE: "Change at least one value before reviewing.",
+  CONFIGURATION_NOT_FOUND: "The bank could not find this setting.",
+  CONFIGURATION_VERSION_CONFLICT:
+    "The version changed. Refresh the bank record and review the proposed values again.",
+  INVALID_CONFIGURATION_VALUE:
+    "The bank rejected the policy values or change reason.",
+  DEBIT_CARD_POLICY_UNAVAILABLE:
+    "The bank configuration is unavailable. Bank operations must initialize the configuration singleton.",
+  TRUST_SCORE_POLICY_UNAVAILABLE:
+    "The bank could not validate the Trust Score policy history.",
+  LOAN_PRODUCT_NOT_FOUND: "The bank could not find this loan product.",
+  LOAN_PRODUCT_CODE_EXISTS: "A loan product already uses this code.",
+  AUDIT_LOG_NOT_FOUND: "The bank could not find this audit record.",
+  AUDIT_EXPORT_NOT_FOUND: "This export is unavailable for the current Admin.",
+  AUDIT_EXPORT_NOT_READY:
+    "The bank has not made this export available. Refresh the status.",
+  AUDIT_EXPORT_EXPIRED:
+    "The export access window has ended. Refresh the status.",
+  AUDIT_EXPORT_RANGE_TOO_WIDE: "Choose a time range of at most 31 days.",
+  AUDIT_EXPORT_ROW_LIMIT:
+    "This selection exceeds 5,000 records. Narrow the date range or add a filter.",
+  AUDIT_EXPORT_CSV_LIMIT:
+    "The export exceeds a CSV limit. Request a narrower selection.",
   BRANCH_NOT_FOUND: "The bank could not find this branch.",
   FINANCIAL_OPERATION_FAILED:
     "The bank could not complete the financial operation. Check the current position again.",
@@ -21,7 +44,7 @@ const messages = {
   CENTRAL_LEDGER_SHORTAGE:
     "The current Central Ledger position is below the proposed amount. Check capacity before reviewing again.",
   ADMIN_ACTION_OPEN:
-    "An open request already covers this branch or employee. Review its outcome before starting another change.",
+    "An open request already covers this action or record. Review its outcome before starting another change.",
   ADMIN_REVIEW_CHANGED:
     "The bank record has changed. Refresh it and review the current details before confirming.",
   VALIDATION_FAILED: "Check the required fields and their lengths.",

@@ -1,4 +1,5 @@
 import { isCanonicalUuid } from "../http/paths";
+import { categories, policies } from "../http/admin/policy-catalog";
 
 export const adminHome = "/admin/dashboard";
 export const branchDirectory = "/admin/branches";
@@ -23,7 +24,28 @@ export const branchReport = (id) => financeHome + "/branches/" + id;
 export const fundingHome = "/admin/funding-requests";
 export const fundingDetail = (id) => fundingHome + "/" + id;
 
+export const configurationHome = "/admin/configuration";
+export const configurationHistory = configurationHome + "/history";
+export const configurationCategories = configurationHome + "/categories";
+export const configurationCategory = (category) =>
+  configurationCategories + "/" + category;
+export const configurationSetting = (key) =>
+  configurationHome + "/settings/" + key;
+export const productHome = "/admin/loan-products";
+export const newProduct = productHome + "/new";
+export const productDetail = (id) => productHome + "/" + id;
+export const auditHome = "/admin/audit-logs";
+export const auditExportPage = auditHome + "/export";
+export const auditDetail = (id) => auditHome + "/" + id;
+export const auditExportStatus = (id) => auditHome + "/exports/" + id;
+
 const fixed = new Set([
+  configurationHome,
+  configurationHistory,
+  productHome,
+  newProduct,
+  auditHome,
+  auditExportPage,
   financeHome,
   ledgerHome,
   injectCapital,
@@ -49,8 +71,25 @@ export function adminRoute(path) {
     path === branchReport(section)
   )
     return { path, area, id: section };
-  if (root !== "admin" || !isCanonicalUuid(id)) return null;
+  if (root !== "admin") return null;
+  if (area === "configuration") {
+    if (
+      Object.hasOwn(categories, section) &&
+      path === configurationCategory(section)
+    )
+      return { path, area, category: section };
+    if (
+      Object.hasOwn(policies, section) &&
+      path === configurationSetting(section)
+    )
+      return { path, area, settingKey: section };
+  }
+  if (isCanonicalUuid(section) && path === auditExportStatus(section))
+    return { path, area, id: section };
+  if (!isCanonicalUuid(id)) return null;
   if (
+    path === productDetail(id) ||
+    path === auditDetail(id) ||
     path === fundingDetail(id) ||
     path === branchDetails(id) ||
     path === branchHistory(id) ||
