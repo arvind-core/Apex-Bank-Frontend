@@ -554,7 +554,28 @@ test("keeps a lost DELETE uncertain after the row disappears and a successful PO
   await expect(
     panel(page).getByText("We couldn’t confirm the request."),
   ).toBeVisible();
+  await expect(current(page)).toHaveText("Active");
+  await expect(action(page, "Check again")).toHaveAttribute(
+    "aria-disabled",
+    "false",
+  );
+  // Let the missing detail settle before the concurrent account refresh.
+  const releaseAccount = deferred();
+  const accountUrl = accountsApiPath + "/" + account;
+  const readAccount = backend.handlers.get(accountUrl);
+  backend.handlers.set(accountUrl, async (route) => {
+    await releaseAccount.promise;
+    return readAccount(route);
+  });
+  const missing = page.waitForResponse(
+    (response) =>
+      response.url().endsWith(closuresApiPath + "/" + rid()) &&
+      response.request().method() === "GET" &&
+      response.status() === 404,
+  );
   await action(page, "Check again").click();
+  await missing;
+  releaseAccount.resolve();
   await expect(
     panel(page).getByText(
       "The request is no longer available. Cancellation could not be confirmed.",

@@ -35,7 +35,7 @@ export function parseNotice(data, id, link) {
   )
     return null;
   const { deepLink, ...row } = parsed.data;
-  return { ...row, to: link(deepLink) };
+  return { ...row, to: link(deepLink, row.type) };
 }
 export const page = z.strictObject({
   items: z.array(z.unknown()).max(100),

@@ -531,13 +531,19 @@ export function AccountClosure({
     requested ? { ...arg, requestId: requested } : skipToken,
     readOnMount,
   );
-  // Recovery may have checked a different request from the one the customer
-  // opened. Observe that exact cache entry without starting another read.
-  const actionDetail = closureApi.endpoints.closureDetail.useQueryState(
+  // Keep an uncertain cancellation's detail subscribed. A delayed tag
+  // invalidation can otherwise evict its 404 after the check finishes.
+  const actionArg =
     view?.requestId && !cancelled
       ? { ...arg, requestId: view.requestId }
+      : skipToken;
+  const detailEndpoint = closureApi.endpoints.closureDetail;
+  detailEndpoint.useQuerySubscription(
+    view?.kind === "unknown" && view.operation === "cancel"
+      ? actionArg
       : skipToken,
   );
+  const actionDetail = detailEndpoint.useQueryState(actionArg);
   const recoveryHistory =
     closureApi.endpoints.closureHistory.useInfiniteQueryState(
       view?.kind === "unknown" && view.operation === "create"

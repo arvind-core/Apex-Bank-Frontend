@@ -5,6 +5,21 @@ export const label = (value) =>
     .replace(/^[a-z]/, (letter) => letter.toUpperCase());
 export const choices = (values) => values.map((value) => [value, label(value)]);
 const messages = {
+  BRANCH_NOT_FOUND: "The bank could not find this branch.",
+  FINANCIAL_OPERATION_FAILED:
+    "The bank could not complete the financial operation. Check the current position again.",
+  BRANCH_FUNDING_REQUEST_NOT_FOUND:
+    "The bank could not find this funding request.",
+  BRANCH_FUNDING_REQUEST_RESOLVED:
+    "This funding request has already been resolved. Check the current decision.",
+  BRANCH_FUNDING_BRANCH_UNAVAILABLE:
+    "The bank requires an active branch for a funding decision.",
+  BRANCH_FUNDING_AMOUNT_OUT_OF_RANGE:
+    "The amount is outside the current branch funding limits.",
+  CENTRAL_LEDGER_LIMIT:
+    "The injection would exceed the maximum Central Ledger balance.",
+  CENTRAL_LEDGER_SHORTAGE:
+    "The current Central Ledger position is below the proposed amount. Check capacity before reviewing again.",
   ADMIN_ACTION_OPEN:
     "An open request already covers this branch or employee. Review its outcome before starting another change.",
   ADMIN_REVIEW_CHANGED:
@@ -14,7 +29,7 @@ const messages = {
   INSUFFICIENT_CENTRAL_LEDGER_FUNDS:
     "The Central Ledger has insufficient funds for the configured allocation.",
   BRANCH_FUNDING_POLICY_UNAVAILABLE:
-    "The configured opening allocation is unavailable.",
+    "The bank’s branch funding policy is unavailable.",
   BRANCH_CREATION_UNAVAILABLE: "Branch creation is temporarily unavailable.",
   BRANCH_ASSIGNMENT_CHANGED:
     "The branch assignment changed. Review the current assignment before trying again.",

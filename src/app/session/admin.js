@@ -5,6 +5,16 @@ import {
   initialFundingPath,
   stepUp,
 } from "@/shared/http/admin-paths";
+import {
+  financeRead,
+  financeWrite,
+  reportDates,
+} from "@/shared/http/admin-finance-paths";
+import {
+  financeReadable,
+  financePreflight,
+  financeDeclined,
+} from "./admin-finance";
 import { adminResponse } from "@/shared/http/admin-response";
 import {
   adminRoute,
@@ -99,6 +109,10 @@ function locks(intent, context) {
   const branch = (value) => "branch:" + value;
   const employee = (value) => "employee:" + value;
   switch (kind) {
+    case "inject":
+      return ["central-injection"];
+    case "fundingDecision":
+      return ["funding:" + id, branch(context.branch.branchId)];
     case "createBranch":
       return ["code:" + body.branchCode, employee(body.managerId)];
     case "assign":
@@ -139,7 +153,8 @@ const profile = (branch) => ({
 });
 const managerState = ({ email: _email, ...manager }) => manager;
 const conflicts = (entry, kind) =>
-  entry.status !== "confirmed" || (entry.reserved && kind === "decommission");
+  entry.status !== "confirmed" ||
+  (entry.reserved && ["decommission", "fundingDecision"].includes(kind));
 
 export function createAdminSession({
   state,
@@ -154,12 +169,14 @@ export function createAdminSession({
   let serial = 0;
   let journal = new Map();
   let invitationEmployee;
+  let period = Object.freeze({});
   const close = () => active?.close();
 
   function reset() {
     close();
     journal.clear();
     invitationEmployee = undefined;
+    period = Object.freeze({});
     journal = new Map();
   }
 
@@ -193,6 +210,7 @@ export function createAdminSession({
         current.status === "verified" &&
         current.audience === "employee" &&
         current.revision === original.revision &&
+        current.accessToken === original.accessToken &&
         current.identity.role === "ADMIN" &&
         current.identity.userId === original.identity.userId &&
         onRoute()
@@ -288,6 +306,8 @@ export function createAdminSession({
       const spec = adminRequest(args);
       if (
         !spec?.read ||
+        (financeRead(spec.kind) &&
+          !financeReadable(spec.kind, route, spec.id)) ||
         (spec.kind === "initialFunding" && pathname !== newBranch)
       )
         return { ...failure(403), notDispatched: true };
@@ -341,6 +361,17 @@ export function createAdminSession({
 
     async function preflight(intent, expected) {
       const { kind, id, body } = intent;
+      if (financeWrite(kind)) {
+        const result = await financePreflight(
+          intent,
+          original.identity.userId,
+          read,
+        );
+        if (!live()) return cancelled();
+        if (expected && result.data && !unchanged(expected, result.data))
+          return failure(409, "ADMIN_REVIEW_CHANGED");
+        return result;
+      }
       const contexts = {};
       const requests = new Map();
       if (kind === "createBranch")
@@ -448,6 +479,13 @@ export function createAdminSession({
       if (reviewing || !live()) return cancelled();
       const intent = freeze(adminIntent(pathname, kind, structuredClone(body)));
       if (!intent) return failure(400, "VALIDATION_FAILED");
+      if (
+        financeWrite(kind) &&
+        Array.from(entries.values()).some(
+          (entry) => entry.path === pathname && entry.status !== "confirmed",
+        )
+      )
+        return failure(409, "ADMIN_ACTION_OPEN");
       if (kind === "patchBranch" && (!basis || basis.branchId !== intent.id))
         return failure(400, "VALIDATION_FAILED");
       reviewing = true;
@@ -497,6 +535,8 @@ export function createAdminSession({
       entry.firstAt !== undefined &&
       entry.intent.keyed &&
       entry.intent.kind !== "createBranch" &&
+      entry.intent.kind !== "inject" &&
+      now() >= entry.firstAt &&
       now() < entry.recoverUntil.wall &&
       performance.now() < entry.recoverUntil.mono;
     const proofLive = (entry) =>
@@ -709,6 +749,16 @@ export function createAdminSession({
           return { data: result.data, intent, context: entry.context };
         }
         entry.error = result.error;
+        if (
+          intent.kind === "fundingDecision" &&
+          intent.body.decision === "APPROVE" &&
+          result.error?.status === 409 &&
+          result.error.code === "INSUFFICIENT_CENTRAL_LEDGER_FUNDS"
+        ) {
+          entry.status = "confirmed";
+          entry.receipt = Object.freeze({ shortfall: true });
+          return { data: entry.receipt, intent, context: entry.context };
+        }
         if (intent.provision && staleProof.has(result.error?.code)) {
           if (recovering) entry.proofRequired = true;
           else {
@@ -719,8 +769,10 @@ export function createAdminSession({
           }
         } else if (
           !recovering &&
-          (result.invalidBearer ||
-            rejected.get(result.error?.status)?.has(result.error?.code))
+          (financeWrite(intent.kind)
+            ? financeDeclined(intent.kind, result.error)
+            : result.invalidBearer ||
+              rejected.get(result.error?.status)?.has(result.error?.code))
         ) {
           entries.delete(ref);
         }
@@ -759,6 +811,11 @@ export function createAdminSession({
     const handle = {
       key,
       pathname,
+      period,
+      setPeriod(dates) {
+        if (live() && reportDates.safeParse(dates).success)
+          period = freeze(structuredClone(dates));
+      },
       read,
       notice,
       review,

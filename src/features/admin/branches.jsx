@@ -7,6 +7,7 @@ import { formatInr } from "@/shared/format";
 import { initialFundingPath, organizeBody } from "@/shared/http/admin-paths";
 import {
   branchDetails,
+  branchReport,
   branchDirectory,
   branchHistory,
   decommissionStatus,
@@ -262,6 +263,9 @@ export function BranchDetail() {
       <div className="admin-links">
         <Link to={branchDirectory}>Back to branches</Link>
         <Link to={branchHistory(branchId)}>Manager assignment history</Link>
+        {query.data && !query.isError && (
+          <Link to={branchReport(query.data.branchId)}>Financial report</Link>
+        )}
         <Button variant="secondary" onClick={query.refresh}>
           Refresh branch
         </Button>

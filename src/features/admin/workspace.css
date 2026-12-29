@@ -9,6 +9,27 @@
 .admin-role {
   font-weight: 700;
 }
+.admin-finance {
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.admin-finance .manager-card,
+.admin-finance .manager-position > div,
+.admin-finance .field,
+.admin-finance .admin-field {
+  min-width: 0;
+}
+.admin-finance textarea.input {
+  height: auto;
+  resize: vertical;
+}
+.admin-finance .admin-field .input {
+  max-width: 100%;
+  min-width: 0;
+}
+.admin-finance .manager-position strong {
+  font-size: 1.35rem;
+}
 .admin-reference {
   overflow-wrap: anywhere;
 }

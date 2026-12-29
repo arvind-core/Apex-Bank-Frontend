@@ -1,6 +1,6 @@
 # Apex Bank Frontend
 
-A single React SPA for a simulated Indian bank. The public site introduces accounts, cards and loans, with a masked example of account overview. Customers and employees can sign in with a User ID, password and email verification code. The app supports customer registration, User ID and password recovery, employee invitation acceptance and authenticated password changes. Registration creates a customer identity. The verified customer workspace includes a financial dashboard, account opening, an account list and account details. The Manager workspace supports branch operations and customer servicing. The Admin dashboard is a workspace shell.
+A single React SPA for a simulated Indian bank. The public site introduces accounts, cards and loans, with a masked example of account overview. Customers and employees can sign in with a User ID, password and email verification code. The app supports customer registration, User ID and password recovery, employee invitation acceptance and authenticated password changes. Registration creates a customer identity. The verified customer workspace includes a financial dashboard, account opening, an account list and account details. The Manager workspace supports branch operations and customer servicing. The Admin workspace covers bank-wide finance, branch funding, organization and employee access.
 
 ## Local setup
 
@@ -105,7 +105,7 @@ Local integration uses the backend’s direct `local` or `test` profile, organiz
 
 ## Admin organization workspace
 
-Admin sign-in opens the bank-wide workspace. Organization links to branch records, initial funding through branch creation, operational details, Manager assignments and consolidation. Personnel links to Manager records, lifecycle actions, employee provisioning and invitation replacement. Finance, Bank Configuration and Audit & Exports are deferred. The profile menu provides the authenticated account reference and existing password-change workflow.
+Admin sign-in opens the bank-wide workspace. Organization links to branch records, initial funding through branch creation, operational details, Manager assignments and consolidation. Personnel links to Manager records, lifecycle actions, employee provisioning and invitation replacement. Bank Configuration and Audit & Exports are deferred. The profile menu provides the authenticated account reference and existing password-change workflow.
 
 Branch creation uses the bank’s configured allocation. The creation screen can show the current amount and its configuration version when the bank provides them. A confirmed creation receipt records its original opening position separately from current branch records. Save the consolidation status link from the acceptance receipt to check processing later, including after branch closure. The bank controls scheduling, migration and settlement.
 
@@ -114,6 +114,20 @@ Provisioning, re-enrollment and invitation replacement require the current Admin
 The verified login keeps unresolved organization requests and confirmed receipts in memory. Explicit recovery for consolidation and provisioning uses the original key while its 24-hour receipt window can still be established. An unconfirmed branch creation stays locked because the deployment chooses its retention period and the API does not publish it. For unconfirmed branch details, assignment and deactivation updates, review the current bank record and reconcile the original outcome with bank operations. Sign-out or a full reload clears the local journal.
 
 Local Admin integration requires the pinned backend’s direct local or test profile, JWT, employee security HTTP and Organization HTTP activation, with a verified synthetic Admin. Use an isolated mailbox, an eligible Manager and configured opening allocation and Central Ledger funds for branch creation. Enable notification HTTP for the inbox and the separate Manager reactivation HTTP switch for re-enrollment. The browser tests intercept responses. Live cookie rotation, invitation delivery and worker execution require the running backend.
+
+## Admin finance and funding
+
+The Admin dashboard and Finance show current positions separately from posted activity. The bank supplies the default 30-day India reporting period. Apply an inclusive range of up to 366 days to the overview, branch reports and financial activity. The directory includes closed branches. Activity distinguishes attempted amounts from successful postings. Match transaction references to Central Ledger history, including funds returned at consolidation.
+
+Central Ledger supports reviewed simulated capital injections. Use a positive backend `CENTRAL_LEDGER_INJECTION_RETENTION` duration. The API omits the deployment's retention period. An uncertain injection locks further injections in the verified login. Check position and history and reconcile with bank operations. A matching movement alone cannot prove the original outcome.
+
+Funding requests default to pending. The bank retains the original requesting Manager across replacements. Approval uses the current `branchFundingPolicy` limits and can exceed the request. The settings endpoint reports the bank configuration version. The decision receipt records the effective funding policy version. Rejection requires a reason and creates no financial posting. An insufficient Central Ledger response records a failed attempt and leaves the request pending. Check capacity and review a new attempt with a new key. Unconfirmed decisions offer explicit recovery with the original body and key inside a conservative 24-hour window. Sign-out or reload clears the in-memory journal.
+
+The pinned inbox exposes `/admin/branch-funding-requests` for pending funding notices. This opens the pending directory even beyond ordinary notice expiry. Direct detail navigation requires the backend to supply the request UUID in the authorized notice projection or its deep link.
+
+Use backend `6b9aad105e8c0955274c8422178f6fc39c6cb555` with a direct `local` or `test` profile, `server.forward-headers-strategy=none` and the same-origin development proxy. Enable JWT, login, OTP, session enforcement, employee OTP and employee security including employee HTTP (`EMPLOYEE_AUTH_HTTP_ENABLED`). Configure the employee policies, Redis admission, an isolated mailbox and a synthetic eligible Admin. Enable `ORGANIZATION_HTTP_ENABLED` for funding and policy reads and `CENTRAL_LEDGER_HTTP_ENABLED` for ledger routes. The dashboard requires both. Use the default Asia/Kolkata business zone, valid branch financial positions, configured funding limits and sufficient simulated capital. Enable `NOTIFICATION_HTTP_ENABLED` for the inbox.
+
+The tests use synthetic, intercepted responses. Live accounting, session cookies, workers and delivery require separate backend integration.
 
 ## Verification
 

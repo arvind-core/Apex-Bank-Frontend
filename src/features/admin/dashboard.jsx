@@ -1,3 +1,4 @@
+import { FinancialOverview } from "./finance/overview";
 import { Link } from "react-router";
 import {
   adminInbox,
@@ -12,6 +13,7 @@ export function Dashboard() {
   return (
     <div className="admin-flow">
       <h1>Admin dashboard</h1>
+      <FinancialOverview dashboard />
       <div className="workspace-regions">
         <section className="manager-card admin-flow">
           <h2>Organization</h2>

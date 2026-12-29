@@ -1,7 +1,11 @@
+import { useEffect } from "react";
+import { useDispatch } from "react-redux";
+import { adminRequest, branches, managers } from "@/shared/http/admin-paths";
+import { financeRead } from "@/shared/http/admin-finance-paths";
 import { skipToken } from "@reduxjs/toolkit/query";
 import { bankApi } from "@/shared/http/api";
 import { apiError } from "@/shared/http/errors";
-import { branches, managers } from "@/shared/http/admin-paths";
+
 import { notifications } from "@/shared/http/self-service";
 import {
   branchDetails,
@@ -15,6 +19,7 @@ const org = (key, path) => ({
   type: "AdminOrganization",
   id: key + ":" + path,
 });
+const finance = (key) => ({ type: "AdminFinance", id: key });
 const inbox = (key) => ({ type: "AdminInbox", id: key });
 
 const { useAdminReadQuery } = bankApi.injectEndpoints({
@@ -36,7 +41,9 @@ const { useAdminReadQuery } = bankApi.injectEndpoints({
       providesTags: (_, __, { key, path }) => [
         path === notifications || path.startsWith(notifications + "/")
           ? inbox(key)
-          : org(key, path),
+          : financeRead(adminRequest({ path })?.kind)
+            ? finance(key)
+            : org(key, path),
       ],
     }),
   }),
@@ -49,6 +56,27 @@ export function useAdminRead(path, params) {
     { refetchOnMountOrArgChange: true },
   );
   return { ...query, data: query.currentData, refresh: query.refetch };
+}
+
+export function useFinanceRead(path, params) {
+  const dispatch = useDispatch();
+  const { key } = useAdmin();
+  const query = useAdminRead(path, params);
+  useEffect(() => {
+    if (!path) return;
+    const refresh = () =>
+      dispatch(bankApi.util.invalidateTags([finance(key), org(key, path)]));
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [dispatch, key, path]);
+  return query;
+}
+
+export function refreshFinance(dispatch, key, branchId) {
+  const tags = [finance(key), inbox(key)];
+  if (branchId)
+    tags.push(org(key, branches), org(key, branchDetails(branchId)));
+  dispatch(bankApi.util.invalidateTags(tags));
 }
 
 export const refreshAdminInbox = (dispatch, key) =>
@@ -80,6 +108,9 @@ export function refreshOrganization(dispatch, key, { intent, context, data }) {
     paths.add(managerHistory(id));
   }
   dispatch(
-    bankApi.util.invalidateTags(Array.from(paths, (path) => org(key, path))),
+    bankApi.util.invalidateTags([
+      finance(key),
+      ...Array.from(paths, (path) => org(key, path)),
+    ]),
   );
 }

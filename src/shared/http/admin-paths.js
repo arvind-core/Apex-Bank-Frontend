@@ -10,13 +10,30 @@ import {
   managerDetails,
 } from "../navigation/admin-paths";
 
+import {
+  adminId,
+  branchCode,
+  branchStatuses,
+  strip,
+  javaTrim,
+  normalized,
+  reason,
+} from "./admin-fields";
+import { financeRequest, financeIntent } from "./admin-finance-paths";
+export {
+  adminId,
+  branchStatuses,
+  bankText,
+  branchCode,
+  normalizeAdminSearch,
+} from "./admin-fields";
+
 export const branches = "/admin/branches";
 export const managers = "/admin/managers";
 export const initialFundingPath =
   "/admin/configuration/settings/initialBranchFunding";
 export const stepUp = "/admin/employee-provisioning/step-up";
-export const adminId = z.string().refine(isCanonicalUuid);
-export const branchStatuses = ["ACTIVE", "INACTIVE", "CLOSED"];
+
 export const employeeStatuses = [
   "ACTIVE",
   "DEACTIVATION_SCHEDULED",
@@ -45,31 +62,8 @@ export const provisioning = [
   "REACTIVATE_MANAGER",
 ];
 
-// Match Java String.strip and trim for bank request normalization.
-/* eslint-disable no-control-regex */
-const strip = (value) =>
-  value.replace(
-    /^[\u0009-\u000d\u001c-\u0020\u1680\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000]+|[\u0009-\u000d\u001c-\u0020\u1680\u2000-\u2006\u2008-\u200a\u2028\u2029\u205f\u3000]+$/gu,
-    "",
-  );
-const javaTrim = (value) =>
-  value.replace(/^[\u0000-\u0020]+|[\u0000-\u0020]+$/g, "");
-const invalidText = /[\u0000-\u001f\u007f-\u009f\ud800-\udfff]/u;
-/* eslint-enable no-control-regex */
-export const normalizeAdminSearch = strip;
-export const bankText = (limit) =>
-  z
-    .string()
-    .min(1)
-    .max(limit)
-    .refine((value) => !invalidText.test(value) && /\P{Z}/u.test(value));
-const normalized = (limit, trim = strip) =>
-  bankText(limit).refine((value) => trim(value) === value);
-export const branchCode = z
-  .string()
-  .regex(/^[A-Z0-9][A-Z0-9_-]{0,31}(?![\s\S])/);
 const address = z.strictObject({ address: normalized(255) });
-const reason = normalized(500);
+
 const email = normalized(254, javaTrim).refine(
   (value) =>
     value === value.toLowerCase() &&
@@ -225,6 +219,8 @@ export function adminRequest({
   if (noticeRequest({ path, method, params, headers, body }))
     return { kind: "notice", status: 200, read: method === "GET" };
   if (!isAdminApi(path)) return null;
+  const finance = financeRequest({ path, method, params, headers, body });
+  if (finance) return finance;
 
   const [, , area, id, section, sub] = path.split("/");
   const branch = isCanonicalUuid(id) && branches + "/" + id;
@@ -342,6 +338,8 @@ export function adminRequest({
 }
 
 export function adminIntent(route, kind, body) {
+  const finance = financeIntent(route, kind, body);
+  if (finance) return finance;
   const page = adminRoute(route);
   const spec = Object.hasOwn(operations, kind) ? operations[kind] : null;
   if (!page || !(spec?.schema ?? targetSchema(kind))?.safeParse(body).success)
