@@ -58,7 +58,7 @@ const reply = (route, data, status = 200, extra = {}) =>
 const bind = (backend, path, handler) =>
   backend.handlers.set(api + path, handler);
 
-function configuration(backend) {
+function configuration(backend, expectedReason = "Synthetic policy change") {
   verified(backend, "ADMIN", employeeRefresh);
   const current = {
     ...wireValues,
@@ -95,7 +95,7 @@ function configuration(backend) {
         "reason",
         "value",
       ]);
-      expect(reason).toBe("Synthetic policy change");
+      expect(reason).toBe(expectedReason);
       if (state.stale || expectedVersion !== state.version)
         return reply(route, { code: "CONFIGURATION_VERSION_CONFLICT" }, 409);
       current[key] = value;
@@ -109,7 +109,8 @@ test("discovers categories, renders partial policy and reviews a scalar on the g
   page,
   backend,
 }) => {
-  const state = configuration(backend);
+  const changeReason = "Set initial score " + "🚀".repeat(482);
+  const state = configuration(backend, changeReason);
   await page.goto(config);
   await link(page, "Accounts").click();
   await link(page, "Account opening funding").click();
@@ -134,8 +135,12 @@ test("discovers categories, renders partial policy and reviews a scalar on the g
     page.getByText("Bank configuration version 13", { exact: true }),
   ).toBeVisible();
   await field(page, "Initial Trust Score").fill("57");
-  await field(page, "Change reason").fill("Synthetic policy change");
+  await field(page, "Change reason").fill(changeReason);
   await button(page, "Review policy change").click();
+  await expect(
+    page.getByRole("region", { name: "Review before confirming" }),
+  ).toContainText(changeReason);
+  await fits(page);
   await button(page, "Confirm").click();
   const receipt = page.getByRole("region", { name: "Confirmed bank receipt" });
   await expect(
@@ -148,7 +153,7 @@ test("discovers categories, renders partial policy and reviews a scalar on the g
     page.getByText("Bank configuration version 14", { exact: true }),
   ).toBeVisible();
   expect(calls(backend, initial, "PATCH")[0].body).toBe(
-    '{"value":57,"expectedVersion":13,"reason":"Synthetic policy change"}',
+    JSON.stringify({ value: 57, expectedVersion: 13, reason: changeReason }),
   );
   await fits(page);
 });

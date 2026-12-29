@@ -379,7 +379,7 @@ describe("configuration catalog and exact policy values", () => {
       ["notificationCleanupIntervalHours", 169],
     ])
       expect(policyValue(key).safeParse(value).success, key).toBe(false);
-    for (const bad of ["", "a\nb", "a\u200bb", "🚀".repeat(251), " leading"])
+    for (const bad of ["", "a\nb", "a\u200bb", "🚀".repeat(501), " leading"])
       expect(
         configurationBody("initialTrustScore").safeParse({
           value: 48,
@@ -394,6 +394,56 @@ describe("configuration catalog and exact policy values", () => {
         reason,
       }).success,
     ).toBe(false);
+  });
+
+  it("uses the bank's reason length rule for each policy and its history", () => {
+    const typedReason = "🚀".repeat(500);
+    const legacyReason = "🚀".repeat(250);
+    const typed = configurationBody("initialTrustScore");
+    const legacy = configurationBody("branchFundingPolicy");
+    const typedBody = { value: 48, expectedVersion: 12, reason: typedReason };
+    const legacyBody = {
+      value: { minimum: "10.00", maximum: "25.00" },
+      expectedVersion: 12,
+      reason: legacyReason,
+    };
+    expect(typed.safeParse(typedBody).success).toBe(true);
+    expect(
+      typed.safeParse({ ...typedBody, reason: typedReason + "x" }).success,
+    ).toBe(false);
+    expect(legacy.safeParse(legacyBody).success).toBe(true);
+    expect(
+      legacy.safeParse({ ...legacyBody, reason: legacyReason + "x" }).success,
+    ).toBe(false);
+
+    const args = { path: configurationHistory };
+    const typedRow = {
+      settingKey: "initialTrustScore",
+      version: 13,
+      actorId,
+      previousValue: 47,
+      value: 48,
+      reason: typedReason,
+      changedAt,
+    };
+    const legacyRow = {
+      ...typedRow,
+      settingKey: "branchFundingPolicy",
+      version: 12,
+      previousValue: null,
+      value: { minimum: 10.0, maximum: 25.0 },
+      reason: legacyReason,
+    };
+    expect(parse(args, [typedRow, legacyRow])).toMatchObject([
+      { reason: typedReason },
+      { reason: legacyReason },
+    ]);
+    expect(
+      parse(args, [{ ...typedRow, reason: typedReason + "x" }]),
+    ).toBeNull();
+    expect(
+      parse(args, [{ ...legacyRow, reason: legacyReason + "x" }]),
+    ).toBeNull();
   });
 
   it("validates descending filtered history including 100 rows, nullable migrations and exclusive cursors", () => {
