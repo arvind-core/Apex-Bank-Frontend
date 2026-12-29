@@ -409,15 +409,19 @@ const limitField = (path) =>
 const policy = strict({
   settingKey: z.literal("branchFundingPolicy"),
   category: z.literal("branch-funding"),
-  displayName: bankText(150),
-  description: bankText(500),
+  displayName: z.literal("Branch funding limits"),
+  description: z.literal(
+    "Minimum and maximum INR amounts for additional branch funding requests and grants.",
+  ),
   inputType: z.literal("OBJECT"),
   configurable: z.literal(true),
-  affectsFutureOperationsOnly: z.literal(false),
+  affectsFutureOperationsOnly: z.literal(true),
   version: count,
   state: z.enum(["CONFIGURED", "UNCONFIGURED", "INVALID"]),
   value: strict({ minimum: positive, maximum: positive }).nullable(),
-  effect: bankText(500),
+  effect: z.literal(
+    "Applies to new requests and grants. Posted principal and stored request terms are preserved.",
+  ),
   fields: z.tuple([limitField("minimum"), limitField("maximum")]),
   rules: z.tuple([z.literal("Minimum ≤ maximum.")]),
 });

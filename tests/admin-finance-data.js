@@ -6,7 +6,6 @@ import {
   operation,
   reference,
   time,
-  initialAllocation,
   page,
 } from "./admin-data";
 export const period = { from: "2026-06-04", until: "2026-07-03" };
@@ -101,18 +100,30 @@ export const decision = (actor, body) => ({
   }),
 });
 export const policy = {
-  ...initialAllocation,
   settingKey: "branchFundingPolicy",
+  category: "branch-funding",
   displayName: "Branch funding limits",
+  description:
+    "Minimum and maximum INR amounts for additional branch funding requests and grants.",
   inputType: "OBJECT",
-  affectsFutureOperationsOnly: false,
+  configurable: true,
+  affectsFutureOperationsOnly: true,
+  version: 12,
   value: { minimum: 1, maximum: 1000 },
-  rules: ["Minimum ≤ maximum."],
+  state: "CONFIGURED",
+  effect:
+    "Applies to new requests and grants. Posted principal and stored request terms are preserved.",
   fields: ["minimum", "maximum"].map((path) => ({
-    ...initialAllocation.fields[0],
     path,
+    inputType: "DECIMAL",
+    unit: "INR",
+    minimum: 0.01,
     maximum: JSON.rawJSON("99999999999999999.99"),
+    fractionalDigits: 2,
+    optional: false,
+    options: [],
   })),
+  rules: ["Minimum ≤ maximum."],
 };
 export const ledger = {
   transactionReference: "FT-" + operation,

@@ -137,9 +137,15 @@ function setup(backend) {
 }
 
 async function reviewGrant(page) {
+  const limits = page.getByText(
+    "Current approval limits ₹1.00 to ₹1,000.00 · Bank configuration version 12",
+    { exact: true },
+  );
+  await expect(limits).toBeVisible();
   await field(page, "Approved amount (INR)").fill("200.000");
   await button(page, "Review approval").click();
   await expect(heading(page, "Review approval")).toBeFocused();
+  await expect(limits).toBeVisible();
   await fit(page);
 }
 
@@ -369,6 +375,12 @@ test("opens retained funding notice, handles a committed shortfall and reviews a
   await reviewGrant(page);
   await button(page, "Confirm approval").click();
   await expect(heading(page, "Funding approved")).toBeFocused();
+  const receipt = heading(page, "Funding approved").locator("..");
+  await expect(
+    receipt.getByText("Decision policy version", { exact: true }),
+  ).toBeVisible();
+  await expect(receipt.getByText("7", { exact: true })).toBeVisible();
+  await expect(receipt.getByText(identity.ADMIN.userId)).toBeVisible();
   await expect(page.getByText("Approved", { exact: true })).toBeVisible();
   expect(keys).toHaveLength(2);
   expect(keys[0]).not.toBe(keys[1]);
@@ -380,6 +392,7 @@ test("replays a lost rejection with the exact original key after the bank has re
   backend,
 }) => {
   const state = setup(backend);
+  state.policy = { ...policy, state: "UNCONFIGURED", value: null };
   const keys = [];
   bind(backend, decisionPath, (route) => {
     keys.push(
@@ -392,6 +405,13 @@ test("replays a lost rejection with the exact original key after the bank has re
     return keys.length === 1 ? route.abort() : reply(route, state.current);
   });
   await page.goto(detail);
+  await expect(
+    page.getByText(
+      "Funding policy unavailable. Approval requires configured limits.",
+    ),
+  ).toBeVisible();
+  await expect(button(page, "Review approval")).toBeDisabled();
+  await expect(button(page, "Review rejection")).toBeEnabled();
   await field(page, "Rejection reason").fill(" Review forecast ");
   await button(page, "Review rejection").click();
   await button(page, "Confirm rejection").click();

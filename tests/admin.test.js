@@ -1503,6 +1503,59 @@ describe("Admin financial contracts", () => {
     ).toBeTruthy();
     expect(parseFinance(financialActivity, events([event, event]))).toBeNull();
   });
+  it("reads the configured branch funding PolicyView with exact numeric limits", () => {
+    expect(parseFinance(fundingPolicy, policy)).toEqual({
+      state: "CONFIGURED",
+      version: 12,
+      value: { minimum: "1.00", maximum: "1000.00" },
+    });
+    const maximum = "9007199254740993.01";
+    expect(
+      parseFinance(fundingPolicy, {
+        ...policy,
+        value: { minimum: 0.01, maximum: JSON.rawJSON(maximum) },
+      }),
+    ).toHaveProperty("value.maximum", maximum);
+  });
+
+  it("rejects incorrect branch funding metadata, state and version", () => {
+    for (const patch of [
+      { affectsFutureOperationsOnly: false },
+      { affectsFutureOperationsOnly: undefined },
+      { affectsFutureOperationsOnly: "true" },
+      { settingKey: "initialBranchFunding" },
+      { configurable: false },
+      { category: "funding" },
+      { inputType: "DECIMAL" },
+      { displayName: "" },
+      { displayName: "Initial branch funding" },
+      { description: "Initial INR allocation for a newly created branch." },
+      { effect: "Existing branch allocations are preserved." },
+      { description: null },
+      { effect: undefined },
+      { fields: [...policy.fields].reverse() },
+      { fields: [{ ...policy.fields[0], unit: "USD" }, policy.fields[1]] },
+      {
+        fields: [
+          { ...policy.fields[0], fractionalDigits: 3 },
+          policy.fields[1],
+        ],
+      },
+      { rules: [] },
+      { version: 0 },
+      { version: Number.MAX_SAFE_INTEGER + 1 },
+      { state: "PARTIAL" },
+      { state: "INVALID" },
+      { value: null },
+      { value: { minimum: 1.001, maximum: 1000 } },
+    ]) {
+      expect(
+        parseFinance(fundingPolicy, { ...policy, ...patch }),
+        JSON.stringify(patch),
+      ).toBeNull();
+    }
+  });
+
   it("validates ledger snapshots independently and checks policy, actors and final states", () => {
     const settlement = {
       ...ledger,
@@ -1710,6 +1763,92 @@ describe("Admin financial dispatch and recovery", () => {
     );
     expect(env.writes()).toHaveLength(0);
   });
+  it("approves a larger grant through the authorized policy read and preserves both funding policy versions", async () => {
+    const env = await fixture((config) =>
+      config.method === "post"
+        ? res(decision(admin.userId, { ...grant, approvedAmount: 200 }))
+        : financeFallback(config),
+    );
+    const handle = env.route(fundingPath);
+    const ref = await draft(handle, "fundingDecision", grant);
+    expect(handle.getSnapshot()[0].context).toMatchObject({
+      request: {
+        status: "PENDING",
+        requestedAmount: "100.00",
+        requestPolicyVersion: 3,
+      },
+      branch: { branchId: north, status: "ACTIVE" },
+      position: { balance: "1000000.00" },
+      policy: {
+        state: "CONFIGURED",
+        version: 12,
+        value: { minimum: "1.00", maximum: "1000.00" },
+      },
+    });
+    const result = await handle.submit(ref);
+    expect(result.data).toEqual({
+      ...funding,
+      status: "APPROVED",
+      requestedAmount: "100.00",
+      approvedAmount: "200.00",
+      decidedBy: admin.userId,
+      decidedAt: time,
+      transactionReference: "FT-" + operation,
+      decisionPolicyVersion: 7,
+    });
+    expect(handle.getSnapshot()[0].receipt).toEqual(result.data);
+    const policyReads = env.adapter.mock.calls
+      .map(([config]) => config)
+      .filter((config) => config.url === base + fundingPolicy);
+    expect(policyReads).toHaveLength(2);
+    for (const config of policyReads) {
+      expect(config.method).toBe("get");
+      expect(config.headers.get("Authorization")).toBe("Bearer admin-bearer-1");
+      expect(config.headers.has("Idempotency-Key")).toBe(false);
+    }
+    expect(env.writes()).toHaveLength(1);
+    const [post] = env.writes();
+    expect(post.url).toBe(base + fundingPath + "/decision");
+    expect(post.method).toBe("post");
+    expect(post.data).toBe('{"decision":"APPROVE","approvedAmount":200.00}');
+    expect(post.headers.get("Idempotency-Key")).toMatch(/^[0-9a-f-]{36}$/);
+    expect(
+      Object.keys(post.headers.toJSON()).filter(
+        (key) => key.toLowerCase() === "idempotency-key",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it.each(["UNCONFIGURED", "INVALID"])(
+    "blocks approval with a %s policy and allows rejection",
+    async (state) => {
+      const env = await fixture((config) => {
+        if (config.url === base + fundingPolicy)
+          return res({ ...policy, state, value: null });
+        if (config.method === "post")
+          return res(decision(admin.userId, reject));
+        return financeFallback(config);
+      });
+      const handle = env.route(fundingPath);
+      expect(await read(handle, fundingPolicy)).toEqual({
+        data: { state, version: 12, value: null },
+      });
+      expect(await handle.review("fundingDecision", grant)).toHaveProperty(
+        "error.code",
+        "BRANCH_FUNDING_POLICY_UNAVAILABLE",
+      );
+      expect(env.writes()).toHaveLength(0);
+      const ref = await draft(handle, "fundingDecision", reject);
+      expect(await handle.submit(ref)).toHaveProperty(
+        "data.status",
+        "REJECTED",
+      );
+      expect(env.writes()[0].data).toBe(
+        '{"decision":"REJECT","reason":"Review forecast"}',
+      );
+    },
+  );
+
   it("denies approval with an unavailable policy and permits a separate rejection", async () => {
     const env = await fixture((config) => {
       if (config.url === base + fundingPolicy)
