@@ -1,5 +1,6 @@
 import { hasAdminPermit, takeAdminPermit } from "@/app/session/admin";
 import { adminRequest, isAdminApi } from "./admin-paths";
+import { financeWrite } from "./admin-finance-paths";
 import { readAdminJson } from "./admin-response";
 import { noticeRequest } from "./notifications";
 import { takeManagerPermit } from "@/app/session/manager";
@@ -283,11 +284,13 @@ export function createTransport(
       throw new TypeError("Invalid Admin request");
     const manager = !admin && isManagerApi(path);
     const managerPost = manager && managerWrite(args);
-    const managerAmount =
-      managerPost &&
-      ["approvedAmount", "approvedLimit", "requestedAmount"].find((field) =>
-        Object.hasOwn(body ?? {}, field),
-      );
+    const staffAmount =
+      adminSpec?.kind === "inject"
+        ? "amount"
+        : (managerPost || adminSpec?.kind === "fundingDecision") &&
+          ["approvedAmount", "approvedLimit", "requestedAmount"].find((field) =>
+            Object.hasOwn(body ?? {}, field),
+          );
     if (
       manager &&
       (role !== "MANAGER" || !credential || !(managerRead(args) || managerPost))
@@ -443,8 +446,8 @@ export function createTransport(
         }),
         validateStatus: () => true,
         transformResponse: [(data) => data],
-        data: managerAmount
-          ? exactNumericJson(body, managerAmount, positive)
+        data: staffAmount
+          ? exactNumericJson(body, staffAmount, positive)
           : loanWrite?.field
             ? exactNumericJson(body, loanWrite.field, principal)
             : cardWrite
@@ -586,6 +589,33 @@ export function createTransport(
                       method === "GET" &&
                         /^\/loans\/[^/]+\/payments$/.test(path),
                     );
+      // Only a bank error envelope can release a financial write lock.
+      if (
+        admin &&
+        financeWrite(adminSpec.kind) &&
+        status >= 400 &&
+        status !== 401 &&
+        (!/^application\/json(?:\s*;|$)/i.test(
+          response.headers["content-type"] ?? "",
+        ) ||
+          !/(?:^|,)\s*no-store\s*(?:,|$)/i.test(
+            response.headers["cache-control"] ?? "",
+          ) ||
+          !json ||
+          typeof json !== "object" ||
+          !Object.hasOwn(json, "code") ||
+          Object.keys(json).some(
+            (key) =>
+              ![
+                "code",
+                "message",
+                "details",
+                "fieldErrors",
+                "traceId",
+              ].includes(key),
+          ))
+      )
+        return { error: apiError("INVALID_RESPONSE") };
       if (
         method === "POST" &&
         isAcceptance(path) &&

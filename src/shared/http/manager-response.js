@@ -45,7 +45,7 @@ const rateFields = new Set([
   "processingFeeRate",
   "earlyClosureFeeRate",
 ]);
-function decimal(source, scale) {
+export function bankDecimal(source, scale, integralDigits = 17) {
   const [, sign, whole, fraction = "", exponent = "0"] =
     /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(source) ?? [];
   if (!whole || source.length > 100 || Math.abs(Number(exponent)) > 100)
@@ -56,7 +56,7 @@ function decimal(source, scale) {
   const significant = digits.slice(first).replace(/0+$/, "");
   const position = whole.length + Number(exponent) - first;
   if (
-    position > 17 ||
+    position > integralDigits ||
     position < 1 - scale ||
     significant.length - position > scale
   )
@@ -87,7 +87,7 @@ export function readManagerJson(source, additionalMoney) {
           return null;
         if (typeof value !== "number" || typeof context?.source !== "string")
           throw new TypeError("Expected numeric bank amount");
-        return decimal(context.source, rateFields.has(key) ? 4 : 2);
+        return bankDecimal(context.source, rateFields.has(key) ? 4 : 2);
       }
       if (
         typeof value === "number" &&

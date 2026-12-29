@@ -1,3 +1,4 @@
+import { bank } from "../admin-finance-data";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test as base } from "@playwright/test";
 import {
@@ -54,6 +55,14 @@ function sessionToken(number) {
   };
 }
 
+function staffDashboard(backend, role) {
+  if (role === "ADMIN")
+    backend.handlers.set("/api/v1/admin/dashboard/financial-summary", (route) =>
+      route.fulfill({ json: bank, headers: { "cache-control": "no-store" } }),
+    );
+  if (role === "MANAGER") managerAssignments(backend, role);
+}
+
 function managerAssignments(backend, role) {
   if (role !== "MANAGER") return;
   backend.handlers.set("/api/v1/manager/branches", (route) => {
@@ -73,7 +82,7 @@ function verified(backend, role, path = refresh) {
     route.fulfill({ json: sessionToken(1) }),
   );
   backend.handlers.set(me, (route) => route.fulfill({ json: identity[role] }));
-  managerAssignments(backend, role);
+  staffDashboard(backend, role);
 }
 
 const test = base.extend({
@@ -506,7 +515,7 @@ function authHandlers(backend, role = "CUSTOMER") {
     }),
   );
   backend.handlers.set(me, (route) => route.fulfill({ json: identity[role] }));
-  managerAssignments(backend, role);
+  staffDashboard(backend, role);
   backend.handlers.set(api + root + "/logout", (route) =>
     route.fulfill({ status: 204 }),
   );

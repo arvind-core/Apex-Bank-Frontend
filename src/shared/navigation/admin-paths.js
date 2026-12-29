@@ -15,7 +15,20 @@ export const decommissionStatus = (id, operation) =>
   branchDetails(id) + "/decommission/" + operation;
 export const adminNotice = (id) => adminInbox + "/" + id;
 
+export const financeHome = "/admin/finance";
+export const ledgerHome = financeHome + "/central-ledger";
+export const injectCapital = ledgerHome + "/inject";
+export const activityHome = financeHome + "/activity";
+export const branchReport = (id) => financeHome + "/branches/" + id;
+export const fundingHome = "/admin/funding-requests";
+export const fundingDetail = (id) => fundingHome + "/" + id;
+
 const fixed = new Set([
+  financeHome,
+  ledgerHome,
+  injectCapital,
+  activityHome,
+  fundingHome,
   adminHome,
   branchDirectory,
   managerDirectory,
@@ -30,8 +43,15 @@ export function adminRoute(path) {
   if (fixed.has(path)) return { path };
   if (typeof path !== "string") return null;
   const [, root, area, id, section, operation] = path.split("/");
+  if (
+    area === "finance" &&
+    isCanonicalUuid(section) &&
+    path === branchReport(section)
+  )
+    return { path, area, id: section };
   if (root !== "admin" || !isCanonicalUuid(id)) return null;
   if (
+    path === fundingDetail(id) ||
     path === branchDetails(id) ||
     path === branchHistory(id) ||
     path === managerDetails(id) ||

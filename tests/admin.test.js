@@ -1,4 +1,37 @@
 import axios from "axios";
+import { readAdminJson } from "@/shared/http/admin-response";
+import {
+  bankSummary,
+  branchSummary as reportPath,
+  financialActivity,
+  ledgerPosition,
+  ledgerMovements,
+  injections,
+  fundingPolicy,
+  transactionTypes,
+  normalizeAmount,
+} from "@/shared/http/admin-finance-paths";
+import {
+  fundingHome,
+  fundingDetail,
+  injectCapital,
+  ledgerHome,
+  financeHome,
+} from "@/shared/navigation/admin-paths";
+import {
+  bank,
+  report,
+  position,
+  policy,
+  funding,
+  decision,
+  ledger,
+  injected,
+  events,
+  event,
+  period,
+  noticeLink,
+} from "./admin-finance-data";
 import { describe, expect, it, vi } from "vitest";
 import { createBankStore } from "@/app/store";
 import { safeReturnPath } from "@/app/paths";
@@ -21,6 +54,7 @@ import {
 } from "./fixtures";
 import {
   accepted,
+  account,
   assignment,
   branch,
   branchIntent,
@@ -1131,5 +1165,802 @@ describe("Admin failure boundaries", () => {
       "INVALID_RESPONSE",
     );
     expect(handle.getSnapshot()[0]).toHaveProperty("status", "unconfirmed");
+  });
+});
+const fundingPath = fundingDetail(reference);
+const grant = { decision: "APPROVE", approvedAmount: "200.00" };
+const reject = { decision: "REJECT", reason: "Review forecast" };
+const capital = { amount: "200.00", reason: "Simulated capital" };
+const payload = (path, body) => ({
+  path,
+  method: "POST",
+  body,
+  headers: { "Idempotency-Key": operation },
+});
+const parseFinance = (path, data, params) => {
+  const args = { path, params };
+  const spec = adminRequest(args);
+  return adminResponse(spec, args, {
+    status: 200,
+    data: readAdminJson(JSON.stringify(data), spec.kind),
+  });
+};
+const financeFallback = (config) => {
+  switch (config.url.slice(base.length)) {
+    case fundingPath:
+      return res(funding);
+    case fundingPolicy:
+      return res(policy);
+    case ledgerPosition:
+      return res(position);
+    default:
+      return fallback(config);
+  }
+};
+
+describe("Admin financial contracts", () => {
+  it("restricts finance paths, paired India dates, independent dates and pagination", () => {
+    for (const path of [bankSummary, reportPath(north), financialActivity]) {
+      for (const params of [
+        undefined,
+        period,
+        { from: "2024-01-01", until: "2024-12-31" },
+      ])
+        expect(adminRequest({ path, params })).toHaveProperty("read", true);
+      for (const params of [
+        { from: period.from },
+        { until: period.until },
+        { ...period, to: period.until },
+        { from: "2024-01-01", until: "2025-01-01" },
+        { from: "2023-02-29", until: "2023-03-01" },
+        { from: period.until, until: period.from },
+        { from: [period.from], until: period.until },
+        { from: "0000-01-01", until: period.until },
+      ])
+        expect(adminRequest({ path, params })).toBeNull();
+    }
+    for (const path of [financialActivity, fundingHome]) {
+      expect(
+        adminRequest({
+          path,
+          params: { page: 1000, pageSize: 100, branchId: north },
+        }),
+      ).toBeTruthy();
+      for (const params of [
+        { page: -1 },
+        { page: 1001 },
+        { pageSize: 0 },
+        { pageSize: 101 },
+        { page: "1" },
+        { branchId: "bad" },
+        { page: undefined },
+      ])
+        expect(adminRequest({ path, params })).toBeNull();
+    }
+    for (const path of [ledgerMovements, fundingHome]) {
+      expect(
+        adminRequest({ path, params: { from: period.from } }),
+      ).toBeTruthy();
+      expect(adminRequest({ path, params: { to: period.until } })).toBeTruthy();
+      expect(adminRequest({ path, params: period })).toBeNull();
+    }
+    for (const path of [ledgerPosition, fundingPolicy, fundingPath])
+      expect(adminRequest({ path, params: {} })).toBeNull();
+    for (const path of [
+      fundingPath + "/",
+      fundingPath + "?page=0",
+      fundingPath.replace("admin", "%61dmin"),
+      reportPath(north).replace(north, "../" + north),
+      "/admin/configuration/settings/other",
+      injections,
+    ])
+      expect(adminRequest({ path })).toBeNull();
+    expect(
+      adminRequest({ path: fundingPolicy, method: "PATCH", body: policy }),
+    ).toBeNull();
+    expect(safeReturnPath(injectCapital, "ADMIN")).toBe(injectCapital);
+    expect(safeReturnPath(fundingPath, "MANAGER")).toBeNull();
+    expect(safeReturnPath(fundingPath + "%2f", "ADMIN")).toBeNull();
+  });
+  it("accepts only exact positive amounts, normalized Unicode and decision-specific payloads", () => {
+    expect(normalizeAmount(" 000123.4500 ")).toBe("123.45");
+    for (const amount of [
+      "0",
+      "1e2",
+      "1.001",
+      "100000000000000000",
+      "-1",
+      1,
+      null,
+    ])
+      expect(
+        adminRequest(payload(injections, { ...capital, amount })),
+      ).toBeNull();
+    for (const reason of [
+      "",
+      "\u00a0",
+      " bad",
+      "x\u0000",
+      "x\udfff",
+      "🙂".repeat(251),
+    ])
+      expect(
+        adminRequest(payload(injections, { ...capital, reason })),
+        JSON.stringify(reason),
+      ).toBeNull();
+    expect(
+      adminRequest(
+        payload(injections, {
+          amount: "99999999999999999.99",
+          reason: "🙂".repeat(250),
+        }),
+      ),
+    ).toHaveProperty("status", 201);
+    for (const body of [
+      grant,
+      reject,
+      { ...grant, approvedAmount: "100" },
+      { ...grant, approvedAmount: "99.99", reason: "Partial" },
+    ])
+      expect(
+        adminRequest(payload(fundingPath + "/decision", body)),
+      ).toHaveProperty("kind", "fundingDecision");
+    for (const body of [
+      { ...reject, approvedAmount: null },
+      { ...reject, reason: " " },
+      { ...grant, reason: null },
+      { ...grant, amount: 1 },
+      { decision: "APPROVE" },
+    ])
+      expect(adminRequest(payload(fundingPath + "/decision", body))).toBeNull();
+    expect(
+      adminRequest({ ...payload(injections, capital), params: {} }),
+    ).toBeNull();
+    expect(
+      adminRequest({
+        ...payload(injections, capital),
+        headers: { "Idempotency-Key": operation, extra: "bad" },
+      }),
+    ).toBeNull();
+  });
+  it("decodes exact source tokens and separates stored money from wide sums", () => {
+    const source = '{"balance":9.00719925474099301e15,"amount":1.20e-1}';
+    expect(readAdminJson(source, "position")).toEqual({
+      balance: "9007199254740993.01",
+      amount: "0.12",
+    });
+    for (const token of [
+      '"1.00"',
+      "1e-3",
+      "1e99",
+      "100000000000000000",
+      "-0",
+      "-1",
+      "null",
+      "1.001",
+      "NaN",
+    ])
+      expect(
+        readAdminJson('{"balance":' + token + "}", "position"),
+      ).toBeUndefined();
+    for (const token of ["1e2", "9007199254740992", "1.0", "-1"])
+      expect(
+        readAdminJson('{"count":' + token + "}", "activity"),
+      ).toBeUndefined();
+    const value = JSON.rawJSON("100000000000000000.01");
+    expect(
+      parseFinance(bankSummary, {
+        ...bank,
+        branchTotals: { ...bank.branchTotals, branchFunds: value },
+      }),
+    ).toHaveProperty("branchTotals.branchFunds", "100000000000000000.01");
+    expect(
+      parseFinance(bankSummary, { ...bank, centralLedgerBalance: value }),
+    ).toBeNull();
+    expect(
+      parseFinance(reportPath(south), {
+        ...report,
+        positions: { ...report.positions, branchFunds: value },
+      }),
+    ).toBeNull();
+    expect(
+      parseFinance(ledgerPosition, { ...position, balance: 0 }),
+    ).toHaveProperty("balance", "0.00");
+  });
+  it("checks snapshots, India day rollover, branch identity, loan subsets and movement groups", () => {
+    expect(parseFinance(bankSummary, bank)).toHaveProperty(
+      "branchCounts.closed",
+      1,
+    );
+    expect(parseFinance(reportPath(south), report)).toHaveProperty(
+      "status",
+      "CLOSED",
+    );
+    expect(parseFinance(reportPath(north), report)).toBeNull();
+    expect(
+      parseFinance(bankSummary, { ...bank, asOf: "2026-07-03T18:30:00Z" }),
+    ).toBeNull();
+    expect(
+      parseFinance(bankSummary, {
+        ...bank,
+        asOf: "2026-07-03T18:29:59.999999Z",
+      }),
+    ).toBeTruthy();
+    for (const patch of [
+      { branchCounts: { ...bank.branchCounts, total: 2 } },
+      { movements: [...bank.movements, bank.movements[0]] },
+      { movements: [{ ...bank.movements[0], direction: "DECREASE" }] },
+      {
+        activity: {
+          ...bank.activity,
+          loanDisbursements: {
+            ...bank.activity.loanDisbursements,
+            processingFees: 3,
+          },
+        },
+      },
+      {
+        activity: {
+          ...bank.activity,
+          loanRepayments: {
+            ...bank.activity.loanRepayments,
+            earlyClosures: { count: 1, amount: 151 },
+          },
+        },
+      },
+    ])
+      expect(parseFinance(bankSummary, { ...bank, ...patch })).toBeNull();
+    expect(
+      parseFinance(
+        financialActivity,
+        { ...events([]), ...page([], 100, 20, 21) },
+        { page: 100 },
+      ),
+    ).toHaveProperty("totalPages", 2);
+  });
+  it("checks all event types, attribution, filters, link fields and timestamp ties", () => {
+    const { fundingRequestId, ...baseEvent } = event;
+    for (const type of transactionTypes) {
+      const administrative = [
+        "CENTRAL_FUND_INJECTION",
+        "BRANCH_INITIAL_FUNDING",
+        "BRANCH_FUNDING_APPROVAL",
+        "BRANCH_FUNDS_RETURN",
+        "BRANCH_DEPOSIT_CONSOLIDATION",
+        "ACCOUNT_BRANCH_RELOCATION",
+      ].includes(type);
+      const only =
+        type === "CENTRAL_FUND_INJECTION" ||
+        type === "CREDIT_CARD_PURCHASE" ||
+        type === "CREDIT_CARD_ASSESSMENT" ||
+        type.startsWith("CREDIT_CARD_REWARD");
+      const row = {
+        ...baseEvent,
+        transactionType: type,
+        kind: administrative
+          ? "ADMINISTRATIVE_ACCOUNTING"
+          : "CUSTOMER_ACTIVITY",
+        branchIds: only ? [] : [north],
+        branchAttribution: only ? "BANK_ONLY" : "BRANCH",
+        ...(type === "BRANCH_FUNDING_APPROVAL" && { fundingRequestId }),
+        ...(type === "LOAN_PAYMENT" && {
+          branchIds: [north, south],
+          servicingBranchId: south,
+        }),
+        ...(["BRANCH_FUNDS_RETURN", "BRANCH_DEPOSIT_CONSOLIDATION"].includes(
+          type,
+        ) && {
+          decommissionOperationId: operation,
+          decommissionSourceBranchId: north,
+        }),
+      };
+      expect(
+        parseFinance(financialActivity, events([row]), {
+          transactionType: type,
+        }),
+      ).toBeTruthy();
+    }
+    const failed = {
+      ...baseEvent,
+      transactionType: "ACCOUNT_TRANSFER",
+      status: "FAILED",
+      kind: "CUSTOMER_ACTIVITY",
+      branchIds: [],
+      branchAttribution: "UNAVAILABLE",
+    };
+    expect(
+      parseFinance(financialActivity, events([failed]), { status: "FAILED" }),
+    ).toBeTruthy();
+    expect(
+      parseFinance(financialActivity, events([failed]), {
+        status: "FAILED",
+        branchId: north,
+      }),
+    ).toBeNull();
+    for (const patch of [
+      { branchIds: [north, north] },
+      { fundingRequestId: "../bad" },
+      { customerId: lead },
+      { transactionAt: "2026-07-03T18:30:00Z" },
+      { servicingBranchId: north },
+      { status: "FAILED" },
+      { amount: "200" },
+    ])
+      expect(
+        parseFinance(financialActivity, events([{ ...event, ...patch }])),
+      ).toBeNull();
+    const earlier = { ...event, transactionReference: "FT-" + north };
+    expect(
+      parseFinance(financialActivity, events([event, earlier])),
+    ).toBeTruthy();
+    expect(
+      parseFinance(financialActivity, events([earlier, event])),
+    ).toBeNull();
+    expect(
+      parseFinance(financialActivity, events([earlier, event]), {
+        sort: "transactionAt,asc",
+      }),
+    ).toBeTruthy();
+    expect(parseFinance(financialActivity, events([event, event]))).toBeNull();
+  });
+  it("validates ledger snapshots independently and checks policy, actors and final states", () => {
+    const settlement = {
+      ...ledger,
+      movementType: "CREDIT_CARD_CREDIT_SETTLEMENT",
+      direction: "DECREASE",
+      reason: null,
+      resultingBalance: 400,
+      transactionReference: "FT-" + north,
+    };
+    expect(
+      parseFinance(ledgerMovements, page([ledger, settlement])),
+    ).toBeTruthy();
+    for (const patch of [
+      { direction: "DECREASE" },
+      { amount: 0 },
+      { previousBalance: 501 },
+      { resultingBalance: 599 },
+      { transactionReference: "bad" },
+    ])
+      expect(
+        parseFinance(ledgerMovements, page([{ ...ledger, ...patch }])),
+      ).toBeNull();
+    expect(parseFinance(fundingPolicy, policy)).toHaveProperty(
+      "value.minimum",
+      "1.00",
+    );
+    for (const value of [
+      { minimum: 100, maximum: 1 },
+      { minimum: 0, maximum: 100 },
+      { minimum: 1, maximum: "100" },
+    ])
+      expect(parseFinance(fundingPolicy, { ...policy, value })).toBeNull();
+    expect(parseFinance(fundingPath, funding)).toHaveProperty(
+      "requestingManagerId",
+      lead,
+    );
+    for (const patch of [
+      { requestingManagerId: null },
+      { decidedBy: account },
+      { approvedAmount: 100 },
+      { status: "APPROVED" },
+      { status: "REJECTED" },
+      { requestId: south },
+      { requestPolicyVersion: 0 },
+    ])
+      expect(parseFinance(fundingPath, { ...funding, ...patch })).toBeNull();
+    expect(
+      parseFinance(fundingHome, page([decision(account, reject)]), {
+        status: "REJECTED",
+      }),
+    ).toBeTruthy();
+    expect(
+      parseFinance(fundingHome, page([decision(account, reject)]), {
+        status: "PENDING",
+      }),
+    ).toBeNull();
+    const noticeFor = (deepLink) =>
+      parseFinance("/notifications/" + note, { ...notice, deepLink });
+    expect(noticeFor(noticeLink).to).toBe(fundingHome);
+    expect(noticeFor(noticeLink + "/" + north).to).toBeNull();
+  });
+});
+describe("Admin financial dispatch and recovery", () => {
+  it("enforces role, route, bearer, frozen body and single use of each permit", async () => {
+    for (const identity of [customer, managerIdentity]) {
+      const env = await fixture(financeFallback, { identity });
+      expect(env.route(injectCapital)).toBeNull();
+      await expect(
+        env.request(payload(injections, capital), "bearer", identity.role),
+      ).rejects.toThrow();
+    }
+    const env = await fixture(
+      (config) =>
+        config.method === "post" ? res(injected, 201) : financeFallback(config),
+      {
+        intercept: async (transport, input, bearer, role) => {
+          if (input.path !== injections) return transport(input, bearer, role);
+          expect(Object.isFrozen(input.body)).toBe(true);
+          await expect(transport({ ...input }, bearer, role)).rejects.toThrow();
+          const result = await transport(input, bearer, role);
+          await expect(transport(input, bearer, role)).rejects.toThrow();
+          return result;
+        },
+      },
+    );
+    const handle = env.route(injectCapital);
+    await expect(
+      env.request(payload(injections, capital), "admin-bearer-1", "ADMIN"),
+    ).rejects.toThrow();
+    expect(
+      await env.session.authorizedRequest(payload(injections, capital)),
+    ).toHaveProperty("error");
+    expect(await read(handle, bankSummary)).toHaveProperty(
+      "notDispatched",
+      true,
+    );
+    expect(await handle.review("fundingDecision", grant)).toHaveProperty(
+      "error",
+    );
+    const ref = await draft(handle, "inject", capital);
+    const results = await Promise.all([handle.submit(ref), handle.submit(ref)]);
+    expect(results[0]).toHaveProperty("data.resultingBalance", "1000200.00");
+    expect(results[1]).toHaveProperty("notDispatched", true);
+    expect(env.writes()).toHaveLength(1);
+    expect(env.writes()[0].data).toBe(
+      '{"amount":200.00,"reason":"Simulated capital"}',
+    );
+    expect(env.writes()[0].headers.get("Idempotency-Key")).toMatch(
+      /^[a-f0-9-]{36}$/,
+    );
+    expect(await handle.submit(ref, true)).toHaveProperty(
+      "notDispatched",
+      true,
+    );
+  });
+  it.each(["wrong bearer", "stale route", "renewed session"])(
+    "cancels a permit at dispatch for %s",
+    async (mode) => {
+      let env;
+      env = await fixture(financeFallback, {
+        intercept: async (transport, input, bearer, role) => {
+          if (input.path === injections) {
+            if (mode === "wrong bearer") bearer = "other";
+            if (mode === "stale route") env.leave();
+            if (mode === "renewed session") await env.login();
+          }
+          return transport(input, bearer, role);
+        },
+      });
+      const handle = env.route(injectCapital);
+      const ref = await draft(handle, "inject", capital);
+      expect(await handle.submit(ref)).toHaveProperty("notDispatched", true);
+      expect(env.writes()).toHaveLength(0);
+    },
+  );
+  it.each(["malformed", "timeout", "server failure", "conflict"])(
+    "locks injection after %s through same-login navigation and renewal",
+    async (outcome) => {
+      let wall = Date.now();
+      const env = await fixture(
+        (config) => {
+          if (config.method !== "post") return financeFallback(config);
+          if (outcome === "timeout") throw new Error("lost");
+          if (outcome === "malformed")
+            return res({ ...injected, amount: 201 }, 201);
+          return outcome === "conflict"
+            ? problem("IDEMPOTENCY_CONFLICT")
+            : problem("FINANCIAL_OPERATION_FAILED", 503);
+        },
+        {
+          now: () => wall,
+          refresh: (turn) =>
+            turn === 2
+              ? problem("SERVICE_UNAVAILABLE", 503)
+              : res({
+                  ...access("staff-" + turn),
+                  expiresAt: new Date(wall + 300000).toISOString(),
+                }),
+        },
+      );
+      let handle = env.route(injectCapital);
+      const ref = await draft(handle, "inject", capital);
+      expect(await handle.submit(ref)).toHaveProperty("error");
+      env.route(ledgerHome);
+      wall += 300001;
+      await read(env.route(ledgerHome), ledgerPosition);
+      expect(env.store.getState().auth).toMatchObject({
+        status: "unavailable",
+        recoverable: true,
+      });
+      await env.session.retry();
+      handle = env.route(injectCapital);
+      expect(handle.getSnapshot()[0]).toMatchObject({
+        status: "unconfirmed",
+        ref,
+        intent: { body: capital },
+      });
+      expect(await handle.submit(ref, true)).toHaveProperty(
+        "notDispatched",
+        true,
+      );
+      expect(await handle.review("inject", capital)).toHaveProperty(
+        "error.code",
+        "ADMIN_ACTION_OPEN",
+      );
+      expect(env.writes()).toHaveLength(1);
+      await env.login();
+      expect(env.route(injectCapital).getSnapshot()).toEqual([]);
+    },
+  );
+  it("invalidates stale injection review and blocks overflow without dispatch", async () => {
+    let balance = 0;
+    const env = await fixture(() => res({ ...position, balance }));
+    const handle = env.route(injectCapital);
+    const ref = await draft(handle, "inject", capital);
+    balance = 1;
+    expect(await handle.submit(ref)).toHaveProperty(
+      "error.code",
+      "ADMIN_REVIEW_CHANGED",
+    );
+    balance = JSON.rawJSON("99999999999999999.99");
+    expect(await handle.review("inject", capital)).toHaveProperty(
+      "error.code",
+      "CENTRAL_LEDGER_LIMIT",
+    );
+    expect(env.writes()).toHaveLength(0);
+  });
+  it("denies approval with an unavailable policy and permits a separate rejection", async () => {
+    const env = await fixture((config) => {
+      if (config.url === base + fundingPolicy)
+        return problem("BRANCH_FUNDING_POLICY_UNAVAILABLE", 503);
+      if (config.method === "post") return res(decision(admin.userId, reject));
+      return financeFallback(config);
+    });
+    const handle = env.route(fundingPath);
+    expect(await handle.review("fundingDecision", grant)).toHaveProperty(
+      "error.code",
+      "BRANCH_FUNDING_POLICY_UNAVAILABLE",
+    );
+    const ref = await draft(handle, "fundingDecision", reject);
+    expect(await handle.submit(ref)).toHaveProperty("data.status", "REJECTED");
+    expect(env.writes().map(calls)[0].body).toEqual(reject);
+    expect(
+      env.adapter.mock.calls.filter(([c]) => c.url.endsWith(ledgerPosition)),
+    ).toHaveLength(0);
+  });
+  it.each(["policy", "position", "request", "branch"])(
+    "requires a new review after a change to %s",
+    async (change) => {
+      let changed = false;
+      const env = await fixture((config) => {
+        if (changed) {
+          if (change === "request" && config.url === base + fundingPath)
+            return res({ ...funding, requestedAmount: 300 });
+          if (change === "policy" && config.url === base + fundingPolicy)
+            return res({ ...policy, version: 14 });
+          if (change === "position" && config.url === base + ledgerPosition)
+            return res({ ...position, balance: 300 });
+          if (change === "branch" && config.url === base + branchPath)
+            return res(branch(north, { currentManager: summary(candidate) }));
+        }
+        return financeFallback(config);
+      });
+      const handle = env.route(fundingPath);
+      const ref = await draft(handle, "fundingDecision", grant);
+      changed = true;
+      expect(await handle.submit(ref)).toHaveProperty(
+        "error.code",
+        "ADMIN_REVIEW_CHANGED",
+      );
+      expect(env.writes()).toHaveLength(0);
+    },
+  );
+  it.each(["receipt", "shortfall"])(
+    "recovers the original %s without a new preflight",
+    async (outcome) => {
+      let count = 0;
+      const env = await fixture((config) => {
+        if (config.method === "post") {
+          if (++count === 1) throw new Error("lost");
+          if (count === 2 && outcome === "shortfall")
+            return problem("INSUFFICIENT_CENTRAL_LEDGER_FUNDS");
+          return res(decision(admin.userId, { ...grant, approvedAmount: 200 }));
+        }
+        if (count === 1) return problem("BRANCH_FUNDING_REQUEST_RESOLVED");
+        return financeFallback(config);
+      });
+      let handle = env.route(fundingPath);
+      const ref = await draft(handle, "fundingDecision", grant);
+      expect(await handle.submit(ref)).toHaveProperty("error.code", "NETWORK");
+      env.route(financeHome);
+      handle = env.route(fundingPath);
+      expect(await handle.review("fundingDecision", reject)).toHaveProperty(
+        "error.code",
+        "ADMIN_ACTION_OPEN",
+      );
+      const recovered = await handle.submit(ref, true);
+      expect(env.writes().map(calls)[1]).toEqual(env.writes().map(calls)[0]);
+      if (outcome === "shortfall") {
+        expect(recovered.data).toEqual({ shortfall: true });
+        expect(await read(handle, fundingPath)).toHaveProperty(
+          "data.status",
+          "PENDING",
+        );
+        const retry = await draft(handle, "fundingDecision", grant);
+        expect(await handle.submit(retry)).toHaveProperty(
+          "data.status",
+          "APPROVED",
+        );
+        expect(env.writes().map(calls)[2].key).not.toBe(
+          env.writes().map(calls)[0].key,
+        );
+      } else expect(recovered).toHaveProperty("data.status", "APPROVED");
+    },
+  );
+  it.each(["wall", "monotonic"])(
+    "retains an ambiguous decision lock after the %s boundary",
+    async (clock) => {
+      const start = Date.now();
+      let wall = start;
+      const mono = vi.spyOn(performance, "now");
+      try {
+        const env = await fixture(
+          (config) =>
+            config.method === "post"
+              ? problem("IDEMPOTENCY_CONFLICT")
+              : financeFallback(config),
+          { now: () => wall },
+        );
+        const handle = env.route(fundingPath);
+        const ref = await draft(handle, "fundingDecision", grant);
+        await handle.submit(ref);
+        expect(handle.recoverable(ref)).toBe(true);
+        const until = handle.getSnapshot()[0].recoverUntil;
+        if (clock === "wall") wall = until.wall;
+        else mono.mockReturnValue(until.mono);
+        expect(handle.recoverable(ref)).toBe(false);
+        expect(await handle.submit(ref, true)).toHaveProperty(
+          "notDispatched",
+          true,
+        );
+        expect(await handle.review("fundingDecision", reject)).toHaveProperty(
+          "error.code",
+          "ADMIN_ACTION_OPEN",
+        );
+        expect(env.writes()).toHaveLength(1);
+      } finally {
+        mono.mockRestore();
+      }
+    },
+  );
+  it("retains malformed decision receipts and conflicts after a lost reply", async () => {
+    let count = 0;
+    const env = await fixture((config) => {
+      if (config.method !== "post") return financeFallback(config);
+      if (++count === 1)
+        return res(decision(account, { ...grant, approvedAmount: 200 }));
+      return problem("BRANCH_FUNDING_REQUEST_RESOLVED");
+    });
+    const handle = env.route(fundingPath);
+    const ref = await draft(handle, "fundingDecision", grant);
+    expect(await handle.submit(ref)).toHaveProperty(
+      "error.code",
+      "INVALID_RESPONSE",
+    );
+    expect(await handle.submit(ref, true)).toHaveProperty(
+      "error.code",
+      "BRANCH_FUNDING_REQUEST_RESOLVED",
+    );
+    expect(handle.getSnapshot()[0].status).toBe("unconfirmed");
+  });
+});
+describe("Finance session isolation and bank outcomes", () => {
+  it("keeps the reporting period through same-identity renewal and clears it on a different login", async () => {
+    const env = await fixture(financeFallback);
+    const handle = env.route(financeHome);
+    handle.setPeriod(period);
+    expect(env.route("/admin/finance/activity").period).toEqual(period);
+    handle.setPeriod({});
+    expect(env.route("/admin/dashboard").period).toEqual(period);
+    await env.login({ ...admin, userId: account });
+    expect(env.route(financeHome).period).toEqual({});
+  });
+  it("holds a dispatched injection after a late success on a closed route", async () => {
+    const started = deferred();
+    const released = deferred();
+    const env = await fixture(async (config) => {
+      if (config.method !== "post") return financeFallback(config);
+      started.resolve();
+      await released.promise;
+      return res(injected, 201);
+    });
+    const handle = env.route(injectCapital);
+    const ref = await draft(handle, "inject", capital);
+    const pendingResult = handle.submit(ref);
+    await started.promise;
+    env.route(ledgerHome);
+    released.resolve();
+    expect(await pendingResult).toHaveProperty("error.code", "CANCELLED");
+    const next = env.route(injectCapital);
+    expect(next.getSnapshot()[0]).toMatchObject({ status: "unconfirmed", ref });
+    expect(await next.submit(ref, true)).toHaveProperty("notDispatched", true);
+  });
+  it("does not release a decision on a conflicting shortfall envelope", async () => {
+    const env = await fixture((config) =>
+      config.method === "post"
+        ? res(
+            { code: "INSUFFICIENT_CENTRAL_LEDGER_FUNDS", status: "APPROVED" },
+            409,
+          )
+        : financeFallback(config),
+    );
+    const handle = env.route(fundingPath);
+    const ref = await draft(handle, "fundingDecision", grant);
+    expect(await handle.submit(ref)).toHaveProperty(
+      "error.code",
+      "INVALID_RESPONSE",
+    );
+    expect(handle.getSnapshot()[0].status).toBe("unconfirmed");
+  });
+  it.each([
+    ["BRANCH_FUNDING_AMOUNT_OUT_OF_RANGE", 422],
+    ["BRANCH_FUNDING_REQUEST_NOT_FOUND", 404],
+    ["BRANCH_FUNDING_BRANCH_UNAVAILABLE", 409],
+    ["BRANCH_FUNDING_REQUEST_RESOLVED", 409],
+  ])(
+    "releases only a first-attempt definitive %s response",
+    async (code, http) => {
+      const env = await fixture((config) =>
+        config.method === "post"
+          ? problem(code, http)
+          : financeFallback(config),
+      );
+      const handle = env.route(fundingPath);
+      const ref = await draft(handle, "fundingDecision", grant);
+      expect(await handle.submit(ref)).toHaveProperty("error.code", code);
+      expect(handle.getSnapshot()).toEqual([]);
+      expect(env.writes()).toHaveLength(1);
+    },
+  );
+  it("recovers a funding decision after same-identity rate-limited renewal, then erases it on logout", async () => {
+    let wall = Date.now();
+    const env = await fixture(
+      (config) =>
+        config.method === "post"
+          ? problem("IDEMPOTENCY_CONFLICT")
+          : financeFallback(config),
+      {
+        now: () => wall,
+        refresh: (turn) =>
+          turn === 2
+            ? problem("RATE_LIMIT_EXCEEDED", 429)
+            : res({
+                ...access("new-" + turn),
+                expiresAt: new Date(wall + 300000).toISOString(),
+              }),
+      },
+    );
+    let handle = env.route(fundingPath);
+    const ref = await draft(handle, "fundingDecision", grant);
+    await handle.submit(ref);
+    wall += 300001;
+    await read(handle, fundingPath);
+    expect(env.store.getState().auth).toMatchObject({
+      status: "unavailable",
+      recoverable: true,
+    });
+    await env.session.retry();
+    handle = env.route(fundingPath);
+    expect(handle.recoverable(ref)).toBe(true);
+    expect(await handle.submit(ref, true)).toHaveProperty(
+      "error.code",
+      "IDEMPOTENCY_CONFLICT",
+    );
+    expect(env.writes().map(calls)[1]).toEqual(env.writes().map(calls)[0]);
+    await env.session.signOut();
+    expect(env.route(fundingPath)).toBeNull();
+    await env.login();
+    expect(env.route(fundingPath).getSnapshot()).toEqual([]);
   });
 });

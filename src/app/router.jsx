@@ -65,6 +65,12 @@ const ManagerDashboard = defer(manager, "Dashboard");
 const ManagerBranchPage = defer(manager, "ManagerBranchPage");
 const ManagerInbox = defer(manager, "ManagerInbox");
 const AdminDashboard = defer(admin, "Dashboard");
+const FinancialOverview = defer(admin, "FinancialOverview");
+const CentralLedger = defer(admin, "CentralLedger");
+const Injection = defer(admin, "Injection");
+const FinancialActivity = defer(admin, "FinancialActivity");
+const FundingDirectory = defer(admin, "FundingDirectory");
+const FundingDetail = defer(admin, "FundingDetail");
 const BranchDirectory = defer(admin, "BranchDirectory");
 const BranchCreate = defer(admin, "BranchCreate");
 const BranchDetail = defer(admin, "BranchDetail");
@@ -360,6 +366,48 @@ export function buildRoutes({ theme, session, assignmentSource, avatar }) {
         ]),
         roleRoute("ADMIN", "employee", AdminWorkspace, [
           page("dashboard", AdminDashboard, "Dashboard", "Admin dashboard"),
+          page(
+            "finance",
+            FinancialOverview,
+            "Financial overview",
+            "Financial overview",
+          ),
+          page(
+            "finance/branches/:branchId",
+            FinancialOverview,
+            "Branch financial report",
+            "Branch financial report",
+          ),
+          page(
+            "finance/central-ledger",
+            CentralLedger,
+            "Central Ledger",
+            "Central Ledger",
+          ),
+          page(
+            "finance/central-ledger/inject",
+            Injection,
+            "Inject capital",
+            "Inject capital",
+          ),
+          page(
+            "finance/activity",
+            FinancialActivity,
+            "Financial activity",
+            "Financial activity",
+          ),
+          page(
+            "funding-requests",
+            FundingDirectory,
+            "Funding requests",
+            "Funding requests",
+          ),
+          page(
+            "funding-requests/:requestId",
+            FundingDetail,
+            "Funding request",
+            "Funding request",
+          ),
           page("branches", BranchDirectory, "Branches", "Branches"),
           page("branches/new", BranchCreate, "Create branch", "Create branch"),
           page(

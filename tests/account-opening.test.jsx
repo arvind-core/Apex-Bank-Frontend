@@ -13,6 +13,8 @@ import {
   openingTypes,
 } from "./customer-data";
 import { access, admin, customer, deferred, memoryTabs } from "./fixtures";
+import { readAdminJson } from "@/shared/http/admin-response";
+import { bank } from "./admin-finance-data";
 
 const openingPath = "/customer/accounts/open";
 
@@ -26,6 +28,14 @@ function renderOpening(identity = customer) {
     if (path === "/auth/me") return { status: 200, data: identity };
     if (path === "/notifications/unread-count" && identity.role === "ADMIN")
       return { status: 200, data: { count: 0 } };
+    if (
+      path === "/admin/dashboard/financial-summary" &&
+      identity.role === "ADMIN"
+    )
+      return {
+        status: 200,
+        data: readAdminJson(JSON.stringify(bank), "bankSummary"),
+      };
     if (path === "/account-types") return { status: 200, data: openingTypes() };
     if (path === "/branches")
       return { status: 200, data: { items: openingBranches } };
@@ -140,6 +150,7 @@ it("never mounts the opening flow for an already verified employee", async () =>
     "/auth/employee/refresh",
     "/auth/me",
     "/notifications/unread-count",
+    "/admin/dashboard/financial-summary",
   ]);
   await act(() => app.session.dispose());
 });

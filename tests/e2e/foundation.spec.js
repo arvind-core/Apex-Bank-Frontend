@@ -1,4 +1,5 @@
 import { expect } from "@playwright/test";
+
 import {
   accessibility,
   api,
@@ -298,6 +299,7 @@ test("wrong role is forbidden before mounting and verified users can reach their
   backend,
 }, testInfo) => {
   verified(backend, "ADMIN", employeeRefresh);
+  const summary = api + "/admin/dashboard/financial-summary";
   await page.goto("/manager/dashboard");
   await expect(
     page.getByRole("heading", { name: "Access forbidden" }),
@@ -320,7 +322,12 @@ test("wrong role is forbidden before mounting and verified users can reach their
   await screenshot(page, testInfo, "admin-dark");
   expect(
     backend.calls.filter(({ path }) => path !== health).map(({ path }) => path),
-  ).toEqual([employeeRefresh, me, "/api/v1/notifications/unread-count"]);
+  ).toEqual([
+    employeeRefresh,
+    me,
+    "/api/v1/notifications/unread-count",
+    summary,
+  ]);
 });
 
 test("direct Manager branch entry requires a verified assignment", async ({

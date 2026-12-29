@@ -7,6 +7,10 @@ import { Workspace } from "@/shared/layouts/workspace";
 import { MissingPage } from "@/app/route-views";
 import {
   adminHome,
+  financeHome,
+  ledgerHome,
+  activityHome,
+  fundingHome,
   adminRoute,
   branchDirectory,
   managerDirectory,
@@ -20,7 +24,7 @@ import { AdminBell } from "./notifications";
 const items = [
   { label: "Dashboard", icon: House, to: adminHome },
   { label: "Organization", icon: Building2, to: branchDirectory, end: false },
-  { label: "Finance", icon: Landmark },
+  { label: "Finance", icon: Landmark, to: financeHome, end: false },
   { label: "Bank Configuration", icon: Settings },
   { label: "Audit & Exports", icon: ListChecks },
 ];
@@ -72,11 +76,18 @@ function AdminScope({ session, pathname, identity, revision, ...props }) {
     personnel ||
     pathname === branchDirectory ||
     pathname.startsWith(branchDirectory + "/");
-  const navigation = personnel
+  const funding =
+    pathname === fundingHome || pathname.startsWith(fundingHome + "/");
+  const finance = funding || pathname.startsWith(financeHome);
+  const navigation = funding
     ? items.map((item) =>
-        item.to === branchDirectory ? { ...item, also: pathname } : item,
+        item.to === financeHome ? { ...item, also: pathname } : item,
       )
-    : items;
+    : personnel
+      ? items.map((item) =>
+          item.to === branchDirectory ? { ...item, also: pathname } : item,
+        )
+      : items;
   // The employee password workflow owns its credential renewal. Keep its
   // outlet mounted while the organization and inbox permit scope is replaced.
   if (!handle && pathname !== "/admin/security")
@@ -94,20 +105,37 @@ function AdminScope({ session, pathname, identity, revision, ...props }) {
         home={adminHome}
         items={navigation}
         sectionNav={
-          organization && (
-            <nav
-              aria-label="Organization sections"
-              className="admin-section-nav"
-            >
-              <NavLink to={branchDirectory}>Branches</NavLink>
-              {personnel && !pathname.startsWith(managerDirectory) ? (
-                <NavLink to={managerDirectory} aria-current="page">
-                  Personnel
-                </NavLink>
-              ) : (
-                <NavLink to={managerDirectory}>Personnel</NavLink>
-              )}
+          finance ? (
+            <nav aria-label="Finance sections" className="admin-section-nav">
+              <NavLink
+                to={financeHome}
+                end={
+                  pathname !== financeHome &&
+                  !pathname.startsWith(financeHome + "/branches/")
+                }
+              >
+                Financial overview
+              </NavLink>
+              <NavLink to={ledgerHome}>Central Ledger</NavLink>
+              <NavLink to={activityHome}>Financial activity</NavLink>
+              <NavLink to={fundingHome}>Funding requests</NavLink>
             </nav>
+          ) : (
+            organization && (
+              <nav
+                aria-label="Organization sections"
+                className="admin-section-nav"
+              >
+                <NavLink to={branchDirectory}>Branches</NavLink>
+                {personnel && !pathname.startsWith(managerDirectory) ? (
+                  <NavLink to={managerDirectory} aria-current="page">
+                    Personnel
+                  </NavLink>
+                ) : (
+                  <NavLink to={managerDirectory}>Personnel</NavLink>
+                )}
+              </nav>
+            )
           )
         }
         notifications={handle && <AdminBell key={handle.key} />}
