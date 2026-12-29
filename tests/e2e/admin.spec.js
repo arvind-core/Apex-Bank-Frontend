@@ -27,6 +27,7 @@ import {
   pending,
   proof,
   provisioned,
+  reference,
   south,
   status,
   summary,
@@ -471,59 +472,86 @@ test("schedules unassigned Manager deactivation and requests re-enrollment throu
   await expect(heading(page, "Asha Sen")).toBeVisible();
 });
 
-test("shows retained Admin funding notices, supports read actions, and blocks malformed and foreign routes", async ({
+test("shows retained Admin funding notices and marks the entire inbox as read", async ({
   page,
   backend,
 }) => {
   admin(backend);
-  let read = false;
+  let inbox = [
+    notice,
+    {
+      ...notice,
+      id: reference,
+      title: "Another branch funding request",
+      priority: "NORMAL",
+      createdAt: "2026-07-03T11:59:00Z",
+    },
+  ];
+  const unreadCount = () => inbox.filter((item) => !item.read).length;
   put(backend, notifications + "/unread-count", (route) =>
-    reply(route, { count: read ? 0 : 1 }),
+    reply(route, { count: unreadCount() }),
   );
   put(backend, notifications, (route) => {
-    const size = Number(params(route).get("pageSize") ?? 20);
-    const filter = params(route).get("read");
+    const filters = params(route);
+    const read = filters.get("read");
+    const priority = filters.get("priority");
+    const items = inbox.filter(
+      (item) =>
+        (read === null || String(item.read) === read) &&
+        (priority === null || item.priority === priority),
+    );
     return reply(
       route,
-      records(filter === "false" && read ? [] : [{ ...notice, read }], 0, size),
+      records(items, 0, Number(filters.get("pageSize") ?? 20)),
     );
   });
-  put(backend, notifications + "/" + note, (route) =>
-    reply(route, { ...notice, read }),
-  );
+  put(backend, notifications + "/" + note, (route) => reply(route, inbox[0]));
   put(backend, notifications + "/" + note + "/read", (route) => {
-    read = true;
-    return reply(route, { ...notice, read });
+    const marked = { ...inbox[0], read: true };
+    inbox = [marked, inbox[1]];
+    return reply(route, marked);
   });
-  put(backend, notifications + "/read-all", (route) =>
-    reply(route, { updatedCount: 0 }),
-  );
+  put(backend, notifications + "/read-all", (route) => {
+    expect(route.request().postData()).toBeNull();
+    const updatedCount = unreadCount();
+    inbox = inbox.map((item) => ({ ...item, read: true }));
+    return reply(route, { updatedCount });
+  });
   await page.goto("/admin/dashboard");
-  await button(page, "Notifications, 1 unread").click();
-  await page.getByRole("link", { name: notice.title }).click();
+  await button(page, "Notifications, 2 unread").click();
+  await page.getByRole("link", { name: notice.title, exact: true }).click();
   await expect(page).toHaveURL("/admin/notifications/" + note);
   await expect(heading(page, notice.title)).toBeVisible();
   await expect(
     page.getByRole("link", { name: "View related records" }),
   ).toHaveCount(0);
   await button(page, "Mark read").click();
-  await expect(button(page, "Notifications, 0 unread")).toBeVisible();
+  await expect(button(page, "Notifications, 1 unread")).toBeVisible();
+  expect(
+    writeCalls(backend, notifications + "/" + note + "/read"),
+  ).toHaveLength(1);
   await page.getByRole("link", { name: "Back to notifications" }).click();
   await page.getByLabel("Read status").selectOption("false");
+  await page.getByLabel("Priority").selectOption("HIGH");
   await button(page, "Apply filters").click();
   await expect(page.getByText("No matching notifications.")).toBeVisible();
+  await expect(button(page, "Notifications, 1 unread")).toBeVisible();
   await button(page, "Mark all as read").click();
-  await expect(
-    page.getByRole("dialog", { name: "Mark all notifications as read?" }),
-  ).toBeVisible();
-  await page
-    .getByRole("dialog")
-    .getByRole("button", { name: "Mark all as read" })
-    .click();
+  const dialog = page.getByRole("dialog", {
+    name: "Mark all notifications as read?",
+  });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Mark all as read" }).click();
+  await expect(button(page, "Notifications, 0 unread")).toBeVisible();
+  await expect(dialog).toBeHidden();
   expect(writeCalls(backend, notifications + "/read-all")).toHaveLength(1);
-  const count = backend.calls.filter(({ path }) =>
-    path.startsWith(api + "/notifications"),
-  ).length;
+});
+
+test("blocks private requests from malformed or foreign Admin routes", async ({
+  page,
+  backend,
+}) => {
+  admin(backend);
   await page.goto(branchPath + "?unsupported=1");
   await expect(heading(page, "Page not found")).toBeVisible();
   await page.goto(branches + "/malformed");
@@ -531,13 +559,10 @@ test("shows retained Admin funding notices, supports read actions, and blocks ma
   await page.goto("/manager/dashboard");
   await expect(heading(page, "Access forbidden")).toBeVisible();
   expect(
-    backend.calls.filter(({ path }) => path.startsWith(api + "/notifications")),
-  ).toHaveLength(count);
-  expect(
-    backend.calls.filter(
-      ({ path }) =>
-        path.startsWith(api + "/manager/") ||
-        path.startsWith(api + "/admin/branches"),
+    backend.calls.filter(({ path }) =>
+      ["/notifications", "/manager/", "/admin/"].some((prefix) =>
+        path.startsWith(api + prefix),
+      ),
     ),
   ).toEqual([]);
 });
