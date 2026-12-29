@@ -1,4 +1,9 @@
 import { z } from "zod";
+import { adminFeatureRead, adminFeatureWrite } from "./admin/requests";
+import { readExactJson } from "./admin/exact";
+import { configurationResponse } from "./admin/configuration";
+import { productResponse } from "./admin/products";
+import { auditResponse } from "./admin/audit";
 import {
   adminId,
   bankText,
@@ -20,12 +25,14 @@ import { validPage } from "./manager-paths";
 const extraMoney = new Set(["initialBranchFunds"]);
 const allocationMoney = new Set(["value", "minimum", "maximum"]);
 export const readAdminJson = (source, kind) =>
-  financeRead(kind) || financeWrite(kind)
-    ? readFinanceJson(source, kind)
-    : readManagerJson(
-        source,
-        kind === "initialFunding" ? allocationMoney : extraMoney,
-      );
+  adminFeatureRead(kind) || adminFeatureWrite(kind)
+    ? readExactJson(source)
+    : financeRead(kind) || financeWrite(kind)
+      ? readFinanceJson(source, kind)
+      : readManagerJson(
+          source,
+          kind === "initialFunding" ? allocationMoney : extraMoney,
+        );
 
 const strict = z.strictObject;
 const count = z.int().nonnegative();
@@ -301,6 +308,11 @@ export function adminResponse(spec, args, result, context = {}) {
   const { kind, id, operation, status } = spec;
   if (result.status !== status) return null;
   const raw = result.data;
+  if (kind.startsWith("config"))
+    return configurationResponse(spec, args, raw, context);
+  if (kind.startsWith("product"))
+    return productResponse(spec, args, result, context);
+  if (kind.startsWith("audit")) return auditResponse(spec, args, result);
   if (financeRead(kind) || financeWrite(kind))
     return financeResponse(spec, args, raw, context);
   if (kind === "initialFunding") {

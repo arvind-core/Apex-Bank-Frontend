@@ -88,6 +88,7 @@ export const bankApi = createApi({
     "AdminOrganization",
     "AdminInbox",
     "AdminFinance",
+    "AdminOperations",
     "CustomerDashboard",
     "CustomerProfile",
     "CustomerPreferences",

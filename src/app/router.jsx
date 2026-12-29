@@ -81,6 +81,17 @@ const ManagerDetail = defer(admin, "ManagerDetail");
 const ManagerAssignmentHistory = defer(admin, "ManagerAssignmentHistory");
 const ProvisionEmployee = defer(admin, "ProvisionEmployee");
 const EmployeeInvitations = defer(admin, "EmployeeInvitations");
+const ConfigurationCatalog = defer(admin, "ConfigurationCatalog");
+const ConfigurationCategory = defer(admin, "ConfigurationCategory");
+const ConfigurationSetting = defer(admin, "ConfigurationSetting");
+const ConfigurationHistory = defer(admin, "ConfigurationHistory");
+const LoanProducts = defer(admin, "LoanProducts");
+const NewLoanProduct = defer(admin, "NewLoanProduct");
+const LoanProduct = defer(admin, "LoanProduct");
+const AuditSearch = defer(admin, "AuditSearch");
+const AuditDetail = defer(admin, "AuditDetail");
+const AuditExportRequest = defer(admin, "AuditExportRequest");
+const AuditExportStatus = defer(admin, "AuditExportStatus");
 const AdminInbox = defer(admin, "AdminInbox");
 
 export function buildRoutes({ theme, session, assignmentSource, avatar }) {
@@ -452,6 +463,62 @@ export function buildRoutes({ theme, session, assignmentSource, avatar }) {
             EmployeeInvitations,
             "Employee invitations",
             "Employee invitations",
+          ),
+          page(
+            "configuration",
+            ConfigurationCatalog,
+            "Bank configuration",
+            "Bank configuration",
+          ),
+          page(
+            "configuration/categories/:category",
+            ConfigurationCategory,
+            "Configuration category",
+            "Configuration category",
+          ),
+          page(
+            "configuration/settings/:settingKey",
+            ConfigurationSetting,
+            "Configuration setting",
+            "Configuration setting",
+          ),
+          page(
+            "configuration/history",
+            ConfigurationHistory,
+            "Configuration history",
+            "Configuration history",
+          ),
+          page("loan-products", LoanProducts, "Loan products", "Loan products"),
+          page(
+            "loan-products/new",
+            NewLoanProduct,
+            "Create loan product",
+            "Create loan product",
+          ),
+          page(
+            "loan-products/:productId",
+            LoanProduct,
+            "Loan product",
+            "Loan product",
+          ),
+          page("audit-logs", AuditSearch, "Audit logs", "Audit logs"),
+          page(
+            "audit-logs/:auditLogId",
+            AuditDetail,
+            "Audit record",
+            "Audit record",
+          ),
+          page(
+            "audit-logs/export",
+            AuditExportRequest,
+            "Request audit export",
+            "Request audit export",
+          ),
+          page(
+            "audit-logs/exports/:exportId",
+            AuditExportStatus,
+            "Audit export status",
+            "Audit export status",
           ),
           page("notifications", AdminInbox, "Notifications", "Notifications"),
           page(

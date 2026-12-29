@@ -107,3 +107,42 @@
   border-bottom-color: var(--primary);
   font-weight: 700;
 }
+.admin-fields {
+  min-inline-size: 0;
+  border: none;
+  padding: 0;
+  margin: 0;
+}
+.admin-fields legend {
+  font-weight: 700;
+  margin-bottom: 0.75rem;
+}
+.admin-input-grid,
+.admin-catalog {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 1rem;
+}
+.admin-input-grid > * {
+  min-width: 0;
+}
+.admin-input-grid .input {
+  width: 100%;
+}
+.admin-textarea {
+  height: auto;
+  resize: vertical;
+}
+.admin-catalog {
+  list-style: none;
+  padding: 0;
+}
+.admin-catalog a {
+  display: block;
+  height: 100%;
+  font-weight: 700;
+}
+.admin-rule-list {
+  list-style: disc;
+  padding-inline-start: 1.4rem;
+}

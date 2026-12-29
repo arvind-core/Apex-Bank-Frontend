@@ -358,6 +358,8 @@ describe("customer card action isolation and recovery", () => {
   ])(
     "keeps the original purchase and retention start on %s",
     async (_, response) => {
+      // Exercise a clock sample whose decimal digits include the synthetic PIN.
+      vi.spyOn(performance, "now").mockReturnValue(1112.410137);
       const handle = vi
         .fn()
         .mockResolvedValueOnce({ error: apiError("NETWORK") })
@@ -369,12 +371,19 @@ describe("customer card action isolation and recovery", () => {
       const original = service.operations.get(id);
       await step(intent, { secrets, recovery: true });
       const retained = service.operations.get(id);
-      expect(retained.stage).toBe("unknown");
+      expect(retained).toStrictEqual({
+        stage: "unknown",
+        intent,
+        started: original.started,
+      });
       expect(retained.intent).toBe(intent);
+      expect(retained.intent.body).toStrictEqual(purchaseBody);
       expect(retained.started).toBe(original.started);
       expect(service.receipts.size).toBe(0);
       expect(handle).toHaveBeenCalledTimes(2);
-      expect(JSON.stringify(retained)).not.toContain(purchasePin);
+      expect(JSON.stringify(retained)).not.toContain(
+        JSON.stringify(purchasePin),
+      );
     },
   );
 

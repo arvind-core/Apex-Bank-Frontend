@@ -1,6 +1,11 @@
 import { useEffect } from "react";
 import { useDispatch } from "react-redux";
-import { adminRequest, branches, managers } from "@/shared/http/admin-paths";
+import {
+  adminRequest,
+  branches,
+  initialFundingPath,
+  managers,
+} from "@/shared/http/admin-paths";
 import { financeRead } from "@/shared/http/admin-finance-paths";
 import { skipToken } from "@reduxjs/toolkit/query";
 import { bankApi } from "@/shared/http/api";
@@ -8,6 +13,9 @@ import { apiError } from "@/shared/http/errors";
 
 import { notifications } from "@/shared/http/self-service";
 import {
+  auditHome,
+  configurationHome,
+  productHome,
   branchDetails,
   branchHistory,
   managerDetails,
@@ -20,6 +28,15 @@ const org = (key, path) => ({
   id: key + ":" + path,
 });
 const finance = (key) => ({ type: "AdminFinance", id: key });
+const feature = (key, path) => ({
+  type: "AdminOperations",
+  id:
+    key +
+    ":" +
+    [configurationHome, productHome, auditHome].find(
+      (root) => path === root || path.startsWith(root + "/"),
+    ),
+});
 const inbox = (key) => ({ type: "AdminInbox", id: key });
 
 const { useAdminReadQuery } = bankApi.injectEndpoints({
@@ -43,7 +60,11 @@ const { useAdminReadQuery } = bankApi.injectEndpoints({
           ? inbox(key)
           : financeRead(adminRequest({ path })?.kind)
             ? finance(key)
-            : org(key, path),
+            : [configurationHome, productHome, auditHome].some(
+                  (root) => path === root || path.startsWith(root + "/"),
+                )
+              ? feature(key, path)
+              : org(key, path),
       ],
     }),
   }),
@@ -113,4 +134,18 @@ export function refreshOrganization(dispatch, key, { intent, context, data }) {
       ...Array.from(paths, (path) => org(key, path)),
     ]),
   );
+}
+
+export function refreshAdminOperations(dispatch, key, kind) {
+  const tags =
+    kind === "configUpdate"
+      ? [
+          feature(key, configurationHome),
+          org(key, initialFundingPath),
+          finance(key),
+        ]
+      : kind === "auditExport"
+        ? [feature(key, auditHome)]
+        : [feature(key, productHome)];
+  dispatch(bankApi.util.invalidateTags(tags));
 }

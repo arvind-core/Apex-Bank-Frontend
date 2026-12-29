@@ -16,6 +16,11 @@ import {
   managerDirectory,
   newEmployee,
   invitations,
+  configurationHome,
+  configurationHistory,
+  productHome,
+  auditHome,
+  auditExportPage,
 } from "@/shared/navigation/admin-paths";
 import { StatePanel } from "@/shared/ui/feedback";
 import { AdminContext } from "./context";
@@ -25,8 +30,13 @@ const items = [
   { label: "Dashboard", icon: House, to: adminHome },
   { label: "Organization", icon: Building2, to: branchDirectory, end: false },
   { label: "Finance", icon: Landmark, to: financeHome, end: false },
-  { label: "Bank Configuration", icon: Settings },
-  { label: "Audit & Exports", icon: ListChecks },
+  {
+    label: "Bank Configuration",
+    icon: Settings,
+    to: configurationHome,
+    end: false,
+  },
+  { label: "Audit & Exports", icon: ListChecks, to: auditHome, end: false },
 ];
 
 export function AdminWorkspace({ session, identity, ...props }) {
@@ -79,15 +89,16 @@ function AdminScope({ session, pathname, identity, revision, ...props }) {
   const funding =
     pathname === fundingHome || pathname.startsWith(fundingHome + "/");
   const finance = funding || pathname.startsWith(financeHome);
-  const navigation = funding
-    ? items.map((item) =>
-        item.to === financeHome ? { ...item, also: pathname } : item,
-      )
-    : personnel
-      ? items.map((item) =>
-          item.to === branchDirectory ? { ...item, also: pathname } : item,
-        )
-      : items;
+  const products = pathname.startsWith(productHome);
+  const configuration = products || pathname.startsWith(configurationHome);
+  const audit = pathname.startsWith(auditHome);
+  const navigation = items.map((item) =>
+    (funding && item.to === financeHome) ||
+    (personnel && item.to === branchDirectory) ||
+    (products && item.to === configurationHome)
+      ? { ...item, also: pathname }
+      : item,
+  );
   // The employee password workflow owns its credential renewal. Keep its
   // outlet mounted while the organization and inbox permit scope is replaced.
   if (!handle && pathname !== "/admin/security")
@@ -119,6 +130,33 @@ function AdminScope({ session, pathname, identity, revision, ...props }) {
               <NavLink to={ledgerHome}>Central Ledger</NavLink>
               <NavLink to={activityHome}>Financial activity</NavLink>
               <NavLink to={fundingHome}>Funding requests</NavLink>
+            </nav>
+          ) : configuration ? (
+            <nav
+              aria-label="Configuration sections"
+              className="admin-section-nav"
+            >
+              <NavLink
+                to={configurationHome}
+                end={pathname === configurationHistory}
+              >
+                Policy catalog
+              </NavLink>
+              <NavLink to={configurationHistory}>Configuration history</NavLink>
+              <NavLink to={productHome}>Loan products</NavLink>
+            </nav>
+          ) : audit ? (
+            <nav aria-label="Audit sections" className="admin-section-nav">
+              <NavLink
+                to={auditHome}
+                end={
+                  pathname === auditExportPage ||
+                  pathname.startsWith(auditHome + "/exports/")
+                }
+              >
+                Audit search
+              </NavLink>
+              <NavLink to={auditExportPage}>Request CSV</NavLink>
             </nav>
           ) : (
             organization && (
