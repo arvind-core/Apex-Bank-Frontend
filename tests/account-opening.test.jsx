@@ -24,6 +24,8 @@ function renderOpening(identity = customer) {
     if (path === "/auth/refresh" || path === "/auth/employee/refresh")
       return { status: 200, data: access() };
     if (path === "/auth/me") return { status: 200, data: identity };
+    if (path === "/notifications/unread-count" && identity.role === "ADMIN")
+      return { status: 200, data: { count: 0 } };
     if (path === "/account-types") return { status: 200, data: openingTypes() };
     if (path === "/branches")
       return { status: 200, data: { items: openingBranches } };
@@ -129,6 +131,7 @@ it("shows explicit review and preserves one in-flight opening across StrictMode 
 it("never mounts the opening flow for an already verified employee", async () => {
   const app = renderOpening(admin);
   await screen.findByRole("heading", { name: "Admin dashboard" });
+  await screen.findByRole("button", { name: "Notifications, 0 unread" });
   await act(() => app.router.navigate(openingPath));
   expect(
     await screen.findByRole("heading", { name: "Access forbidden" }),
@@ -136,6 +139,7 @@ it("never mounts the opening flow for an already verified employee", async () =>
   expect(app.request.mock.calls.map(([{ path }]) => path)).toEqual([
     "/auth/employee/refresh",
     "/auth/me",
+    "/notifications/unread-count",
   ]);
   await act(() => app.session.dispose());
 });

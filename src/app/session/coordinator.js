@@ -1,3 +1,5 @@
+import { createAdminSession } from "./admin";
+import { isAdminApi } from "@/shared/http/admin-paths";
 import { createManagerSession } from "./manager";
 import { isManagerApi } from "@/shared/http/manager-paths";
 import {
@@ -125,8 +127,8 @@ export function createSessionCoordinator({
   let signingIn = false;
   let logoutIntent;
   let recoveryIdentity;
-  // Only a deliberate cookie retry can resume a quarantined Manager journal.
-  let managerContinuation;
+  // Only a deliberate cookie retry can resume a quarantined staff journal.
+  let staffContinuation;
   let observed = tabs.read();
   const invalidations = new Set();
 
@@ -134,9 +136,14 @@ export function createSessionCoordinator({
   const publish = (value) => store.dispatch(updateSession(value));
 
   function clear(value, continuation) {
-    managerContinuation = continuation;
-    if (continuation) manager.close();
-    else manager.reset();
+    staffContinuation = continuation;
+    if (continuation) {
+      manager.close();
+      admin.close();
+    } else {
+      manager.reset();
+      admin.reset();
+    }
     passwords.clear();
     generation += 1;
     privateWork.abort();
@@ -234,10 +241,10 @@ export function createSessionCoordinator({
     return identity;
   }
 
-  function continuesManager(continuation, audience, identity) {
+  function continuesStaff(continuation, audience, identity) {
     return (
       continuation &&
-      continuation === managerContinuation &&
+      continuation === staffContinuation &&
       continuation.audience === audience &&
       sameIdentity(continuation.identity, identity)
     );
@@ -250,11 +257,15 @@ export function createSessionCoordinator({
       ((previous.status === "verified" &&
         sameIdentity(previous.identity, identity)) ||
         (previous.status === "pending" &&
-          continuesManager(continuation, audience, identity)))
-    )
+          continuesStaff(continuation, audience, identity)))
+    ) {
       manager.close();
-    else manager.reset();
-    managerContinuation = undefined;
+      admin.close();
+    } else {
+      manager.reset();
+      admin.reset();
+    }
+    staffContinuation = undefined;
     passwords.renewed();
     recoveryIdentity = undefined;
     tabs.rememberRestorationBlock?.(null);
@@ -272,22 +283,22 @@ export function createSessionCoordinator({
     if (renewal?.stamp === generation) return renewal.promise;
     if (!isAudience(audience)) return Promise.resolve();
     const previous = state();
-    let managerLogin;
+    let staffLogin;
     if (
       audience === "employee" &&
-      expected?.role === "MANAGER" &&
+      ["MANAGER", "ADMIN"].includes(expected?.role) &&
       previous.audience === audience
     ) {
       if (
         previous.status === "verified" &&
         sameIdentity(previous.identity, expected)
       ) {
-        managerLogin = { audience, identity: expected };
+        staffLogin = { audience, identity: expected };
       } else if (
         previous.status === "pending" &&
-        continuesManager(continuation, audience, expected)
+        continuesStaff(continuation, audience, expected)
       ) {
-        managerLogin = continuation;
+        staffLogin = continuation;
       }
     }
     const stamp = generation;
@@ -319,12 +330,12 @@ export function createSessionCoordinator({
         if (!candidate) {
           const eligible =
             response.error?.status === 429 || response.error?.status === 503;
-          unavailable(audience, response, expected, eligible, managerLogin);
+          unavailable(audience, response, expected, eligible, staffLogin);
           return true;
         }
         const identity = await verify(candidate, audience, expected, stamp);
         if (identity && current(stamp))
-          establish(candidate, identity, audience, managerLogin);
+          establish(candidate, identity, audience, staffLogin);
         return true;
       })
       .then((worked) => {
@@ -369,7 +380,7 @@ export function createSessionCoordinator({
     )
       return;
     publish({ status: "pending", audience: snapshot.audience });
-    return renew(snapshot.audience, recoveryIdentity, managerContinuation);
+    return renew(snapshot.audience, recoveryIdentity, staffContinuation);
   }
 
   async function acceptSignIn(audience, exchange, signal) {
@@ -532,7 +543,11 @@ export function createSessionCoordinator({
       args.method === "DELETE" &&
       audience === "customer" &&
       isCustomerRequestCancellation(args);
-    if (isManagerApi(args.path))
+    if (
+      isManagerApi(args.path) ||
+      isAdminApi(args.path) ||
+      identity?.role === "ADMIN"
+    )
       return { error: apiError(403), notDispatched: true };
     const upi = isUpiApiPath(args.path);
     const payment = isPaymentApi(args.path);
@@ -791,12 +806,12 @@ export function createSessionCoordinator({
   function signOut() {
     synchronize();
     const snapshot = state();
-    const quarantinedManager =
-      managerContinuation &&
-      managerContinuation.audience === snapshot.audience &&
+    const quarantinedStaff =
+      staffContinuation &&
+      staffContinuation.audience === snapshot.audience &&
       ["unavailable", "pending"].includes(snapshot.status);
     if (
-      (snapshot.status !== "verified" && !quarantinedManager) ||
+      (snapshot.status !== "verified" && !quarantinedStaff) ||
       !isAudience(snapshot.audience)
     )
       return;
@@ -834,7 +849,12 @@ export function createSessionCoordinator({
     const initial = state();
     if (signal?.aborted) return cancelled();
     if (initial.status !== "verified") return { error: apiError(401) };
-    if (isManagerApi(args.path)) return { error: apiError(403) };
+    if (
+      isManagerApi(args.path) ||
+      isAdminApi(args.path) ||
+      initial.identity.role === "ADMIN"
+    )
+      return { error: apiError(403) };
     const history = isHistoryApi(args.path);
     const self = isSelfService(args.path) && args.responseMedia !== "jpeg";
     if (
@@ -1065,8 +1085,19 @@ export function createSessionCoordinator({
     now,
   });
 
+  const admin = createAdminSession({
+    state,
+    synchronize,
+    renew,
+    denyIdentity: deny,
+    request,
+    currentSignal: () => privateWork.signal,
+    now,
+  });
+
   return {
     manager,
+    admin,
     profileVerification,
     returnTarget,
     restore,

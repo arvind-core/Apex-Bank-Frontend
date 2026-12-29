@@ -70,12 +70,20 @@ function decimal(source, scale) {
   return sign + left + "." + right.padEnd(scale, "0");
 }
 
-export function readManagerJson(source) {
+export function readManagerJson(source, additionalMoney) {
   try {
     if (typeof source !== "string") return undefined;
     return JSON.parse(source, (key, value, context) => {
-      if (moneyFields.has(key) || rateFields.has(key)) {
-        if (value === null && ["approvedAmount", "approvedLimit"].includes(key))
+      if (
+        moneyFields.has(key) ||
+        rateFields.has(key) ||
+        additionalMoney?.has(key)
+      ) {
+        if (
+          value === null &&
+          (["approvedAmount", "approvedLimit"].includes(key) ||
+            additionalMoney?.has(key))
+        )
           return null;
         if (typeof value !== "number" || typeof context?.source !== "string")
           throw new TypeError("Expected numeric bank amount");

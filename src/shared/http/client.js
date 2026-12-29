@@ -1,3 +1,6 @@
+import { hasAdminPermit, takeAdminPermit } from "@/app/session/admin";
+import { adminRequest, isAdminApi } from "./admin-paths";
+import { readAdminJson } from "./admin-response";
 import { noticeRequest } from "./notifications";
 import { takeManagerPermit } from "@/app/session/manager";
 import {
@@ -271,7 +274,14 @@ export function createTransport(
     const upi = isUpiApiPath(path);
     const payment = isPaymentApi(path);
     const args = { path, method, body, params, headers, responseMedia };
-    const manager = isManagerApi(path);
+    const admin = isAdminApi(path) || (role === "ADMIN" && noticeRequest(args));
+    const adminSpec = admin && adminRequest(args);
+    if (
+      admin &&
+      (role !== "ADMIN" || !credential || !adminSpec || !hasAdminPermit(input))
+    )
+      throw new TypeError("Invalid Admin request");
+    const manager = !admin && isManagerApi(path);
     const managerPost = manager && managerWrite(args);
     const managerAmount =
       managerPost &&
@@ -314,11 +324,19 @@ export function createTransport(
     const self =
       !jpeg &&
       (isSelfService(path) || (isSharedChallenge(path) && !!credential));
+    if (
+      role === "ADMIN" &&
+      credential &&
+      !admin &&
+      !password &&
+      path !== identityPath
+    )
+      throw new TypeError("Invalid Admin capability");
     const managerNotice = role === "MANAGER" && self && noticeRequest(args);
     if (
       self &&
       (!credential ||
-        (role !== "CUSTOMER" && !managerNotice) ||
+        (role !== "CUSTOMER" && !managerNotice && !admin) ||
         !(selfRead(args) || selfWrite(args)) ||
         (privateChallenge(args) && !permitted(input)))
     )
@@ -369,7 +387,8 @@ export function createTransport(
         loan ||
         self ||
         password ||
-        manager) &&
+        manager ||
+        admin) &&
       method !== "GET"
     )
       requestHeaders.set(
@@ -379,7 +398,7 @@ export function createTransport(
           : "application/json",
         true,
       );
-    if (card || loan || self || password || manager)
+    if (card || loan || self || password || manager || admin)
       requestHeaders.set("Accept", "application/json");
     if (file)
       requestHeaders.set(
@@ -403,6 +422,8 @@ export function createTransport(
       }
       if ((manager || managerNotice) && !takeManagerPermit(input, credential))
         return { error: apiError("CANCELLED"), notDispatched: true };
+      if (admin && !takeAdminPermit(input, credential))
+        return { error: apiError("CANCELLED"), notDispatched: true };
       const response = await instance.request({
         url: apiPrefix + path,
         method,
@@ -416,7 +437,8 @@ export function createTransport(
           loan ||
           self ||
           password ||
-          manager) && {
+          manager ||
+          admin) && {
           fetchOptions: { redirect: "error", cache: "no-store" },
         }),
         validateStatus: () => true,
@@ -449,6 +471,21 @@ export function createTransport(
           (path.startsWith("/auth/") && path !== identityPath && !credential),
       });
       const { status } = response;
+      if (
+        admin &&
+        status >= 200 &&
+        status < 300 &&
+        (status !== adminSpec.status ||
+          !/(?:^|,)\s*no-store\s*(?:,|$)/i.test(
+            response.headers["cache-control"] ?? "",
+          ) ||
+          (status === 204
+            ? response.data !== ""
+            : !/^application\/json(?:\s*;|$)/i.test(
+                response.headers["content-type"] ?? "",
+              )))
+      )
+        return { error: apiError("INVALID_RESPONSE") };
       if (
         manager &&
         status >= 200 &&
@@ -533,18 +570,22 @@ export function createTransport(
             ? undefined
             : file
               ? await readFileError(response)
-              : (manager || managerNotice) && (status === 200 || status === 201)
-                ? readManagerJson(response.data)
-                : readJson(
-                    response,
-                    payment || history,
-                    card,
-                    credit,
-                    loan && status >= 200 && status < 300
-                      ? loanFields(path, loanWrite)
-                      : null,
-                    method === "GET" && /^\/loans\/[^/]+\/payments$/.test(path),
-                  );
+              : admin && status >= 200 && status < 300
+                ? readAdminJson(response.data, adminSpec.kind)
+                : (manager || managerNotice) &&
+                    (status === 200 || status === 201)
+                  ? readManagerJson(response.data)
+                  : readJson(
+                      response,
+                      payment || history,
+                      card,
+                      credit,
+                      loan && status >= 200 && status < 300
+                        ? loanFields(path, loanWrite)
+                        : null,
+                      method === "GET" &&
+                        /^\/loans\/[^/]+\/payments$/.test(path),
+                    );
       if (
         method === "POST" &&
         isAcceptance(path) &&
@@ -587,8 +628,8 @@ export function createTransport(
           data: json,
           status,
           pending: status === 202,
-          ...((credit || loan) &&
-            response.headers.location && {
+          ...((credit || loan || adminSpec?.kind === "decommission") &&
+            response.headers.location !== undefined && {
               location: response.headers.location,
             }),
           ...(response.headers.date && {
@@ -606,7 +647,7 @@ export function createTransport(
       return {
         error: apiError(
           status,
-          (self && !managerNotice) || password
+          (self && !managerNotice) || password || admin
             ? {
                 code: json?.code,
                 ...(path.startsWith(mobile) &&
@@ -630,7 +671,14 @@ export function createTransport(
               : payment || history || card || loan
                 ? { code: json?.code }
                 : json,
-          self || password || payment || history || card || loan || manager
+          self ||
+            password ||
+            payment ||
+            history ||
+            card ||
+            loan ||
+            manager ||
+            admin
             ? undefined
             : response.headers,
         ),
@@ -646,7 +694,7 @@ export function createTransport(
             : retryTime(
                 response.headers["retry-after"],
                 Date.now(),
-                payment || (path === upisPath && method === "GET"),
+                admin || payment || (path === upisPath && method === "GET"),
               ),
       };
     } catch (error) {

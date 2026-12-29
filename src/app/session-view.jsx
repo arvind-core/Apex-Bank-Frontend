@@ -119,7 +119,7 @@ export function SessionNotice({ session }) {
 export function RoleGate({ role, audience, session, children }) {
   const auth = useSelector((state) => state.auth);
   const { pathname, search, hash } = useLocation();
-  const destination = role === "ADMIN" ? pathname : pathname + search + hash;
+  const destination = pathname + search + hash;
   const retryReady = useRetryReady(auth.retryAt);
   useEffect(() => {
     if (auth.status === "unresolved") void session.restore(audience);

@@ -1,3 +1,4 @@
+import { adminRoute } from "@/shared/navigation/admin-paths";
 import {
   isManagerBranchPath,
   isManagerInbox,
@@ -52,6 +53,7 @@ export const entryPath = (audience) =>
 export function safeReturnPath(path, role) {
   if (typeof path !== "string" || !Object.hasOwn(dashboards, role)) return null;
   if (path === dashboards[role] || path === securityPath(role)) return path;
+  if (role === "ADMIN") return adminRoute(path) ? path : null;
   if (role === "CUSTOMER")
     return isSelfServicePath(path) ||
       path === accountsPath ||

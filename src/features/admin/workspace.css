@@ -1,0 +1,88 @@
+.admin-flow {
+  display: grid;
+  align-content: start;
+  gap: 1rem;
+}
+.admin-flow > * {
+  min-width: 0;
+}
+.admin-role {
+  font-weight: 700;
+}
+.admin-reference {
+  overflow-wrap: anywhere;
+}
+.admin-choice {
+  display: grid;
+  gap: 0.5rem;
+}
+.admin-choice label {
+  display: flex;
+  gap: 0.6rem;
+  align-items: baseline;
+}
+.admin-choice input {
+  flex: none;
+}
+.admin-field {
+  display: grid;
+  gap: 0.35rem;
+}
+.admin-field input,
+.admin-field textarea {
+  width: 100%;
+}
+.admin-confirmation {
+  margin-block: 0.75rem;
+}
+.admin-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.8rem;
+  align-items: center;
+}
+.admin-notice-preview {
+  width: min(25rem, calc(100vw - 2rem));
+  max-height: min(32rem, calc(100dvh - 5rem));
+  overflow-y: auto;
+}
+.admin-status {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  padding: 0.125rem 0.55rem;
+}
+.admin-bell {
+  position: relative;
+}
+.admin-bell span {
+  position: absolute;
+  inset: 0 0 auto auto;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  border-radius: 0.75rem;
+  padding-inline: 0.25rem;
+  font-size: 0.7rem;
+}
+.admin-current-branches {
+  margin: 0;
+  padding-left: 1rem;
+}
+.admin-section-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.8rem;
+  margin-block-end: 1rem;
+  border-bottom: 1px solid var(--border);
+}
+.admin-section-nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  padding: 0.4rem 0.7rem;
+  border-bottom: 2px solid transparent;
+}
+.admin-section-nav a[aria-current="page"] {
+  border-bottom-color: var(--primary);
+  font-weight: 700;
+}

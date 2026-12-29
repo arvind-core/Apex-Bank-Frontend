@@ -70,12 +70,21 @@ function managerLink(path, branches) {
     : null;
 }
 export function managerNotification(args, raw, branches, serverAt) {
+  return staffNotification(
+    args,
+    raw,
+    (path) => managerLink(path, branches),
+    serverAt,
+  );
+}
+
+export function staffNotification(args, raw, link, serverAt) {
   const { path, params, method } = args;
   if (path === unread) return z.strictObject({ count }).safeParse(raw).data;
   if (path === readAll)
     return z.strictObject({ updatedCount: count }).safeParse(raw).data;
   const parse = (item, id) => {
-    const row = parseNotice(item, id, (path) => managerLink(path, branches));
+    const row = parseNotice(item, id, link);
     return row && (!serverAt || Date.parse(row.validUntil) > serverAt)
       ? row
       : null;

@@ -101,6 +101,8 @@ export function Workspace({
   context,
   notifications,
   search,
+  staffIdentity,
+  sectionNav,
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const currentTitle = useMatches().at(-1)?.handle?.title ?? title;
@@ -119,7 +121,9 @@ export function Workspace({
         <div className="toolbar-actions">
           {search}
           {notifications}
-          <ProfileMenu {...{ avatar, securityPath, theme, onSignOut }} />
+          <ProfileMenu
+            {...{ avatar, securityPath, theme, onSignOut, staffIdentity }}
+          />
         </div>
       </header>
       <aside className="workspace-side">
@@ -148,6 +152,7 @@ export function Workspace({
             </>
           )}
         </nav>
+        {sectionNav}
         <Outlet />
       </main>
       {density === "customer" && (

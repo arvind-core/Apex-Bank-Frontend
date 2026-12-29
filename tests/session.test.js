@@ -344,14 +344,16 @@ describe("replacing an unconfirmed logout with deliberate sign-in", () => {
   ])(
     "rotates a verified %s replacement without retrying the old logout",
     async (audience, identity, refreshPath) => {
+      const employeeRead = { path: "/notifications/unread-count" };
+      const readPath = audience === "employee" ? employeeRead.path : read.path;
       const exchange = deferred();
       const exchangeStarted = deferred();
       const { auth, session, tabs, request } = testStore(({ path }, token) => {
         if (path.endsWith("/logout")) return fail(503, "SESSION_UNAVAILABLE");
         if (path === "/auth/me" && token !== "candidate-1")
           return json(identity);
-        if (path === read.path && token === "replacement-bearer")
-          return expired;
+        if (path === readPath && token === "replacement-bearer") return expired;
+        if (path === employeeRead.path) return json({ count: 0 });
       });
       await session.restore("customer");
       await session.signOut();
@@ -371,9 +373,18 @@ describe("replacing an unconfirmed logout with deliberate sign-in", () => {
       if (audience === "employee") expect(retryOldLogout()).toBeUndefined();
       exchange.resolve(handoff("replacement-bearer", identity));
       expect(await signIn).toBe(true);
-      expect(await session.authorizedRequest(read)).toEqual(
-        json({ safe: "synthetic" }),
-      );
+      if (audience === "employee") {
+        const open = () => session.admin.open("/admin/dashboard", () => true);
+        expect(await open().read(employeeRead)).toHaveProperty(
+          "notDispatched",
+          true,
+        );
+        expect(await open().read(employeeRead)).toEqual({ data: { count: 0 } });
+      } else {
+        expect(await session.authorizedRequest(read)).toEqual(
+          json({ safe: "synthetic" }),
+        );
+      }
       expect(retryOldLogout()).toBeUndefined();
       expect(auth()).toMatchObject({
         status: "verified",
@@ -394,10 +405,10 @@ describe("replacing an unconfirmed logout with deliberate sign-in", () => {
         ["/auth/me", "GET", "candidate-1"],
         ["/auth/logout", "POST", undefined],
         ["/auth/me", "GET", "replacement-bearer"],
-        [read.path, "GET", "replacement-bearer"],
+        [readPath, "GET", "replacement-bearer"],
         [refreshPath, "POST", undefined],
         ["/auth/me", "GET", "candidate-2"],
-        [read.path, "GET", "candidate-2"],
+        [readPath, "GET", "candidate-2"],
       ]);
 
       await session.signOut();
