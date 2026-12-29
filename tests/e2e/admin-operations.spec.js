@@ -130,13 +130,23 @@ test("discovers categories, renders partial policy and reviews a scalar on the g
     "bank record has changed",
   );
   expect(calls(backend, initial, "PATCH")).toHaveLength(0);
-  await expect(page.getByText("Bank configuration version 13")).toBeVisible();
+  await expect(
+    page.getByText("Bank configuration version 13", { exact: true }),
+  ).toBeVisible();
   await field(page, "Initial Trust Score").fill("57");
   await field(page, "Change reason").fill("Synthetic policy change");
   await button(page, "Review policy change").click();
   await button(page, "Confirm").click();
-  await expect(heading(page, "Confirmed bank receipt")).toBeVisible();
-  await expect(page.getByText("Bank configuration version 14")).toBeVisible();
+  const receipt = page.getByRole("region", { name: "Confirmed bank receipt" });
+  await expect(
+    receipt.getByText(
+      "Initial Trust Score was committed at bank configuration version 14.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(
+    page.getByText("Bank configuration version 14", { exact: true }),
+  ).toBeVisible();
   expect(calls(backend, initial, "PATCH")[0].body).toBe(
     '{"value":57,"expectedVersion":13,"reason":"Synthetic policy change"}',
   );
