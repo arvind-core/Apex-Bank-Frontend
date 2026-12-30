@@ -24,6 +24,7 @@ import {
 test.use({ trace: "off" });
 
 const upiPage = "/customer/upi";
+const pinStatusPath = upisApiPath + "/pin/status";
 const id = accountId(1);
 const other = accountId(2);
 const phone = (accountId = id) => ({
@@ -51,7 +52,13 @@ function ledger(
   { rows = [1, 2], items = [phone()], status = {} } = {},
 ) {
   verified(backend, "CUSTOMER");
-  const state = { items, rows, status, upiStatus: 200 };
+  const state = { items, rows, status, upiStatus: 200, configured: false };
+  backend.upis.set("GET " + pinStatusPath, (route) =>
+    route.fulfill({
+      json: { configured: state.configured },
+      headers: { "cache-control": "no-store, private" },
+    }),
+  );
   const fields = (n) => ({
     status: state.status[n] ?? "ACTIVE",
     accountType: n === 1 ? "SAVINGS" : "CURRENT",
@@ -321,7 +328,7 @@ test("reserved phone UPI has no account requirement for three-stage PIN setup", 
 }) => {
   const consoleLines = [];
   page.on("console", (message) => consoleLines.push(message.text()));
-  ledger(backend, { rows: [], items: [phone(null)] });
+  const state = ledger(backend, { rows: [], items: [phone(null)] });
   const actionPath = upisApiPath + "/pin/setup";
   const codePath = upisApiPath + "/pin/challenges/" + challengeId + "/verify";
   const firstPin = "012345";
@@ -338,6 +345,7 @@ test("reserved phone UPI has no account requirement for three-stage PIN setup", 
       verificationChallengeId: challengeId,
     });
     completed += 1;
+    state.configured = true;
     return route.fulfill({ status: 204 });
   });
   backend.upis.set("POST " + codePath, (route) => {
@@ -349,6 +357,8 @@ test("reserved phone UPI has no account requirement for three-stage PIN setup", 
   await expect(page.getByRole("link", { name: "Open account" })).toBeVisible();
   await theme(page, "Dark");
   await accessibility(page);
+  await expect(button(page, "Change UPI PIN")).toHaveCount(0);
+  await expect(button(page, "Reset UPI PIN")).toHaveCount(0);
   await button(page, "Setup UPI PIN").click();
   await expect(
     page.getByRole("heading", { name: "Setup UPI PIN" }),
@@ -377,6 +387,12 @@ test("reserved phone UPI has no account requirement for three-stage PIN setup", 
     page.getByText("The bank confirmed the UPI PIN update."),
   ).toBeVisible();
   expect(completed).toBe(1);
+  await expect(button(page, "Change UPI PIN")).toBeEnabled();
+  await expect(button(page, "Reset UPI PIN")).toBeEnabled();
+  await expect(button(page, "Setup UPI PIN")).toHaveCount(0);
+  expect(
+    backend.calls.filter(({ path }) => path === pinStatusPath),
+  ).toHaveLength(2);
   const visible = await page.locator("body").innerText();
   for (const secret of [firstPin, code, challengeId])
     expect(visible).not.toContain(secret);
@@ -391,11 +407,160 @@ test("reserved phone UPI has no account requirement for three-stage PIN setup", 
   }
 });
 
-test("a dispatched PIN final request remains unconfirmed after navigation and never replays", async ({
+test("withholds PIN actions until a valid status arrives and respects server retry waits", async ({
   page,
   backend,
 }) => {
   ledger(backend);
+  const gate = deferred();
+  let response = { configured: "false" };
+  let reads = 0;
+  backend.upis.set("GET " + pinStatusPath, async (route) => {
+    reads++;
+    await gate.promise;
+    return route.fulfill({
+      status: response.status ?? 200,
+      json: response,
+      headers: {
+        "cache-control": "no-store, private",
+        ...(response.status && { "retry-after": "10" }),
+      },
+    });
+  });
+  await page.clock.install();
+  await page.goto(upiPage);
+  const panel = page.getByRole("region", { name: "UPI PIN", exact: true });
+  const choices = panel
+    .locator("button")
+    .filter({ hasText: /^(Setup|Change|Reset) UPI PIN$/ });
+  await expect(panel.getByText("Checking UPI PIN status…")).toBeVisible();
+  await expect(choices).toHaveCount(0);
+  gate.resolve();
+  await expect(panel.getByRole("alert")).toContainText("unexpected response");
+  await expect(choices).toHaveCount(0);
+  const retry = button(panel, "Try again");
+  for (const status of [429, 503]) {
+    response = { status };
+    await retry.click();
+    await expect(retry).toBeDisabled();
+    await expect(choices).toHaveCount(0);
+    const before = reads;
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await page.clock.runFor(100);
+    expect(reads).toBe(before);
+    await page.clock.fastForward(10_000);
+    await expect(retry).toBeEnabled();
+  }
+  response = { configured: true };
+  await retry.click();
+  await expect(button(panel, "Change UPI PIN")).toBeEnabled();
+  await expect(button(panel, "Reset UPI PIN")).toBeEnabled();
+  await expect(button(panel, "Setup UPI PIN")).toHaveCount(0);
+  response = { status: 403 };
+  await button(panel, "Refresh PIN status").click();
+  await expect(
+    panel.getByRole("heading", { name: "Access unavailable" }),
+  ).toBeVisible();
+  await expect(choices).toHaveCount(0);
+});
+
+for (const action of ["change", "reset"]) {
+  test(
+    "reconciles " + action + " without exposing setup or replaying completion",
+    async ({ page, backend }) => {
+      ledger(backend).configured = true;
+      const path = upisApiPath + "/pin/" + action;
+      const fields = {
+        "New UPI PIN": "012345",
+        "Confirm new UPI PIN": "012345",
+        ...(action === "change" && { "Current UPI PIN": "654321" }),
+      };
+      backend.upis.set("POST " + path, (route) =>
+        route.request().postDataJSON().verificationChallengeId
+          ? route.fulfill({ status: 204 })
+          : ok(route, pinChallenge("VERIFIED"), 202),
+      );
+      await page.goto(upiPage);
+      await expect(button(page, "Setup UPI PIN")).toHaveCount(0);
+      await button(
+        page,
+        action === "change" ? "Change UPI PIN" : "Reset UPI PIN",
+      ).click();
+      await fillForm(page, fields);
+      await button(page, "Request email code").click();
+      await button(page, "Confirm UPI PIN update").click();
+      await expect(
+        page.getByText("The bank confirmed the UPI PIN update."),
+      ).toBeVisible();
+      await expect(button(page, "Change UPI PIN")).toBeEnabled();
+      await expect(button(page, "Reset UPI PIN")).toBeEnabled();
+      await expect(button(page, "Setup UPI PIN")).toHaveCount(0);
+      expect(
+        backend.calls.filter((call) => call.path === pinStatusPath),
+      ).toHaveLength(2);
+      await page.reload();
+      await expect(button(page, "Change UPI PIN")).toBeEnabled();
+      expect(backend.calls.filter((call) => call.path === path)).toHaveLength(
+        2,
+      );
+    },
+  );
+}
+
+test("rechecks conflicting PIN actions and keeps change blocked during the bank wait", async ({
+  page,
+  backend,
+}) => {
+  const state = ledger(backend);
+  const setup = upisApiPath + "/pin/setup";
+  const change = upisApiPath + "/pin/change";
+  backend.upis.set("POST " + setup, (route) => {
+    state.configured = true;
+    return ok(route, { code: "UPI_PIN_ALREADY_SET" }, 409);
+  });
+  let blocked = true;
+  backend.upis.set("POST " + change, (route) => {
+    if (blocked)
+      return route.fulfill({
+        status: 429,
+        json: { code: "UPI_PIN_TEMPORARILY_BLOCKED" },
+        headers: { "retry-after": "15" },
+      });
+    state.configured = false;
+    return ok(route, { code: "UPI_PIN_NOT_SET" }, 409);
+  });
+  await page.clock.install();
+  await page.goto(upiPage);
+  const enter = async (name) => {
+    await button(page, name).click();
+    await fillForm(page, {
+      "New UPI PIN": "012345",
+      "Confirm new UPI PIN": "012345",
+      ...(name === "Change UPI PIN" && { "Current UPI PIN": "654321" }),
+    });
+    await button(page, "Request email code").click();
+  };
+  await enter("Setup UPI PIN");
+  await expect(button(page, "Change UPI PIN")).toBeEnabled();
+  await expect(button(page, "Setup UPI PIN")).toHaveCount(0);
+  await enter("Change UPI PIN");
+  await expect(button(page, "Change UPI PIN")).toBeDisabled();
+  await expect(button(page, "Reset UPI PIN")).toBeEnabled();
+  await expect(button(page, "Setup UPI PIN")).toHaveCount(0);
+  blocked = false;
+  await page.clock.fastForward(15_000);
+  await enter("Change UPI PIN");
+  await expect(button(page, "Setup UPI PIN")).toBeEnabled();
+  await expect(button(page, "Change UPI PIN")).toHaveCount(0);
+  await expect(button(page, "Reset UPI PIN")).toHaveCount(0);
+  expect(backend.calls.filter(({ path }) => path === change)).toHaveLength(2);
+});
+
+test("a dispatched PIN final request remains unconfirmed after navigation and never replays", async ({
+  page,
+  backend,
+}) => {
+  ledger(backend).configured = true;
   const final = deferred();
   let completed = 0;
   const pin = "054321";

@@ -7,7 +7,6 @@ import {
   isLoanRead,
 } from "@/shared/http/loan-paths";
 import { businessDay, instantMs } from "@/shared/http/history-paths";
-import { parseAccounts } from "./contracts";
 import { customerApi, readCustomer, freshCustomerSnapshot } from "./queries";
 import { parseApplication, parseProduct, parseLoanPage } from "./loan-contract";
 import { closureClock } from "./closure-contract";
@@ -81,35 +80,9 @@ export const loanApi = customerApi.injectEndpoints({
         );
       },
     }),
-    loanAccounts: build.infiniteQuery({
-      ...options,
-      infiniteQueryOptions: paging,
-      providesTags: (_d, _e, { userId }) => [tag("CustomerAccounts", userId)],
-      queryFn: ({ queryArg: arg, pageParam }, api, _opts, base) =>
-        readCustomer(
-          api,
-          base,
-          arg,
-          "/accounts",
-          (data) => {
-            const result = parseAccounts(data, pageParam, {});
-            return (
-              result && {
-                ...result,
-                hasNext: pageParam + 1 < result.totalPages,
-              }
-            );
-          },
-          { page: pageParam, pageSize: 20 },
-        ),
-    }),
   }),
 });
-export const {
-  useLoanDetailQuery,
-  useLoanPagesInfiniteQuery,
-  useLoanAccountsInfiniteQuery,
-} = loanApi;
+export const { useLoanDetailQuery, useLoanPagesInfiniteQuery } = loanApi;
 export const freshLoan = (store, userId, id, products, signal) =>
   freshCustomerSnapshot(store, "loanDetail", { userId, id, products }, signal);
 export const validUntil = (data, deadline) =>

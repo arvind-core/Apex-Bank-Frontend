@@ -15,6 +15,7 @@ import {
 } from "./upi-operation";
 import { pinWait, blockPin, observePinWait } from "./payment-session";
 import { pinSchema } from "./upi-contract";
+import { invalidatePinStatus } from "./upi-queries";
 
 const instant = z.iso
   .datetime()
@@ -147,7 +148,7 @@ const empty = Object.freeze({
 const failure = (text) => ({ kind: "error", text });
 const unknownFinal = {
   kind: "unknown",
-  text: "The bank’s PIN update outcome is unconfirmed. Start a new action when ready. Choose change or reset if you need to establish a PIN you know.",
+  text: "The bank’s PIN update outcome is unconfirmed. Check the current PIN status before starting a new action.",
 };
 
 export function createCustomerUpiPin() {
@@ -379,6 +380,12 @@ export function createCustomerUpiPin() {
       if (scope !== active) return;
       const status = response.error?.status;
       const code = response.error?.code;
+      if (
+        job.finalDispatched ||
+        (status === 409 &&
+          ["UPI_PIN_ALREADY_SET", "UPI_PIN_NOT_SET"].includes(code))
+      )
+        invalidatePinStatus(store, identity.userId);
       const retryAt = waitingUntil(response);
       if (code === "UPI_PIN_TEMPORARILY_BLOCKED" && status === 429) {
         blockPin(signal, retryAt);

@@ -258,6 +258,14 @@ test("application sends only a branch and checks the returned Location", async (
   await page.getByRole("link", { name: "View application" }).first().click();
   await expect(page).toHaveURL("/customer/cards/applications/" + application);
   await expect(page.getByText("Awaiting review")).toBeVisible();
+  await page.reload();
+  await expect(page.getByText("Awaiting review")).toBeVisible();
+  expect(
+    backend.calls.some(
+      ({ method, path }) =>
+        method === "GET" && path === applications + "/" + application,
+    ),
+  ).toBe(true);
 });
 test("activation and email-protected servicing require explicit confirmation", async ({
   page,
@@ -460,6 +468,18 @@ test("mandatory limit verification and pending request retain the effective limi
   await page.getByRole("link", { name: "View request" }).click();
   await expect(page).toHaveURL(route + "/limit-requests/" + limit);
   await expect(page.getByText("Pending", { exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Back to Limit requests" }).click();
+  await expect(page).toHaveURL(route + "/limit-requests");
+  await expect(page.getByText("1 records", { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("article").getByText("Pending", { exact: true }),
+  ).toBeVisible();
+  expect(
+    backend.calls.some(
+      ({ method, path }) =>
+        method === "GET" && path === root + "/limit-requests",
+    ),
+  ).toBe(true);
 });
 for (const status of ["BLOCKED", "EXPIRED"]) {
   test(
@@ -618,7 +638,9 @@ test("redeem points, settle full credit and close with history retained", async 
     bank.card.status = "CLOSED";
     return reply(r, { cardId: card, status: "CLOSED" });
   });
-  await page.goto(route + "/rewards");
+  await page.goto(route);
+  await page.getByRole("link", { name: "Reward history" }).click();
+  await expect(page).toHaveURL(route + "/rewards");
   await click(page, "Redeem rewards");
   await fill(page, "Points", "20");
   await click(page, "Review");
@@ -1094,7 +1116,12 @@ test("raw exponent purchase history and reward values stay exact on refresh", as
       ]),
     ),
   );
-  await page.goto(route + "/transactions");
+  await page.goto(route);
+  await page.getByRole("link", { name: "Purchase history" }).click();
+  await expect(page).toHaveURL(route + "/transactions");
+  await expect(
+    page.getByRole("heading", { name: "Purchases", exact: true }),
+  ).toBeVisible();
   await click(page, "Show balances");
   await page.locator("summary").first().click();
   await expect(page.getByRole("article").first()).toContainText("10%");

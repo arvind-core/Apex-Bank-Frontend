@@ -10,7 +10,13 @@ import { pinSchema } from "./upi-contract";
 import { awaitingResend } from "./upi-pin-operation";
 import { beforeEnd } from "./upi-operation";
 import { useCustomer } from "./workspace-context";
+import { useCustomerUpiPinStatusQuery } from "./upi-queries";
+import { useReadRefresh } from "./use-read-refresh";
+import { ReadButton, ReadFailure } from "./read-state";
 
+const configuredActions = ["change", "reset"];
+const initialActions = ["setup"];
+const noActions = [];
 const actions = {
   setup: {
     label: "Setup UPI PIN",
@@ -124,9 +130,24 @@ function EmailCode({ view, busy, canUseCode, resend, verify, canResend }) {
 }
 
 export function UpiPinPanel() {
-  const { upiPin } = useCustomer();
+  const { upiPin, userId } = useCustomer();
   const [route] = useState(() => Symbol());
   const view = useSyncExternalStore(upiPin.subscribe, upiPin.get);
+  const status = useCustomerUpiPinStatusQuery(
+    { userId },
+    { refetchOnMountOrArgChange: true },
+  );
+  useReadRefresh(status, !view.busy);
+  const configured =
+    status.isSuccess && !status.isFetching && !view.busy
+      ? status.currentData?.configured
+      : undefined;
+  const choices =
+    configured === true
+      ? configuredActions
+      : configured === false
+        ? initialActions
+        : noActions;
   const heading = useRef(null);
   const previous = useRef(null);
   const clock = useClock(
@@ -142,6 +163,14 @@ export function UpiPinPanel() {
   const run = (stage, values) => upiPin.run(stage, route, values);
 
   useLayoutEffect(() => () => upiPin.leave(route), [route, upiPin]);
+  useLayoutEffect(() => {
+    if (
+      view.stage === "edit" &&
+      configured !== undefined &&
+      !choices.includes(view.action)
+    )
+      upiPin.leave(route);
+  }, [configured, route, upiPin, view.action, view.stage, choices]);
   useLayoutEffect(() => {
     const current = view.stage + (view.action ?? "");
     if (previous.current && previous.current !== current)
@@ -160,12 +189,14 @@ export function UpiPinPanel() {
         Use a dedicated UPI PIN. Keep your account password, sign-in codes and
         card PIN separate.
       </p>
-      {view.blockNotice && (!view.changeRetryAt || !changeReady) && (
-        <p role="status">
-          The bank has temporarily blocked current-PIN verification. Resetting a
-          PIN does not clear the block.
-        </p>
-      )}
+      {configured === true &&
+        view.blockNotice &&
+        (!view.changeRetryAt || !changeReady) && (
+          <p role="status">
+            The bank has temporarily blocked current-PIN verification. Resetting
+            a PIN does not clear the block.
+          </p>
+        )}
       {!ready && (
         <p role="status">
           Wait for the bank’s retry period before requesting verification.
@@ -184,12 +215,23 @@ export function UpiPinPanel() {
         </p>
       )}
       {view.busy && <p role="status">Waiting for the bank…</p>}
-      {view.stage === "choose" ? (
+      {view.stage === "choose" ||
+      (view.stage === "edit" && !choices.includes(view.action)) ? (
         <div className="upi-pin-choices">
           <h3 tabIndex={-1} ref={heading}>
             Choose a PIN action
           </h3>
-          {Object.entries(actions).map(([action, { label, description }]) => (
+          {status.error && (
+            <ReadFailure
+              error={status.error}
+              busy={status.isFetching}
+              retry={status.refetch}
+            />
+          )}
+          {!status.error && configured === undefined && (
+            <p role="status">Checking UPI PIN status…</p>
+          )}
+          {choices.map((action) => (
             <div key={action} className="upi-pin-choice">
               <Button
                 variant="secondary"
@@ -198,11 +240,21 @@ export function UpiPinPanel() {
                 }
                 onClick={() => upiPin.choose(action, route)}
               >
-                {label}
+                {actions[action].label}
               </Button>
-              <p className="muted">{description}</p>
+              <p className="muted">{actions[action].description}</p>
             </div>
           ))}
+          {view.stage === "edit" && (
+            <Button variant="secondary" onClick={() => upiPin.leave(route)}>
+              Cancel PIN action
+            </Button>
+          )}
+          {choices.length > 0 && (
+            <ReadButton onClick={status.refetch} busy={view.busy}>
+              Refresh PIN status
+            </ReadButton>
+          )}
         </div>
       ) : (
         <div className="upi-form">
@@ -215,7 +267,7 @@ export function UpiPinPanel() {
             <EnterPins
               key={view.action}
               action={view.action}
-              busy={view.busy}
+              busy={view.busy || !choices.includes(view.action)}
               submit={(values) => run("request", values)}
             />
           )}

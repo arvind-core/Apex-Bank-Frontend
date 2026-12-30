@@ -6,6 +6,8 @@ import { Skeleton, StatePanel } from "@/shared/ui/feedback";
 import { AccountCard, Visibility } from "./account-presentation";
 import { accountStatuses, accountTypes } from "./contracts";
 import { NewAccountFilterNotice, OpeningEntry } from "./opening-entry";
+import { AccountGuidance } from "./account-guidance";
+import { useOpeningTypes } from "./opening-hooks";
 import { isTransient, useCustomerAccountsInfiniteQuery } from "./queries";
 import { ReadButton, ReadFailure, Refresh } from "./read-state";
 import { emptyFilters, useCustomer } from "./workspace-context";
@@ -49,12 +51,26 @@ function uniqueAccounts(pages) {
 
 export function Accounts() {
   const { userId, filters, selectFilters, version } = useCustomer();
-  const query = useCustomerAccountsInfiniteQuery({
-    userId,
-    ...filters,
-    version,
-  });
   const filtered = Boolean(filters.status || filters.accountType);
+  const query = useCustomerAccountsInfiniteQuery(
+    filtered ? { userId, ...filters, version } : { userId },
+  );
+  const unfiltered = useCustomerAccountsInfiniteQuery(
+    { userId },
+    { skip: !filtered },
+  );
+  const types = useOpeningTypes(userId);
+  const refresh = () => {
+    void query.refetch();
+    if (
+      filtered &&
+      !unfiltered.isFetching &&
+      !(unfiltered.error?.retryAt > Date.now())
+    )
+      void unfiltered.refetch();
+    if (!types.isFetching && !(types.error?.retryAt > Date.now()))
+      void types.refetch();
+  };
   const clear = () => {
     if (filtered) selectFilters(emptyFilters);
   };
@@ -67,7 +83,6 @@ export function Accounts() {
   const totalChanged =
     lastPage &&
     pages.some(({ totalElements }) => totalElements !== lastPage.totalElements);
-  const refresh = query.refetch;
   const nextPageError = query.isFetchNextPageError && Boolean(lastPage);
   return (
     <div className="customer-page">
@@ -82,9 +97,13 @@ export function Accounts() {
             <Link to={upiPagePath}>Manage UPI</Link>
           </Button>
           <Visibility />
-          <Refresh query={query} label="Refresh accounts" />
+          <Refresh
+            query={{ ...query, refetch: refresh }}
+            label="Refresh accounts"
+          />
         </div>
       </header>
+      <AccountGuidance showEntry={false} filtered={filtered} />
       <div
         className="customer-panel customer-filters"
         aria-label="Account filters"

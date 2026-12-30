@@ -1,11 +1,7 @@
 import { skipToken } from "@reduxjs/toolkit/query";
 import { useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router";
-import {
-  accountOpeningPath,
-  accountsPath,
-  upiPagePath,
-} from "@/shared/navigation/customer-paths";
+import { accountsPath, upiPagePath } from "@/shared/navigation/customer-paths";
 import { Button } from "@/shared/ui/button";
 import { Skeleton, StatePanel, StatusBadge } from "@/shared/ui/feedback";
 import { useClosureClock } from "./closure-clock";
@@ -316,10 +312,7 @@ export function UpiPage() {
   const { userId } = useCustomer();
   const fallback = useRef(null);
   const actions = useUpiActions(fallback);
-  const accounts = useCustomerAccountsInfiniteQuery(
-    { userId, status: "", accountType: "", version: "upi" },
-    listOptions,
-  );
+  const accounts = useCustomerAccountsInfiniteQuery({ userId }, listOptions);
   const pages = usable(accounts) ? accounts.currentData?.pages : undefined;
   const summaries = new Map(
     pages?.flatMap(({ items }) => items).map((row) => [row.accountId, row]),
@@ -479,12 +472,7 @@ export function UpiPage() {
           fresh(accounts) &&
           !accounts.hasNextPage &&
           eligibleAccounts.length === 0 && (
-            <div className="upi-form">
-              <p>No active destination accounts are available.</p>
-              <Button asChild variant="secondary">
-                <Link to={accountOpeningPath}>Open account</Link>
-              </Button>
-            </div>
+            <p>No active destination accounts are available.</p>
           )}
       </DefaultPhoneUpi>
 

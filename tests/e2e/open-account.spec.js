@@ -720,7 +720,7 @@ test("handles availability failures, an empty branch list, search and a revoked 
   });
   await page.goto(accountsPath);
   await expect(main(page).getByText("No accounts yet")).toBeVisible();
-  await link(page, "Check account availability").click();
+  await link(page, "Open account").click();
   await entryStarted.promise;
   const entryFailure = page.waitForResponse(
     (response) =>

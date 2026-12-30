@@ -11,6 +11,7 @@ import {
   assignment,
   branch,
   branchIntent,
+  branchSummary,
   candidate,
   challenge,
   creation,
@@ -104,6 +105,49 @@ function directoryBackend(backend, getNorth = () => branch()) {
     reply(route, manager(candidate)),
   );
 }
+
+test("opens personnel and branch assignment history from the Admin workspace", async ({
+  page,
+  backend,
+}) => {
+  directoryBackend(backend);
+  put(backend, managerPath + "/branches", (route) => {
+    const request = route.request();
+    expect(request.method()).toBe("GET");
+    expect(request.headers().authorization).toBe("Bearer test-bearer-1");
+    expect(request.postData()).toBeNull();
+    return reply(
+      route,
+      records([
+        {
+          assignmentId: assignment,
+          branch: branchSummary(),
+          status: "ACTIVE",
+          assignedAt: time,
+          endedAt: null,
+        },
+      ]),
+    );
+  });
+  await page.goto("/admin/dashboard");
+  await page
+    .getByRole("link", { name: "Branch directory", exact: true })
+    .click();
+  await page.getByRole("link", { name: "Personnel", exact: true }).click();
+  await expect(page).toHaveURL(managers);
+  await page
+    .getByRole("table", { name: "Manager directory" })
+    .getByRole("link", { name: /Asha Sen/ })
+    .click();
+  await page.getByRole("link", { name: "Branch assignment history" }).click();
+  await expect(page).toHaveURL(managerPath + "/branches");
+  const table = page.getByRole("table", { name: "Assignment history" });
+  await expect(table).toContainText("Central Branch");
+  await page.reload();
+  await expect(table).toContainText(assignment);
+  await page.goBack();
+  await expect(heading(page, "Asha Sen")).toBeVisible();
+});
 
 test("lists and creates funded branches with exact amounts and an authorized Manager", async ({
   page,
@@ -290,13 +334,17 @@ test("updates operational details, replaces a Manager and tracks consolidation t
   await fit(page);
 });
 
-async function authorize(page) {
+async function authorize(page, resend = false) {
   await expect(page.getByLabel("Current Admin password")).toBeFocused();
   await page
     .getByLabel("Current Admin password")
     .fill(" Synthetic Admin password ");
   await page.getByLabel("Current Admin password").press("Enter");
   await expect(page.getByLabel("Verification code")).toBeFocused();
+  if (resend) {
+    await button(page, "Request another code").click();
+    await expect(button(page, "Request another code")).toBeDisabled();
+  }
   await page.getByLabel("Verification code").fill("314159");
   await button(page, "Verify code").click();
   await expect(
@@ -313,6 +361,17 @@ test("provisions a Manager, explicitly provisions a separate Admin, and reissues
   admin(backend);
   let current;
   const starts = new Map();
+  put(backend, step + "/" + challenge + "/resend", (route) => {
+    const request = route.request();
+    expect(request.method()).toBe("POST");
+    expect(request.postData()).toBeNull();
+    expect(request.headers()["idempotency-key"]).toBeUndefined();
+    return reply(route, {
+      ...pending(),
+      resendOutcome: "REUSED",
+      resendAvailableAt: "2026-07-03T12:01:00Z",
+    });
+  });
   put(backend, step, (route) => {
     const request = route.request();
     const body = request.postDataJSON();
@@ -365,7 +424,9 @@ test("provisions a Manager, explicitly provisions a separate Admin, and reissues
       return reply(route, null, 204);
     },
   );
-  await page.goto(personnel);
+  await page.goto("/admin/dashboard");
+  await page.getByRole("link", { name: "Provision employee" }).click();
+  await expect(page).toHaveURL(personnel);
   for (const role of ["Manager", "Admin"]) {
     await button(
       page,
@@ -376,7 +437,7 @@ test("provisions a Manager, explicitly provisions a separate Admin, and reissues
     await page.getByLabel("Full name").fill(employee.fullName);
     await page.getByLabel("Employee email").fill(employee.email.toUpperCase());
     await button(page, "Review " + role + " creation").click();
-    await authorize(page);
+    await authorize(page, role === "Manager");
     const action =
       role === "Manager" ? "Create Manager" : "Create additional Admin";
     await button(page, action).click();
@@ -395,6 +456,9 @@ test("provisions a Manager, explicitly provisions a separate Admin, and reissues
     heading(page, "Replace employee invitation confirmed"),
   ).toBeVisible();
   expect(new Set(starts.values()).size).toBe(3);
+  expect(writeCalls(backend, step + "/" + challenge + "/resend")).toHaveLength(
+    1,
+  );
   await fit(page);
   await accessibility(page);
 });

@@ -30,7 +30,7 @@ const indiaDate = new Intl.DateTimeFormat("en-CA", {
   timeZone: "Asia/Kolkata",
 });
 
-export function DashboardAccounts({ accounts }) {
+export function DashboardAccounts({ accounts, showEntry }) {
   const strip = useRef(null);
   const [atEnd, setAtEnd] = useState(false);
   function move(direction) {
@@ -43,6 +43,7 @@ export function DashboardAccounts({ accounts }) {
     <section aria-labelledby="dashboard-accounts">
       <div className="customer-section-heading">
         <h2 id="dashboard-accounts">Your accounts</h2>
+        {showEntry && <OpeningEntry />}
         {accounts.length > 0 && (
           <Link className="customer-link" to={accountsPath}>
             View all accounts
@@ -93,12 +94,9 @@ export function DashboardAccounts({ accounts }) {
       ) : (
         <div className="customer-panel">
           <p>No accounts to show here</p>
-          <div className="customer-actions">
-            <OpeningEntry />
-            <Link className="customer-link" to={accountsPath}>
-              View accounts
-            </Link>
-          </div>
+          <Link className="customer-link" to={accountsPath}>
+            View accounts
+          </Link>
         </div>
       )}
     </section>

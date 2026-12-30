@@ -7,10 +7,20 @@ import { isHistoryApi, isHistoryRead } from "./history-paths";
 import { createApi } from "@reduxjs/toolkit/query/react";
 import { apiError } from "./errors";
 import { isPaymentApi, isPaymentRead } from "./payment-paths";
+import { isCustomerUpiRead, isUpiApiPath } from "./upi-paths";
 
 export async function bankBaseQuery({ writeFor, ...args }, api) {
   try {
     if (isManagerApi(args.path) || isAdminApi(args.path))
+      return { error: apiError(403) };
+    if (
+      isUpiApiPath(args.path) &&
+      (writeFor ||
+        args.protected !== true ||
+        !isCustomerUpiRead(args) ||
+        api.getState().auth?.status !== "verified" ||
+        api.getState().auth?.identity?.role !== "CUSTOMER")
+    )
       return { error: apiError(403) };
     if (
       /^\/+(?:api\/v1\/+)?auth(?:\/|$)/i.test(args.path) ||
@@ -100,6 +110,7 @@ export const bankApi = createApi({
     "CustomerAccounts",
     "CustomerAccount",
     "CustomerUpis",
+    "CustomerUpiPinStatus",
     "AccountTypes",
     "OpeningBranches",
     "CustomerTransfers",

@@ -201,6 +201,7 @@ export function createCustomerOpening() {
       refreshCustomerReads(store, userId, {
         accountId: result.receipt.accountId,
         financial: true,
+        branches: true,
       });
     } else if (result.kind === "conflict") {
       intent = undefined;

@@ -52,6 +52,8 @@ const parse = (schema, data) => {
 };
 
 export const parseUpis = (data) => parse(list, data);
+const pinStatus = z.strictObject({ configured: z.boolean() });
+export const parsePinStatus = (data) => parse(pinStatus, data);
 export const parseUpi = (data) => parse(details, data);
 export const parseUpiDestination = (data) => parse(destination, data);
 export const defaultUpi = (items) =>

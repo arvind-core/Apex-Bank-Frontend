@@ -60,7 +60,7 @@ import {
 import { isPasswordPath, passwordSpec } from "./password-change";
 import { permitted, takePermit } from "./private-challenge";
 import { apiPrefix, photoPath } from "./paths";
-import { isUpiApiPath, upisPath } from "./upi-paths";
+import { isCustomerUpiRead, isUpiApiPath, upiPinStatusPath } from "./upi-paths";
 import {
   isPaymentApi,
   isTransferWrite,
@@ -285,6 +285,12 @@ export function createTransport(
       policyView,
     };
     const admin = isAdminApi(path) || (role === "ADMIN" && noticeRequest(args));
+    const pinStatus = path === upiPinStatusPath;
+    if (
+      pinStatus &&
+      (!credential || role !== "CUSTOMER" || !isCustomerUpiRead(args))
+    )
+      throw new TypeError("Invalid UPI PIN status request");
     const adminSpec = admin && adminRequest(args);
     if (
       admin &&
@@ -491,6 +497,22 @@ export function createTransport(
           (path.startsWith("/auth/") && path !== identityPath && !credential),
       });
       const { status } = response;
+      if (
+        pinStatus &&
+        status >= 200 &&
+        status < 300 &&
+        (status !== 200 ||
+          !/^application\/json(?:\s*;|$)/i.test(
+            response.headers["content-type"] ?? "",
+          ) ||
+          !/(?:^|,)\s*no-store\s*(?:,|$)/i.test(
+            response.headers["cache-control"] ?? "",
+          ) ||
+          !/(?:^|,)\s*private\s*(?:,|$)/i.test(
+            response.headers["cache-control"] ?? "",
+          ))
+      )
+        return { error: apiError("INVALID_RESPONSE") };
       if (
         admin &&
         status >= 200 &&
@@ -755,7 +777,7 @@ export function createTransport(
             : retryTime(
                 response.headers["retry-after"],
                 Date.now(),
-                admin || payment || (path === upisPath && method === "GET"),
+                admin || payment || (upi && method === "GET"),
               ),
       };
     } catch (error) {

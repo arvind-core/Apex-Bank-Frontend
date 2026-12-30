@@ -198,6 +198,8 @@ test.describe("customer account reads", () => {
       [dashboardApiPath, ""],
       [accountsApiPath, "?page=0&pageSize=20"],
       [readDetail(1), ""],
+      [accountsApiPath, "?page=0&pageSize=20"],
+      [accountsApiPath, "?page=0&pageSize=20"],
     ]);
     expect(
       backend.calls.filter(({ path }) => path === "/api/v1/customers/me"),

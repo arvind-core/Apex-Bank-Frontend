@@ -16,7 +16,7 @@ import { Mask, Money } from "./account-presentation";
 import { VerificationForm } from "./card-operation";
 import { Facts } from "./loan-views";
 import { upiAccountLabel } from "./labels";
-import { useLoanAccountsInfiniteQuery } from "./loan-queries";
+import { useCustomerAccountsInfiniteQuery } from "./queries";
 import { ReadButton } from "./read-state";
 import { issuedDetailArg, useIssuedDetailQuery } from "./servicing-queries";
 import {
@@ -100,7 +100,7 @@ function SourceForm({ context, selection, contract, busy, submit }) {
   const { identity } = context;
   const [accountId, select] = useState("");
   const [quantity, setQuantity] = useState("1");
-  const query = useLoanAccountsInfiniteQuery(
+  const query = useCustomerAccountsInfiniteQuery(
     { userId: identity.userId },
     { refetchOnMountOrArgChange: true },
   );

@@ -14,6 +14,9 @@ import {
 import { isTransient, useCustomerDashboardQuery } from "./queries";
 import { ReadFailure, Refresh } from "./read-state";
 import { useCustomer } from "./workspace-context";
+import { useReadRefresh } from "./use-read-refresh";
+import { OpeningEntry } from "./opening-entry";
+import { AccountGuidance } from "./account-guidance";
 
 const indiaHour = new Intl.DateTimeFormat("en-IN", {
   hour: "numeric",
@@ -51,6 +54,7 @@ export function Dashboard() {
     { refetchOnMountOrArgChange: true },
   );
   useExpiry(query, query.currentData?.pendingRequests?.items, "validTill");
+  useReadRefresh(query);
   const snapshot =
     query.currentData?.asOf && (!query.error || isTransient(query.error.status))
       ? query.currentData
@@ -60,6 +64,7 @@ export function Dashboard() {
       <header>
         <h1>Customer dashboard</h1>
         <Greeting />
+        {!snapshot && <OpeningEntry />}
         {snapshot && (
           <p className="muted">
             Bank snapshot as of{" "}
@@ -80,6 +85,9 @@ export function Dashboard() {
       {query.isFetching && !snapshot && <Skeleton label="Loading dashboard…" />}
       {snapshot && (
         <>
+          {query.isSuccess &&
+            !query.isFetching &&
+            snapshot.activeAccountCount === 0 && <AccountGuidance dashboard />}
           <section
             className="customer-overview"
             aria-labelledby="active-balance"
@@ -112,6 +120,11 @@ export function Dashboard() {
             </span>
           </section>
           <DashboardAccounts
+            showEntry={
+              snapshot.activeAccountCount > 0 ||
+              !query.isSuccess ||
+              query.isFetching
+            }
             accounts={[snapshot.savings, snapshot.current].filter(Boolean)}
           />
           <Shortcuts upi={snapshot.upi} />
