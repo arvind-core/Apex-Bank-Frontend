@@ -130,7 +130,7 @@ function ledger(backend, rows = [1, 2]) {
     expect(Object.fromEntries(params)).toEqual({
       page: String(page),
       pageSize: "20",
-      status: "ACTIVE",
+      ...(params.has("status") && { status: "ACTIVE" }),
     });
     return ok(
       route,
@@ -859,7 +859,7 @@ test("an incorrect PIN clears the input and a missing PIN links to setup", async
   state.handler = (route) => ok(route, { code: "UPI_PIN_NOT_SET" }, 409);
   await confirm(page, "UPI");
   await expect(page.getByText(/Set up a UPI PIN/)).toBeVisible();
-  await expect(link(page, "Manage UPI / set PIN")).toHaveAttribute(
+  await expect(link(page, "Manage UPI and PIN")).toHaveAttribute(
     "href",
     "/customer/upi",
   );

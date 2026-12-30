@@ -6,16 +6,17 @@ import {
   useCallback,
 } from "react";
 import { useStore } from "react-redux";
-import { Link } from "react-router";
 import { skipToken } from "@reduxjs/toolkit/query";
-import { accountOpeningPath } from "@/shared/navigation/customer-paths";
 import { Button } from "@/shared/ui/button";
 import { Field } from "@/shared/ui/form";
 import { Skeleton } from "@/shared/ui/feedback";
 import { useCustomer } from "./workspace-context";
 import { upiAccountLabel } from "./labels";
-import { useCustomerAccountDetailsQuery } from "./queries";
-import { useLoanAccountsInfiniteQuery, readLoanAccount } from "./loan-queries";
+import {
+  useCustomerAccountDetailsQuery,
+  useCustomerAccountsInfiniteQuery,
+} from "./queries";
+import { readLoanAccount } from "./loan-queries";
 import { activeAccount } from "./card-actions";
 import { ReadButton } from "./read-state";
 
@@ -49,7 +50,7 @@ function Candidate({ item, report }) {
 function AccountSelection({ application, operation, review, blocked }) {
   const { userId } = useCustomer();
   const store = useStore();
-  const query = useLoanAccountsInfiniteQuery({ userId }, options);
+  const query = useCustomerAccountsInfiniteQuery({ userId }, options);
   const [candidates, setCandidates] = useState(new Map());
   const [branch, setBranch] = useState(application?.branchId ?? "");
   const [choice, setChoice] = useState("");
@@ -147,12 +148,7 @@ function AccountSelection({ application, operation, review, blocked }) {
         !incomplete &&
         !query.hasNextPage &&
         !eligible.length && (
-          <p>
-            No active accounts available.{" "}
-            <Link className="text-link" to={accountOpeningPath}>
-              Open an account
-            </Link>
-          </p>
+          <p>No eligible account is available for this loan.</p>
         )}
       {applying && (
         <Field

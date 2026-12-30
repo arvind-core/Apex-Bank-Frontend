@@ -49,9 +49,11 @@ import {
   transferPath,
 } from "@/shared/http/paths";
 import {
+  isCustomerUpiRead,
   isCustomerUpiWrite,
   isUpiApiPath,
   upisPath,
+  upiPinStatusPath,
 } from "@/shared/http/upi-paths";
 import { isAccountId } from "@/shared/navigation/customer-paths";
 import { createReturnTarget } from "./return-target";
@@ -85,6 +87,7 @@ function rejectsCurrentIdentity(args, response) {
       "/account-types",
       "/branches",
       upisPath,
+      upiPinStatusPath,
     ].includes(args.path) ||
     (args.path.startsWith("/accounts/") && isAccountId(args.path.slice(10))) ||
     args.path === closurePath ||
@@ -831,6 +834,11 @@ export function createSessionCoordinator({
 
   function checkProtectedResponse(args, response, credential, stamp, signal) {
     if (signal.aborted || !current(stamp)) return cancelled();
+    if (
+      args.path === upiPinStatusPath &&
+      state().revision !== credential.revision
+    )
+      return cancelled();
     if (rejectsCurrentIdentity(args, response)) {
       const active = state();
       if (
@@ -895,13 +903,7 @@ export function createSessionCoordinator({
       return { error: apiError(403) };
     if (
       isUpiApiPath(args.path) &&
-      (initial.identity.role !== "CUSTOMER" ||
-        args.path !== upisPath ||
-        (args.method ?? "GET") !== "GET" ||
-        args.params !== undefined ||
-        args.body !== undefined ||
-        args.headers !== undefined ||
-        args.responseMedia !== undefined)
+      (initial.identity.role !== "CUSTOMER" || !isCustomerUpiRead(args))
     )
       return { error: apiError(403) };
     const stamp = generation;
@@ -914,7 +916,11 @@ export function createSessionCoordinator({
       await request(
         requestArgs,
         initial.accessToken,
-        ...(card || loan || self || args.responseMedia === "jpeg"
+        ...(card ||
+        loan ||
+        self ||
+        args.path === upiPinStatusPath ||
+        args.responseMedia === "jpeg"
           ? [initial.identity.role]
           : []),
       ),
@@ -967,7 +973,11 @@ export function createSessionCoordinator({
       await request(
         requestArgs,
         renewed.accessToken,
-        ...(card || loan || self || args.responseMedia === "jpeg"
+        ...(card ||
+        loan ||
+        self ||
+        args.path === upiPinStatusPath ||
+        args.responseMedia === "jpeg"
           ? [renewed.identity.role]
           : []),
       ),

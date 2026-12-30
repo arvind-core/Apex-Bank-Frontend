@@ -836,7 +836,7 @@ function Confirm({ view, service, disabled }) {
         />
       </Field>
       <Link className="text-link" to={upiPagePath}>
-        Manage UPI / set PIN
+        Manage UPI and PIN
       </Link>
       <Button type="submit" disabled={disabled}>
         {label}

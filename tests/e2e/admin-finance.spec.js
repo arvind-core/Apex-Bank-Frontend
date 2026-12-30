@@ -232,7 +232,12 @@ test("filters posted and attempted activity by branch, using only verified relat
       ),
     );
   });
-  await page.goto("/admin/finance/activity");
+  await page.goto("/admin/finance");
+  await link(
+    page.getByRole("navigation", { name: "Finance sections" }),
+    "Financial activity",
+  ).click();
+  await expect(page).toHaveURL("/admin/finance/activity");
   await expect(link(page, "Funding request")).toHaveAttribute("href", detail);
   await expect(link(page, "Consolidation status")).toHaveAttribute(
     "href",

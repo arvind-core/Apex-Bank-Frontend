@@ -18,10 +18,6 @@ import {
 export const isTransient = (status) =>
   status === "NETWORK" || status === 429 || (status >= 500 && status <= 599);
 
-const openingMetadata = new Set([
-  "customerAccountTypes",
-  "customerOpeningBranches",
-]);
 const readWaits = new WeakMap();
 const cachedError = (getState, endpoint, arg) =>
   customerApi.endpoints[endpoint].select(arg)(getState()).error;
@@ -43,11 +39,6 @@ export async function readCustomer(
   )
     return { error: apiError(401) };
 
-  if (openingMetadata.has(api.endpoint)) {
-    const error = cachedError(api.getState, api.endpoint, cacheArg);
-    if (coolingDown(error)) return { error };
-  }
-
   const scoped =
     isSelfService(path) ||
     isHistoryApi(path) ||
@@ -57,6 +48,9 @@ export async function readCustomer(
       "customerInstructions",
       "customerInstruction",
       "customerUpis",
+      "customerUpiPinStatus",
+      "customerAccountTypes",
+      "customerOpeningBranches",
       "customerBeneficiaries",
       "customerBeneficiary",
       "customerAccounts",
@@ -266,13 +260,13 @@ const customerApi = bankApi.injectEndpoints({
     }),
     customerAccountTypes: build.query({
       providesTags: byCustomer("AccountTypes"),
-      keepUnusedDataFor: Infinity,
+      keepUnusedDataFor: 60,
       queryFn: (arg, api, _options, baseQuery) =>
         readCustomer(api, baseQuery, arg, "/account-types", parseOpeningTypes),
     }),
     customerOpeningBranches: build.query({
       providesTags: byCustomer("OpeningBranches"),
-      keepUnusedDataFor: Infinity,
+      keepUnusedDataFor: 60,
       queryFn: (arg, api, _options, baseQuery) =>
         readCustomer(api, baseQuery, arg, "/branches", parseOpeningBranches, {
           status: "ACTIVE",

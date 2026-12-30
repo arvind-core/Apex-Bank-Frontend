@@ -145,6 +145,17 @@
   font-size: 1.25rem;
 }
 
+.account-guidance {
+  border-inline-start: 4px solid var(--accent);
+  background: var(--inset);
+  overflow-wrap: anywhere;
+}
+
+.workspace-main > .account-guidance {
+  max-width: 1180px;
+  margin: 0 auto 24px;
+}
+
 .opening-page {
   max-width: 760px;
 }

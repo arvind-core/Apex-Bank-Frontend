@@ -501,6 +501,28 @@ test("optional preferences and Telegram verification are independent", async ({
   await expect(page.getByText(/Still waiting/)).toBeVisible();
   await button(page, "Verify Telegram link").click();
   await expect(button(page, "Unlink Telegram")).toBeVisible();
+  const unlink = telegram + "/unlink";
+  endpoint(unlink, (route, request) => {
+    expect(request.method()).toBe("POST");
+    if (!request.postData())
+      return reply(route, stage("SECOND_FACTOR_REQUIRED"), 202);
+    expect(request.postDataJSON()).toEqual({ verificationChallengeId: id });
+    customer.telegram.linked = false;
+    return route.fulfill({
+      status: 204,
+      headers: { "cache-control": "no-store" },
+    });
+  });
+  endpoint(api + "/auth/challenges/" + id + "/verify", (route) =>
+    reply(route, { ...stage("VERIFIED"), purpose: "TELEGRAM_UNLINK" }),
+  );
+  await button(page, "Unlink Telegram").click();
+  await button(page, "Review Telegram change").click();
+  await button(page, "Send verification code").click();
+  await verify(page);
+  await button(page, "Confirm unlink").click();
+  await expect(page.getByText("Telegram unlinked.")).toBeVisible();
+  await expect(button(page, "Link Telegram")).toBeVisible();
   expect(
     writes
       .filter((w) => w.path === telegram + "/verify")
@@ -599,7 +621,32 @@ test("direct pending instruction routes read the requested record before offerin
   endpoint(api + "/scheduled-payments/" + second, (route) =>
     reply(route, schedule),
   );
-  await page.goto("/customer/pending-requests/money-request/" + id);
+  endpoint(pending, (route) =>
+    reply(
+      route,
+      pageData([
+        {
+          requestId: id,
+          requestType: "MONEY_REQUEST",
+          direction: "OUTGOING",
+          status: "PENDING",
+          summary: "Money request",
+          createdAt,
+          validTill,
+          cancellationAllowed: true,
+          navigation: {
+            detailPath: api + "/money-requests/" + id,
+            cardId: null,
+          },
+        },
+      ]),
+    ),
+  );
+  await page.goto("/customer/pending-requests");
+  await link(page, "Money request").click();
+  await expect(page).toHaveURL(
+    "/customer/pending-requests/money-request/" + id,
+  );
   await expect(button(page, "Cancel request")).toBeVisible();
   await expect(button(page, "Accept and pay")).toHaveCount(0);
   await page.goto("/customer/pending-requests/scheduled-payment/" + second);
@@ -611,6 +658,7 @@ test("direct pending instruction routes read the requested record before offerin
   expect(writes).toHaveLength(0);
 });
 test("profile review uses owned branch and cancellation from the pending list", async ({
+  isMobile,
   page,
   backend,
 }) => {
@@ -679,7 +727,9 @@ test("profile review uses owned branch and cancellation from the pending list", 
   await button(page, "Review request").click();
   await button(page, "Submit request").click();
   await expect(link(page, "View profile change")).toBeVisible();
-  await page.goto("/customer/pending-requests");
+  if (isMobile) await button(page, "More navigation").click();
+  await link(page, "Pending requests").click();
+  await expect(page).toHaveURL("/customer/pending-requests");
   await link(page, "Profile change request").click();
   await page.reload();
   await button(page, "Cancel request").click();

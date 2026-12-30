@@ -29,7 +29,7 @@ import {
   selectedOpening,
 } from "./opening-operation";
 import { freshCustomerRead } from "./queries";
-import { ReadFailure } from "./read-state";
+import { ReadButton, ReadFailure } from "./read-state";
 import { useCustomer } from "./workspace-context";
 
 const selectionSchema = z.object({
@@ -339,7 +339,24 @@ function Selection({
                 Review selection
               </Button>
             )}
-            <BackToAccounts cancel={available} />
+            {(!available || branches?.length === 0) && (
+              <ReadButton
+                busy={
+                  checking || typesQuery.isFetching || branchesQuery.isFetching
+                }
+                retryAt={Math.max(
+                  typesQuery.error?.retryAt ?? 0,
+                  branchesQuery.error?.retryAt ?? 0,
+                )}
+                onClick={() => {
+                  void typesQuery.refetch();
+                  if (available) void branchesQuery.refetch();
+                }}
+              >
+                Refresh availability
+              </ReadButton>
+            )}
+            <BackToAccounts cancel={available && branches?.length > 0} />
           </div>
         </form>
       )}
@@ -530,7 +547,6 @@ export function OpenAccount() {
   const readOptions = choosing || state.kind === "opening";
   const typesQuery = useOpeningTypes(userId, {
     skip: !readOptions,
-    refresh: true,
   });
   const branchesQuery = useOpeningBranches(
     userId,

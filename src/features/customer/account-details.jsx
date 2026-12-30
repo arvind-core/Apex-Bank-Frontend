@@ -20,6 +20,7 @@ import { isTransient, useCustomerAccountDetailsQuery } from "./queries";
 import { ReadFailure, Refresh } from "./read-state";
 import { AccountUpiSection } from "./upi-page";
 import { useCustomer } from "./workspace-context";
+import { AccountGuidance } from "./account-guidance";
 
 function DateFact({ label, value }) {
   if (!value) return null;
@@ -165,6 +166,7 @@ function AccountDetailsPage({ accountId }) {
           )}
         </div>
       </header>
+      {fresh && account.status !== "ACTIVE" && <AccountGuidance />}
       {unavailable ? (
         <StatePanel heading="Account unavailable">
           Return to your accounts to choose a different account.

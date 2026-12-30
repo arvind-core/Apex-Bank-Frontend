@@ -4,31 +4,22 @@ import {
   accountOpeningPath,
   accountPath,
 } from "@/shared/navigation/customer-paths";
-import { useOpeningState, useOpeningTypes } from "./opening-hooks";
+import { useOpeningState } from "./opening-hooks";
 import { useCustomer } from "./workspace-context";
 
 export function OpeningEntry() {
-  const { userId, opening } = useCustomer();
+  const { opening } = useCustomer();
   const state = useOpeningState();
   const pending = ["opening", "unknown", "conflict", "rejected"].includes(
     state.kind,
   );
-  const types = useOpeningTypes(userId);
-  const available = types.currentData?.items?.some(
-    ({ available }) => available,
-  );
-  if (!pending && !available && !types.isError) return null;
   return (
     <Button asChild>
       <Link
         to={accountOpeningPath}
         onClick={state.kind === "success" ? opening.startNew : undefined}
       >
-        {pending
-          ? "Continue account opening"
-          : types.isError
-            ? "Check account availability"
-            : "Open account"}
+        {pending ? "Continue account opening" : "Open account"}
       </Link>
     </Button>
   );

@@ -1,4 +1,5 @@
 import { expect } from "@playwright/test";
+import { managerSections } from "../../src/shared/navigation/manager-paths";
 import {
   loanReview,
   loanDisbursed,
@@ -150,6 +151,17 @@ test("selects and reloads a branch, opens the queue and filters committed financ
     await expect(
       page.getByRole("navigation", { name: "Drawer navigation" }),
     ).toBeVisible();
+  }
+  const nav = page.getByRole("navigation", {
+    name: isMobile ? "Drawer navigation" : "Workspace navigation",
+  });
+  for (const [section, name] of Object.entries(managerSections)) {
+    const item = nav.getByRole("link", { name, exact: true });
+    await expect(item).toBeVisible();
+    await expect(item).toHaveAttribute("href", ui(north, section));
+  }
+  if (isMobile) {
+    const drawer = page.getByRole("button", { name: "Workspace navigation" });
     await page.keyboard.press("Escape");
     await expect(drawer).toBeFocused();
   }

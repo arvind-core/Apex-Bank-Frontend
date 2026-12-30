@@ -9,6 +9,7 @@ import {
   primaryUpiPath,
   upiDetailPath,
   upiPinPath,
+  upiPinStatusPath,
   upiPinVerifyPath,
   upisPath,
 } from "@/shared/http/upi-paths";
@@ -27,7 +28,12 @@ import {
   createCustomerUpiPin,
   parsePinChallenge,
 } from "./upi-pin-operation";
-import { parseUpis, pinSchema, prefixSchema } from "./upi-contract";
+import {
+  parsePinStatus,
+  parseUpis,
+  pinSchema,
+  prefixSchema,
+} from "./upi-contract";
 import { upiApi } from "./upi-queries";
 import { refreshCustomerReads } from "./queries";
 
@@ -236,6 +242,57 @@ it("validates all identities, reservation and per-account primary constraints", 
     [{ ...phone(), accountId: undefined }],
   ])
     expect(parseUpis({ items })).toBeNull();
+});
+
+it("accepts only the boolean status projection and exact authenticated GET", async () => {
+  for (const configured of [true, false])
+    expect(parsePinStatus({ configured })).toEqual({ configured });
+  for (const value of [
+    null,
+    {},
+    { configured: "false" },
+    { configured: 0 },
+    { configured: true, pin },
+  ])
+    expect(parsePinStatus(value)).toBeNull();
+  const h = await fixture();
+  const path = upiPinStatusPath;
+  h.handlers.set("GET " + path, () => json({ configured: false }));
+  const read = (args) => h.session.authorizedRequest({ path, ...args });
+  expect((await read()).data).toEqual({ configured: false });
+  const calls = h.request.mock.calls.length;
+  for (const args of [
+    { method: "POST" },
+    { params: {} },
+    { headers: {} },
+    { body: {} },
+    { responseMedia: "jpeg" },
+    { path: path + "/other" },
+  ])
+    expect((await read(args)).error.status).toBe(403);
+  expect(h.request.mock.calls).toHaveLength(calls);
+  const employee = await fixture(admin);
+  expect(
+    (await employee.session.authorizedRequest({ path })).error.status,
+  ).toBe(403);
+});
+
+it("discards a late PIN status read after logout", async () => {
+  const h = await fixture();
+  const pending = deferred();
+  const started = deferred();
+  h.handlers.set("GET " + upiPinStatusPath, () => {
+    started.resolve();
+    return pending.promise;
+  });
+  const query = upiApi.endpoints.customerUpiPinStatus;
+  const arg = { userId: customer.userId };
+  const read = h.store.dispatch(query.initiate(arg));
+  await started.promise;
+  await h.session.signOut();
+  pending.resolve(json({ configured: true }));
+  await read;
+  expect(query.select(arg)(h.store.getState()).data).toBeUndefined();
 });
 
 it("allows only the exact customer UPI wire methods and leaves other allowed requests intact", async () => {

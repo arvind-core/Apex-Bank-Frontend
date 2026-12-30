@@ -3,6 +3,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test as base } from "@playwright/test";
 import {
   accountsApiPath,
+  accountPage,
   branchesApiPath,
   dashboardApiPath,
   emptyDashboard,
@@ -113,6 +114,15 @@ const test = base.extend({
           route.fulfill({ json: { profilePhoto: { available: false } } }),
       ],
       [dashboardApiPath, (route) => route.fulfill({ json: emptyDashboard() })],
+      [
+        accountsApiPath,
+        (route) => {
+          expect(new URL(route.request().url()).search).toBe(
+            "?page=0&pageSize=20",
+          );
+          return route.fulfill({ json: accountPage([]) });
+        },
+      ],
       [typesApiPath, (route) => route.fulfill({ json: { items: [] } })],
       [
         closuresApiPath,
@@ -181,7 +191,8 @@ const test = base.extend({
           expect(headers["x-apexbank-session"]).toBeUndefined();
           expect(headers.cookie).toBeUndefined();
           const create = pathname.endsWith("/upis") && pathname !== upisApiPath;
-          const pin = pathname.startsWith(upisApiPath + "/pin/");
+          const pin =
+            method === "POST" && pathname.startsWith(upisApiPath + "/pin/");
           if (method === "DELETE") {
             expect(pathname.slice(upisApiPath.length + 1)).toMatch(uuid);
             expect(["", "?confirmScheduledPaymentDeletion=true"]).toContain(

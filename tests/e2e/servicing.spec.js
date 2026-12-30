@@ -131,6 +131,7 @@ function bankFixture(backend, kind = "due") {
     const content = status && status !== loan.status ? [] : [loan];
     return reply(r, slice(r, content));
   });
+  read(prefix + "/loan-applications", (r) => reply(r, productPage([])));
   read(prefix + "/loan-products", (r) =>
     reply(r, productPage([{ ...product, active: false }])),
   );
@@ -355,7 +356,9 @@ test("portfolio, schedule and payment history respect routes, privacy and access
   backend.handlers.set(dashboardApiPath, (r) =>
     r.fulfill({ json: emptyDashboard() }),
   );
-  await page.goto(route);
+  await page.goto("/customer/loans");
+  await link(page, "My loans").click();
+  await expect(page).toHaveURL(route);
   await expect(link(page, "View loan details")).toBeVisible();
   await expect(page.getByText("₹1,200.00", { exact: true })).toHaveCount(0);
   await layout(page);

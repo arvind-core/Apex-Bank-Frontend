@@ -30,7 +30,7 @@ export function accountDescription(account) {
 export function useReadableAccounts(enabled = true) {
   const { userId } = useCustomer();
   const query = useCustomerAccountsInfiniteQuery(
-    { userId, historyPicker: true },
+    { userId },
     { refetchOnMountOrArgChange: true, skip: !enabled },
   );
   const pages = query.currentData?.pages;

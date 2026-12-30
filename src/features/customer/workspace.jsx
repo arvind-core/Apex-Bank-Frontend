@@ -22,6 +22,7 @@ import {
 } from "@/shared/navigation/customer-paths";
 import { createSelfService } from "./self-service";
 import { NotificationBell } from "./notifications";
+import { FeatureAccountGuidance } from "./account-guidance";
 import { pendingPath } from "@/shared/navigation/customer-paths";
 import { CustomerContext, emptyFilters } from "./workspace-context";
 import "./customer.css";
@@ -122,6 +123,7 @@ export function CustomerWorkspace({
       <Workspace
         {...props}
         notifications={<NotificationBell />}
+        sectionNav={<FeatureAccountGuidance />}
         density="customer"
         title="Customer workspace"
         home="/customer/dashboard"

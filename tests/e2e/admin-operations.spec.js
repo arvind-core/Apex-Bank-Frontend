@@ -255,7 +255,9 @@ test("filters configuration history and follows the exclusive older-version curs
           })),
     );
   });
-  await page.goto(config + "/history");
+  await page.goto(config);
+  await link(page, "Configuration history").click();
+  await expect(page).toHaveURL(config + "/history");
   await field(page, "Category").selectOption("trust-score");
   await field(page, "From (IST)").fill("2026-12-29T13:30");
   await button(page, "Apply filters").click();
@@ -269,7 +271,7 @@ test("creates a product, preserves its code and confirms activation and deactiva
   page,
   backend,
 }) => {
-  verified(backend, "ADMIN", employeeRefresh);
+  configuration(backend);
   let current;
   bind(backend, products, (route) => {
     const request = route.request();
@@ -310,7 +312,9 @@ test("creates a product, preserves its code and confirms activation and deactiva
     };
     return reply(route, current);
   });
-  await page.goto(products);
+  await page.goto(config);
+  await link(page, "Loan products").click();
+  await expect(page).toHaveURL(products);
   await link(page, "Create loan product").click();
   for (const [label, value] of Object.entries({
     "Product code": " sim-edu ",

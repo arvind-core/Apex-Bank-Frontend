@@ -222,7 +222,7 @@ function Draft({ view, payments, query, accounts, back, ready }) {
       )}
       {needsPin(method) && (
         <Link className="text-link" to={upiPagePath}>
-          Manage UPI / set PIN
+          Manage UPI and PIN
         </Link>
       )}
     </Step>
@@ -389,7 +389,7 @@ function Submit({ view, payments, disabled }) {
             />
           </Field>
           <Link className="text-link" to={upiPagePath}>
-            Manage UPI / set PIN
+            Manage UPI and PIN
           </Link>
         </>
       )}
@@ -624,7 +624,7 @@ export function PayPage() {
                 Accounts
               </Link>
               <Link className="text-link" to={upiPagePath}>
-                Manage UPI / set PIN
+                Manage UPI and PIN
               </Link>
             </div>
           </Step>

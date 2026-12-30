@@ -5,6 +5,7 @@ export { isUpiUuid };
 export const upisPath = "/upis";
 export const defaultUpiPath = "/customers/me/default-upi";
 const pinBase = upisPath + "/pin";
+export const upiPinStatusPath = pinBase + "/status";
 export const pinActions = ["setup", "change", "reset"];
 
 export const upiDetailPath = (id) =>
@@ -38,6 +39,24 @@ export function isUpiApiPath(path) {
     /^\/(?:api\/v1\/)?(?:upis|customers\/me\/default-upi|accounts\/.*\/upis)(?:[^\w-]|$)/i.test(
       path,
     )
+  );
+}
+
+export function isCustomerUpiRead({
+  path,
+  method = "GET",
+  body,
+  params,
+  headers,
+  responseMedia,
+}) {
+  return (
+    (path === upisPath || path === upiPinStatusPath) &&
+    method === "GET" &&
+    body === undefined &&
+    params === undefined &&
+    headers === undefined &&
+    responseMedia === undefined
   );
 }
 
