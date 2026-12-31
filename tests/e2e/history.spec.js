@@ -619,10 +619,20 @@ test("retains the first page during a transient failure and retries only the fai
     .poll(() => page.evaluate(() => window.scrollY))
     .toBeGreaterThan(100);
 });
-test("history waits survive filters and navigation, with an explicit retry after the deadline", async ({
-  page,
-  backend,
-}) => {
+function retryInPanel(page, heading) {
+  const panel = page.locator("section.state-panel").filter({
+    has: page.getByRole("heading", { name: heading, exact: true }),
+  });
+  return button(panel, "Try again");
+}
+
+const inactiveGuidance = (page) =>
+  page.getByRole("heading", {
+    name: "You don’t have an active account",
+    exact: true,
+  });
+
+async function startTransactionWait(page, backend) {
   setup(backend);
   await page.clock.install({ time: Date.now() });
   backend.handlers.set(transactions, (route) =>
@@ -632,34 +642,88 @@ test("history waits survive filters and navigation, with an explicit retry after
       json: { code: "LIMIT_REACHED" },
     }),
   );
+  const retry = retryInPanel(page, "Unable to load transactions");
   await page.goto(history);
-  await expect(button(page, "Try again")).toHaveAttribute(
-    "aria-disabled",
-    "true",
-  );
-  await page.getByLabel("Status").selectOption("FAILED");
-  await button(page, "Apply").click();
-  await expect(button(page, "Try again")).toHaveAttribute(
-    "aria-disabled",
-    "true",
-  );
-  await link(page, "Home").click();
-  await link(page, "History").click();
-  await expect(button(page, "Try again")).toHaveAttribute(
-    "aria-disabled",
-    "true",
-  );
+  await expect(retry).toHaveCount(1);
+  await expect(retry).toBeVisible();
+  await expect(retry).toHaveAttribute("aria-disabled", "true");
+  expect(calls(backend, transactions)).toHaveLength(1);
+  return retry;
+}
+
+async function retryAfterDeadline(page, backend, retry) {
+  const accountReads = calls(backend, accountsApiPath).length;
+  const dashboardReads = calls(backend, dashboardApiPath).length;
   expect(calls(backend, transactions)).toHaveLength(1);
   await page.clock.fastForward(61000);
-  await expect(button(page, "Try again")).toHaveAttribute(
-    "aria-disabled",
-    "false",
-  );
+  await expect(retry).toHaveAttribute("aria-disabled", "false");
+  await expect(retry).toHaveCount(1);
+  await expect(retry).toBeVisible();
+  expect(calls(backend, transactions)).toHaveLength(1);
   backend.handlers.set(transactions, (route) =>
     route.fulfill({ json: accountPage([]) }),
   );
-  await button(page, "Try again").click();
+  await retry.click();
   await expect(page.getByText("No matching transactions")).toBeVisible();
+  expect(calls(backend, transactions)).toHaveLength(2);
+  expect(calls(backend, accountsApiPath)).toHaveLength(accountReads);
+  expect(calls(backend, dashboardApiPath)).toHaveLength(dashboardReads);
+}
+
+test("history waits survive filters and navigation, with an explicit retry after the deadline", async ({
+  page,
+  backend,
+}) => {
+  const retry = await startTransactionWait(page, backend);
+  const guidance = inactiveGuidance(page);
+  await expect(guidance).toBeVisible();
+  await page.getByLabel("Status").selectOption("FAILED");
+  await button(page, "Apply").click();
+  await expect(
+    page.getByRole("status").filter({ hasText: "Failed" }),
+  ).toBeVisible();
+  await expect(retry).toHaveAttribute("aria-disabled", "true");
+  expect(calls(backend, transactions)).toHaveLength(1);
+  await link(page, "Home").click();
+  await expect(
+    page.getByRole("heading", { name: "Customer dashboard" }),
+  ).toBeVisible();
+  await expect(guidance).toBeVisible();
+  await link(page, "History").click();
+  await expect(retry).toHaveAttribute("aria-disabled", "true");
+  // The clock jump also advances the transport timeout for in-flight reads.
+  await expect(guidance).toBeVisible();
+  await retryAfterDeadline(page, backend, retry);
+  expect(query(calls(backend, transactions)[1]).status).toBe("FAILED");
+  await expect(guidance).toBeVisible();
+});
+
+test("history keeps an independent retry for unavailable account guidance", async ({
+  page,
+  backend,
+}) => {
+  backend.handlers.set(dashboardApiPath, (route) =>
+    route.fulfill({ status: 503, json: { code: "UNAVAILABLE" } }),
+  );
+  const retry = await startTransactionWait(page, backend);
+  const retryGuidance = retryInPanel(page, "Information unavailable");
+  await expect(retryGuidance).toBeVisible();
+  await expect(retryGuidance).toHaveAttribute("aria-disabled", "false");
+  await expect(retry).toHaveAttribute("aria-disabled", "true");
+  expect(calls(backend, accountsApiPath)).toHaveLength(1);
+  expect(calls(backend, dashboardApiPath)).toHaveLength(1);
+
+  await retryAfterDeadline(page, backend, retry);
+  await expect(retryGuidance).toBeVisible();
+  await expect(retryGuidance).toHaveAttribute("aria-disabled", "false");
+  backend.handlers.set(dashboardApiPath, (route) =>
+    route.fulfill({ json: emptyDashboard() }),
+  );
+  await retryGuidance.click();
+  await expect(inactiveGuidance(page)).toBeVisible();
+  await expect(retryGuidance).toHaveCount(0);
+  expect(calls(backend, accountsApiPath)).toHaveLength(1);
+  expect(calls(backend, dashboardApiPath)).toHaveLength(2);
   expect(calls(backend, transactions)).toHaveLength(2);
 });
 test("statement filters use UTC boundaries and show limit failures without invented criteria", async ({
