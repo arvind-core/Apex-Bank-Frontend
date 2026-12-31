@@ -15,7 +15,6 @@ import {
   transferAccountVersion,
   transferReason,
   transferVersion,
-  transferVisible,
 } from "./branch-transfer-contract";
 import {
   fenceTransferReads,
@@ -431,7 +430,17 @@ export function createCustomerTransfer({
     applyEvidence(job, evidence, account, exact, exactId, closure, directory);
   }
   const check = (id) => run(id, "checking", inspect);
-  function timedCheck(id, marker) {
+  function observeExpiry(id, marker) {
+    if (!scope || !marker) return;
+    const seen = timed.get(id) ?? new Set();
+    if (seen.has(marker)) return;
+    seen.add(marker);
+    timed.set(id, seen);
+    forget(id);
+    update(id, { allowReplay: false });
+  }
+
+  function reconcile(id, marker) {
     const seen = timed.get(id) ?? new Set();
     if (
       seen.has(marker) ||
@@ -442,10 +451,6 @@ export function createCustomerTransfer({
       return;
     seen.add(marker);
     timed.set(id, seen);
-    if (marker.startsWith("expiry:")) {
-      forget(id);
-      update(id, { allowReplay: false, expired: marker });
-    }
     return check(id);
   }
   function cancellation(id, target) {
@@ -699,7 +704,8 @@ export function createCustomerTransfer({
       update(id, { forbidden: true });
     },
     check,
-    timedCheck,
+    observeExpiry,
+    reconcile,
     expired,
     cancellation,
     canReplay,
@@ -709,11 +715,7 @@ export function createCustomerTransfer({
     },
     get: () => snapshot,
     hasOpen(id) {
-      const known = views.get(id)?.lastKnownOpen;
-      return Boolean(
-        known &&
-        transferVisible(known.row, known.clock, { wall: wall(), mono: mono() }),
-      );
+      return Boolean(views.get(id)?.lastKnownOpen);
     },
     directory(id) {
       return run(id, "directory", (job) =>

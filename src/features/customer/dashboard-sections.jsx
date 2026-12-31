@@ -196,7 +196,7 @@ function AmountsDue({ due, qualifier }) {
   );
 }
 
-export function RequestsAndDues({ snapshot }) {
+export function RequestsAndDues({ snapshot, pendingExpired }) {
   const { pendingRequests, nearestDues, dueTotals, asOf } = snapshot;
   const businessDate = indiaDate.format(new Date(asOf));
   return (
@@ -208,11 +208,17 @@ export function RequestsAndDues({ snapshot }) {
             View all pending requests
           </Link>
         </div>
-        <p className="muted">
-          {pendingRequests.totalElements} pending{" "}
-          {pendingRequests.totalElements === 1 ? "request" : "requests"}
-        </p>
-        {pendingRequests.items.length > 0 && (
+        {pendingExpired ? (
+          <p role="status">
+            Use Refresh dashboard to check current pending requests.
+          </p>
+        ) : (
+          <p className="muted">
+            {pendingRequests.totalElements} pending{" "}
+            {pendingRequests.totalElements === 1 ? "request" : "requests"}
+          </p>
+        )}
+        {!pendingExpired && pendingRequests.items.length > 0 && (
           <ul className="customer-rows">
             {pendingRequests.items.map((item, index) => (
               <li key={item.requestType + (item.requestId ?? index)}>

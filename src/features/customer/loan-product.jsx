@@ -74,7 +74,6 @@ export function LoanProduct({ product, actions, query }) {
   const expired = useLoanDeadline(
     product,
     preview && istStart(nextDay(preview.assumedDisbursementDate)),
-    query.refetch,
   );
   function clear() {
     task.current?.abort();

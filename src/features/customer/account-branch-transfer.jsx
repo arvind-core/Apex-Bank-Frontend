@@ -786,10 +786,10 @@ export function AccountBranchTransfer({ account, fresh, requestId }) {
   const now = useClosureClock(deadline ? [deadline] : empty);
   const expiredMarker = row && "expiry:" + row.requestId + ":" + row.validTill;
   const visible =
-    row && view.expired !== expiredMarker && transferVisible(row, clock, now);
-  const marker = visible
-    ? "schedule:" + row?.requestId + ":" + row?.scheduledAt
-    : expiredMarker;
+    row && !transfer.expired(id, row) && transferVisible(row, clock, now);
+  const deadlinePassed = Boolean(
+    deadlineField && !beforeDeadline(row[deadlineField], clock, now),
+  );
   const closureClear =
     closure.isSuccess &&
     !closure.isFetching &&
@@ -818,28 +818,9 @@ export function AccountBranchTransfer({ account, fresh, requestId }) {
     if (recoverOnEntry || requestId) void transfer.check(id);
   }, [id, recoverOnEntry, transfer, requestId]);
   useEffect(() => {
-    if (
-      open &&
-      !busy &&
-      deadlineField &&
-      !beforeDeadline(row[deadlineField], clock, now)
-    )
-      void transfer.timedCheck(
-        id,
-        deadlineField === "validTill" ? expiredMarker : marker,
-      );
-  }, [
-    busy,
-    clock,
-    deadlineField,
-    expiredMarker,
-    id,
-    marker,
-    now,
-    open,
-    row,
-    transfer,
-  ]);
+    if (open && deadlinePassed && deadlineField === "validTill")
+      transfer.observeExpiry(id, expiredMarker);
+  }, [deadlineField, deadlinePassed, expiredMarker, id, open, transfer]);
 
   function check() {
     void transfer.check(id);
@@ -974,9 +955,13 @@ export function AccountBranchTransfer({ account, fresh, requestId }) {
                     )}
                   </section>
                 )}
-                {!visible && evidence?.latest && (
-                  <p>No current branch transfer.</p>
+                {deadlinePassed && (
+                  <p role="status">
+                    The displayed time has passed. Use Refresh branch transfers
+                    to check the bank’s current status.
+                  </p>
                 )}
+                {!row && evidence?.latest && <p>No current branch transfer.</p>}
                 {!visible && newest && !openStages.includes(newest.status) && (
                   <section className="closure-content closure-card">
                     <h3>Latest transfer decision</h3>
@@ -1086,13 +1071,13 @@ export function AccountBranchTransfer({ account, fresh, requestId }) {
                     isExpired={(request) => transfer.expired(id, request)}
                     onDenied={() => transfer.deny(id)}
                     arg={arg}
-                    active={visible ? row : null}
+                    active={row}
                     now={now}
                     generation={historyGeneration}
                     onDetail={(detail, trigger) =>
                       setExact({ row: detail, trigger })
                     }
-                    onConflict={(key) => void transfer.timedCheck(id, key)}
+                    onConflict={(key) => void transfer.reconcile(id, key)}
                   />
                 )}
                 {exact && (
@@ -1100,12 +1085,12 @@ export function AccountBranchTransfer({ account, fresh, requestId }) {
                     fallback={headingRef}
                     isExpired={(request) => transfer.expired(id, request)}
                     arg={arg}
-                    active={visible ? row : null}
+                    active={row}
                     selection={exact}
                     close={() => setExact(null)}
                     now={now}
                     onDenied={() => transfer.deny(id)}
-                    onConflict={(key) => void transfer.timedCheck(id, key)}
+                    onConflict={(key) => void transfer.reconcile(id, key)}
                   />
                 )}
                 {view?.cancellation && (

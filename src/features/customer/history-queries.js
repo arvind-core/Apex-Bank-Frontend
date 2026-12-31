@@ -10,6 +10,7 @@ import {
   sorts,
 } from "@/shared/http/history-paths";
 import { customerApi, readCustomer } from "./queries";
+import { closureClock } from "./closure-contract";
 import {
   combinePages,
   parseHistoryPage,
@@ -34,6 +35,10 @@ export function bankNow(clock, now = clockSample()) {
   return (
     clock.server + Math.max(0, now.wall - clock.wall, now.mono - clock.mono)
   );
+}
+function statementClock(time) {
+  // Account for the response transit and the HTTP Date's second precision.
+  return closureClock(time.serverDate, time);
 }
 const invalid = () => ({ error: apiError("INVALID_RESPONSE") });
 const tag =
@@ -82,7 +87,7 @@ function list(build, statement) {
             ? parseStatementPage(payload, params, previous)
             : parseHistoryPage(payload, params, scope, previous);
           if (!page || (pages && !combinePages([...pages, page]))) return null;
-          return statement ? { ...page, clock: bankClock(time) } : page;
+          return statement ? { ...page, clock: statementClock(time) } : page;
         },
         params,
       );
@@ -113,7 +118,7 @@ const historyApi = customerApi.injectEndpoints({
         return path
           ? readCustomer(api, baseQuery, arg, path, (payload, time) => {
               const item = parseStatement(payload, arg.id);
-              return item ? { ...item, clock: bankClock(time) } : null;
+              return item ? { ...item, clock: statementClock(time) } : null;
             })
           : invalid();
       },
@@ -137,7 +142,7 @@ const historyApi = customerApi.injectEndpoints({
           statements,
           (payload, time) => {
             const page = parseStatementPage(payload, params);
-            return page ? { ...page, clock: bankClock(time) } : null;
+            return page ? { ...page, clock: statementClock(time) } : null;
           },
           params,
         );

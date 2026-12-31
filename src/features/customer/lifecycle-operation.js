@@ -155,6 +155,9 @@ export function createCustomerLifecycle({
   }
 
   const time = () => ({ wall: wall(), mono: mono() });
+  const deadlineObserved = (account) =>
+    expiredVersions.has(account.accountId) &&
+    expiredVersions.get(account.accountId) === lifecycleVersion(account);
   const expired = (challenge) => challengeExpired(challenge, time());
   const viewOf = (accountId) => records.get(accountId)?.view ?? idle;
   const current = (job) =>
@@ -184,6 +187,7 @@ export function createCustomerLifecycle({
       viewOf(accountId).kind !== "idle" ||
       !start ||
       !/^\*{4}[0-9]{4}$/.test(account?.maskedAccountNumber) ||
+      deadlineObserved(account) ||
       availableOperation(account, time()) !== operation
     )
       return false;
@@ -309,6 +313,7 @@ export function createCustomerLifecycle({
   function matches(record, account) {
     return (
       availableOperation(account, time()) === record.start.operation &&
+      !deadlineObserved(account) &&
       lifecycleVersion(account) === record.version
     );
   }
@@ -822,13 +827,7 @@ export function createCustomerLifecycle({
       !lifecycleDeadline(account)
     )
       return;
-    const version = lifecycleVersion(account);
-    if (expiredVersions.get(accountId) === version) return;
-    expiredVersions.set(accountId, version);
-    void refreshCustomerReads(scope.store, scope.identity.userId, {
-      accountId,
-      lifecycleExpirySignal: scope.signal,
-    });
+    expiredVersions.set(accountId, lifecycleVersion(account));
   }
 
   return {
@@ -844,11 +843,7 @@ export function createCustomerLifecycle({
     checkAccount,
     retryFinal,
     observe,
-    deadlineObserved(account) {
-      return (
-        expiredVersions.get(account.accountId) === lifecycleVersion(account)
-      );
-    },
+    deadlineObserved,
     get: () => snapshot,
     subscribe(listener) {
       listeners.add(listener);

@@ -129,21 +129,6 @@ function ScopedWorkspace({
     if (!assignmentSource && location.pathname === managerHome && soleBranch)
       navigate(branchPath(soleBranch), { replace: true });
   }, [assignmentSource, location.pathname, navigate, soleBranch]);
-  useEffect(() => {
-    if (!handle) return;
-    const refresh = () => {
-      if (
-        ["assigned", "unavailable", "denied"].includes(handle.snapshot().status)
-      )
-        void handle.revalidate();
-    };
-    window.addEventListener("focus", refresh);
-    window.addEventListener("online", refresh);
-    return () => {
-      window.removeEventListener("focus", refresh);
-      window.removeEventListener("online", refresh);
-    };
-  }, [handle]);
   const items = [
     { label: "Dashboard", icon: House, to: managerHome },
     ...Object.entries(managerSections).map(([page, label]) => ({

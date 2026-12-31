@@ -1,5 +1,3 @@
-import { useEffect } from "react";
-import { useDispatch } from "react-redux";
 import {
   adminRequest,
   branches,
@@ -79,19 +77,7 @@ export function useAdminRead(path, params) {
   return { ...query, data: query.currentData, refresh: query.refetch };
 }
 
-export function useFinanceRead(path, params) {
-  const dispatch = useDispatch();
-  const { key } = useAdmin();
-  const query = useAdminRead(path, params);
-  useEffect(() => {
-    if (!path) return;
-    const refresh = () =>
-      dispatch(bankApi.util.invalidateTags([finance(key), org(key, path)]));
-    window.addEventListener("focus", refresh);
-    return () => window.removeEventListener("focus", refresh);
-  }, [dispatch, key, path]);
-  return query;
-}
+export { useAdminRead as useFinanceRead };
 
 export function refreshFinance(dispatch, key, branchId) {
   const tags = [finance(key), inbox(key)];

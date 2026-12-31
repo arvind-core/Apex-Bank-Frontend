@@ -41,7 +41,7 @@ export function PendingRequests() {
   const [type, setType] = useState("");
   const query = useCustomerPendingQuery({ userId, params }, options);
   const data = query.currentData;
-  const expired = useExpiry(query, data?.items, "validTill");
+  const expired = useExpiry(data, data?.items, "validTill");
   return (
     <div className="customer-page opening-page">
       <header>
@@ -99,7 +99,12 @@ export function PendingRequests() {
           </Button>
         </div>
       </form>
-      <ReadState query={query}>
+      <ReadState query={query} label="Refresh pending requests">
+        {expired && (
+          <p role="status">
+            Use Refresh pending requests to check current records.
+          </p>
+        )}
         {data && !expired && (
           <>
             {data.items.length ? (
@@ -168,7 +173,7 @@ function AccountRequest({ type, id }) {
     options,
   );
   const expired = useExpiry(
-    query,
+    row,
     row &&
       pendingStagesByType[type].includes(row.status) &&
       !["SCHEDULED", "PROCESSING"].includes(row.status)
@@ -186,7 +191,13 @@ function AccountRequest({ type, id }) {
   return (
     <>
       <h1>{summaries[type]}</h1>
-      <ReadState query={query}>
+      <ReadState query={query} label="Refresh request">
+        {expired && (
+          <p role="status">
+            The deadline passed. Use Refresh request to check the bank’s current
+            status.
+          </p>
+        )}
         {row && (
           <>
             <p>{label(row.status)}</p>

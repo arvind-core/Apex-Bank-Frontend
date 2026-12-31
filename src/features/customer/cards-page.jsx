@@ -619,7 +619,6 @@ function DetailPage({ cardId }) {
   const [action, setAction] = useState(null);
   const close = useCallback(() => setAction(null), []);
   const trigger = useRef(null);
-  const refresh = useRef(null);
   const revision = useSelector((state) => state.auth.revision);
   const duration = card ? instantMs(card.expiresAt) - card.clock.server : 0;
   const clock = useClock(
@@ -629,17 +628,6 @@ function DetailPage({ cardId }) {
   );
   const elapsed =
     card && instantMs(card.expiresAt) <= bankNow(card.clock, clock);
-  useEffect(() => {
-    if (
-      elapsed &&
-      currentCard(card.status) &&
-      !query.isFetching &&
-      refresh.current !== card.expiresAt
-    ) {
-      refresh.current = card.expiresAt;
-      void query.refetch();
-    }
-  }, [card, elapsed, query]);
   function open(event, mode, limitType) {
     trigger.current = event.currentTarget;
     setAction({

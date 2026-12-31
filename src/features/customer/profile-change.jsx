@@ -370,7 +370,7 @@ export function ProfileChange() {
   );
   const row = query.currentData;
   const expired = useExpiry(
-    query,
+    row,
     row?.status === "PENDING" ? [row] : [],
     "validTill",
   );
@@ -418,7 +418,13 @@ export function ProfileChange() {
       {query.isUninitialized ? (
         <p>Request unavailable.</p>
       ) : (
-        <ReadState query={query}>
+        <ReadState query={query} label="Refresh request">
+          {expired && (
+            <p role="status">
+              The deadline passed. Use Refresh request to check the bank’s
+              current status.
+            </p>
+          )}
           {row && (
             <>
               <Comparison changes={row.requestedChanges} />

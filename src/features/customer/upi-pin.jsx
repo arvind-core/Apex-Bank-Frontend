@@ -251,7 +251,10 @@ export function UpiPinPanel() {
             </Button>
           )}
           {choices.length > 0 && (
-            <ReadButton onClick={status.refetch} busy={view.busy}>
+            <ReadButton
+              onClick={status.refetch}
+              busy={view.busy || status.isFetching}
+            >
               Refresh PIN status
             </ReadButton>
           )}

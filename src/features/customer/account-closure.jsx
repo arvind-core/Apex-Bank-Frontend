@@ -615,6 +615,7 @@ export function AccountClosure({
   const historyVerified = history.isSuccess && !history.isFetching;
   const different =
     pendingVerified &&
+    (!pendingRow || currentPending) &&
     (!exact.isFetching || currentDetail) &&
     disagreement(
       { items: currentPending ? [currentPending] : [] },
@@ -692,7 +693,7 @@ export function AccountClosure({
       reviewHeading.current?.focus();
   }, [view?.kind]);
   useEffect(() => {
-    if (expiryMarkers) void closure.expire(accountId, expiryMarkers.split("|"));
+    if (expiryMarkers) closure.expire(accountId, expiryMarkers.split("|"));
     else if (conflict) void closure.refreshVisible(accountId, conflict);
   }, [accountId, closure, conflict, expiryMarkers]);
   useEffect(() => {
@@ -907,7 +908,9 @@ export function AccountClosure({
                 Request account closure
               </Button>
             ) : hasOpenTransfer ? (
-              <p>An open branch transfer prevents a new closure request.</p>
+              <p>
+                Check branch transfers on the account before requesting closure.
+              </p>
             ) : (
               <p>
                 {account.status === "ACTIVE" &&

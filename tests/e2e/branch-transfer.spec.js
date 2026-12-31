@@ -534,7 +534,7 @@ test("shows a safe refusal at narrow widths and in both themes", async ({
   expect(writes(backend)).toHaveLength(1);
 });
 
-test("checks the approval deadline once on resume even if the next bank snapshot is stale", async ({
+test("withholds cancellation at the approval deadline and checks the bank on demand", async ({
   page,
   backend,
 }) => {
@@ -557,7 +557,7 @@ test("checks the approval deadline once on resume even if the next bank snapshot
   await expect(
     dialog.getByRole("button", { name: "Cancel transfer request" }),
   ).toBeDisabled();
-  await expect.poll(counts).toBe(initial + 4);
+  expect(counts()).toBe(initial);
   await page.evaluate(() => {
     window.dispatchEvent(new Event("pageshow"));
     window.dispatchEvent(new Event("focus"));
@@ -565,10 +565,11 @@ test("checks the approval deadline once on resume even if the next bank snapshot
   });
   await dialog.getByRole("button", { name: "Keep request" }).press("Enter");
   await expect(button(page, "Cancel pending transfer")).toHaveCount(0);
-  expect(counts()).toBe(initial + 4);
+  expect(counts()).toBe(initial);
   bank.now = Date.parse(deadline);
   await button(page, "Refresh branch transfers").click();
   await expect(button(page, "Request branch transfer")).toBeEnabled();
+  expect(counts()).toBe(initial + 4);
   expect(writes(backend)).toHaveLength(0);
 });
 
@@ -595,6 +596,11 @@ test("follows a slipped migration slot and retains a failed decision beyond the 
   const oldDate = await firstSlot.getAttribute("datetime");
   bank.now += 30_000;
   await page.clock.fastForward(10_000);
+  await expect(
+    region(page).getByText(/The displayed time has passed/),
+  ).toBeVisible();
+  expect(transferReads(backend)).toHaveLength(initial);
+  await button(page, "Refresh branch transfers").click();
   await expect.poll(() => transferReads(backend).length).toBe(initial + 5);
   await expect(firstSlot).not.toHaveAttribute("datetime", oldDate);
   const afterUpdate = transferReads(backend).length;
@@ -603,6 +609,11 @@ test("follows a slipped migration slot and retains a failed decision beyond the 
   bank.now += 35_000;
   bank.stage("FAILED");
   await page.clock.fastForward(30_000);
+  await expect(
+    region(page).getByText(/The displayed time has passed/),
+  ).toBeVisible();
+  expect(transferReads(backend)).toHaveLength(afterUpdate);
+  await button(page, "Refresh branch transfers").click();
   await expect(
     region(page).getByText("The transfer did not complete.", { exact: false }),
   ).toBeVisible();

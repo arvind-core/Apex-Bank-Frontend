@@ -1559,6 +1559,12 @@ test("bank-adjusted card expiry clears a visible CVV before its display timeout"
   model.capabilities = {};
   await page.clock.fastForward(16000);
   await expect(page.getByText(sampleCvv, { exact: true })).toHaveCount(0);
+  await expect(
+    page.getByText(/The card reached its expiry time/),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Reveal CVV" })).toHaveCount(0);
+  expect(reads).toBe(beforeExpiry);
+  await click(page, "Refresh card details");
   await expect(page.getByText("Expired", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Reveal CVV" })).toHaveCount(0);
   expect(reads).toBe(beforeExpiry + 1);
@@ -1640,6 +1646,8 @@ test("dashboard and owned account links lead to Cards and only debit-card limits
           ],
         },
       }),
+      200,
+      { date: "Mon, 28 Dec 2026 10:00:00 GMT" },
     ),
   );
   await page.goto("/customer/dashboard");

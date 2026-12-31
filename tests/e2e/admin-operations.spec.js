@@ -3,6 +3,7 @@ import {
   accessibility,
   api,
   employeeRefresh,
+  observeIdleRequests,
   test,
   verified,
 } from "./bank-fixture";
@@ -351,7 +352,7 @@ test("creates a product, preserves its code and confirms activation and deactiva
   await fits(page);
 });
 
-test("searches safe audit details, reviews a sealed export, polls and downloads the exact synthetic bytes", async ({
+test("searches safe audit details, reviews a sealed export, refreshes and downloads the exact synthetic bytes", async ({
   page,
   backend,
 }) => {
@@ -448,13 +449,17 @@ test("searches safe audit details, reviews a sealed export, polls and downloads 
   await button(page, "Confirm").click();
   await link(page, "Open export status").click();
   await expect(
-    page.getByText("The bank is preparing the sealed selection."),
+    page.getByText(/The bank is preparing the sealed selection/),
   ).toBeVisible();
   await expect(button(page, "Download audit CSV")).toHaveCount(0);
   available = true;
-  await expect(button(page, "Download audit CSV")).toBeEnabled({
-    timeout: 10000,
+  const statusReads = calls(backend, job, "GET").length;
+  await button(page, "Refresh export status").evaluate((control) => {
+    control.click();
+    control.click();
   });
+  await expect(button(page, "Download audit CSV")).toBeEnabled();
+  expect(calls(backend, job, "GET")).toHaveLength(statusReads + 1);
   expect(calls(backend, job + "/download")).toHaveLength(0);
   const downloading = page.waitForEvent("download");
   await button(page, "Download audit CSV").click();
@@ -467,6 +472,142 @@ test("searches safe audit details, reviews a sealed export, polls and downloads 
   expect(calls(backend, job + "/download")).toHaveLength(1);
   await accessibility(page);
   await fits(page);
+});
+
+test("idle request counts for pending audit export", async ({
+  page,
+  backend,
+}, testInfo) => {
+  verified(backend, "ADMIN", employeeRefresh);
+  const checkIdle = await observeIdleRequests(page, backend, employeeRefresh);
+  const now = new Date();
+  const expiry = new Date(now.getTime() + 15 * 60 * 1000).toISOString();
+  bind(backend, job, async (route) => {
+    const bankTime = await page.evaluate(() => Date.now());
+    const expired = bankTime >= Date.parse(expiry);
+    return reply(
+      route,
+      {
+        exportId,
+        status: expired ? "EXPIRED" : "PENDING",
+        expiresAt: expired ? null : expiry,
+        failureCode: null,
+      },
+      200,
+      { date: new Date(bankTime).toUTCString() },
+    );
+  });
+  await page.goto(job);
+  await expect(heading(page, "Current export status")).toBeVisible();
+  await expect(page.getByText("Pending", { exact: true })).toBeVisible();
+  await expect(button(page, "Refresh export status")).toBeEnabled();
+  await checkIdle(`${testInfo.project.name} audit export`, api + job);
+  await expect(page.getByText("Pending", { exact: true })).toBeVisible();
+  await expect(button(page, "Refresh export status")).toBeEnabled();
+  await expect(button(page, "Download audit CSV")).toHaveCount(0);
+});
+
+test("audit export expiry keeps the bank status and blocks a stale download click", async ({
+  page,
+  backend,
+}) => {
+  verified(backend, "ADMIN", employeeRefresh);
+  const now = Math.floor(Date.now() / 1000) * 1000;
+  const expiresAt = new Date(now + 10_000).toISOString();
+  await page.clock.install({ time: now });
+  bind(backend, job, (route) =>
+    reply(
+      route,
+      {
+        exportId,
+        status: "READY",
+        expiresAt,
+        failureCode: null,
+      },
+      200,
+      { date: new Date(now).toUTCString() },
+    ),
+  );
+  await page.goto(job);
+  const download = button(page, "Download audit CSV");
+  await expect(download).toBeEnabled();
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("focus"));
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.clock.runFor(1_000);
+  expect(calls(backend, job, "GET")).toHaveLength(1);
+  await page.clock.setSystemTime(now + 11_000);
+  await page.evaluate(() => {
+    for (const control of document.querySelectorAll("button")) {
+      if (control.textContent.trim() === "Download audit CSV") control.click();
+    }
+    window.dispatchEvent(
+      new PageTransitionEvent("pageshow", { persisted: true }),
+    );
+  });
+  await expect(
+    page.getByText("The download access window has ended."),
+  ).toBeVisible();
+  await expect(page.getByText("Ready", { exact: true })).toBeVisible();
+  await expect(download).toHaveCount(0);
+  expect(calls(backend, job, "GET")).toHaveLength(1);
+  expect(calls(backend, job + "/download")).toHaveLength(0);
+});
+
+test("audit export honors a retry wait across navigation without automatic retries", async ({
+  page,
+  backend,
+}) => {
+  verified(backend, "ADMIN", employeeRefresh);
+  const now = Math.floor(Date.now() / 1000) * 1000;
+  await page.clock.install({ time: now });
+  let limited = false;
+  bind(backend, audits, (route) =>
+    reply(route, {
+      items: [],
+      page: 0,
+      pageSize: 20,
+      totalElements: 0,
+      totalPages: 0,
+    }),
+  );
+  bind(backend, job, (route) =>
+    limited
+      ? reply(route, { code: "SERVICE_UNAVAILABLE" }, 503, {
+          "retry-after": "20",
+        })
+      : reply(
+          route,
+          {
+            exportId,
+            status: "PENDING",
+            expiresAt: new Date(now + 120_000).toISOString(),
+            failureCode: null,
+          },
+          200,
+          { date: new Date(now).toUTCString() },
+        ),
+  );
+  await page.goto(job);
+  const refreshExport = button(page, "Refresh export status");
+  await expect(heading(page, "Current export status")).toBeVisible();
+  limited = true;
+  await refreshExport.click();
+  await expect(heading(page, "Export status unconfirmed")).toBeVisible();
+  await expect(refreshExport).toBeDisabled();
+  await link(page, "Back to audit search").click();
+  await expect(page.getByText("No audit events match")).toBeVisible();
+  await page.goBack();
+  await expect(refreshExport).toBeDisabled();
+  expect(calls(backend, job, "GET")).toHaveLength(2);
+  limited = false;
+  await page.clock.fastForward(21_000);
+  await expect(refreshExport).toBeEnabled();
+  expect(calls(backend, job, "GET")).toHaveLength(2);
+  await refreshExport.click();
+  await expect(heading(page, "Current export status")).toBeVisible();
+  expect(calls(backend, job, "GET")).toHaveLength(3);
 });
 
 test("recovers the original export receipt and displays failed and cleaned-up expired status", async ({
@@ -521,11 +662,17 @@ test("recovers the original export receipt and displays failed and cleaned-up ex
   ).toBeVisible();
   await expect(button(page, "Download audit CSV")).toHaveCount(0);
   expired = true;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  expect(calls(backend, job, "GET")).toHaveLength(1);
   await button(page, "Refresh export status").click();
   await expect(
     page.getByText("Unavailable after expiry", { exact: true }),
   ).toBeVisible();
   await expect(button(page, "Download audit CSV")).toHaveCount(0);
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
+  expect(calls(backend, job, "GET")).toHaveLength(2);
   expect(calls(backend, job + "/download")).toHaveLength(0);
 });
 

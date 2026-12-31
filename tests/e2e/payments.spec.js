@@ -682,7 +682,11 @@ test("navigation, back, pagination, cooling and hard denial", async ({
   await button(page, "Next").click();
   await expect(page.getByText(/Awaiting bank confirmation/)).toBeVisible();
   await expect(button(page, "Pay")).toBeDisabled();
-  await expect.poll(() => state.reads).toBe(3);
+  expect(state.reads).toBe(2);
+  state.items[20] = item;
+  await button(page, "Refresh beneficiaries").click();
+  await expect(button(page, "Pay")).toBeEnabled();
+  expect(state.reads).toBe(3);
   state.denied = true;
   await button(page, "Refresh beneficiaries").click();
   await expect(page.getByText("Access unavailable")).toBeVisible();

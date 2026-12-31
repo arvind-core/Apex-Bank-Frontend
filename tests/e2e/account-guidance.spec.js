@@ -162,6 +162,7 @@ test("keeps opening available while reads are pending and refreshes eligibility 
   backend,
 }) => {
   accountless(backend);
+  await page.clock.install({ time: Date.now() });
   const gate = deferred();
   let available = false;
   backend.handlers.set(typesApiPath, async (route) => {
@@ -181,6 +182,22 @@ test("keeps opening available while reads are pending and refreshes eligibility 
   backend.handlers.set("/api/v1/branches", (route) =>
     route.fulfill({ json: { items: [] } }),
   );
+  await expect(
+    page.getByRole("button", { name: "Notifications, 0 unread" }),
+  ).toBeVisible();
+  const initial = backend.calls.length;
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(
+      new PageTransitionEvent("pageshow", { persisted: true }),
+    );
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.clock.runFor(1_000);
+  expect(backend.calls).toHaveLength(initial);
+  await expect(
+    main.getByText("No account types are currently available to open."),
+  ).toBeVisible();
   await main.getByRole("button", { name: "Refresh availability" }).click();
   await expect(
     main.getByText("No branches are currently available for account opening."),

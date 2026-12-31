@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { Link, useParams } from "react-router";
 import { Button } from "@/shared/ui/button";
 import { useClock } from "@/shared/verification/clock";
+import { useOnline } from "@/shared/http/use-online";
 import { useRetryReady } from "@/shared/http/use-retry-ready";
 import {
   auditExport,
@@ -386,48 +387,6 @@ export function AuditExportRequest() {
   );
 }
 
-function useStatusRefresh(query, retryAt, expired) {
-  const { data, refresh, isFetching, isError, error } = query;
-  const refreshed = useRef(null);
-  useEffect(() => {
-    let timer;
-    const wait = () => Math.max(0, (retryAt ?? 0) - Date.now());
-    function schedule(onFocus = false) {
-      clearTimeout(timer);
-      if (document.visibilityState !== "visible" || isFetching || !data) return;
-      if (data.status === "EXPIRED" || data.status === "FAILED") return;
-      if (isError) {
-        if (
-          !expired &&
-          data.status === "PENDING" &&
-          retryAt &&
-          [429, 503].includes(error?.status)
-        )
-          timer = setTimeout(refresh, Math.max(4000, wait()));
-        return;
-      }
-      if (expired) {
-        if (refreshed.current === data.expiresAt) return;
-        timer = setTimeout(() => {
-          refreshed.current = data.expiresAt;
-          refresh();
-        }, wait());
-      } else if (data.status === "PENDING" || onFocus) {
-        timer = setTimeout(refresh, Math.max(onFocus ? 0 : 4000, wait()));
-      }
-    }
-    const onFocus = () => schedule(true);
-    schedule();
-    document.addEventListener("visibilitychange", onFocus);
-    window.addEventListener("focus", onFocus);
-    return () => {
-      clearTimeout(timer);
-      document.removeEventListener("visibilitychange", onFocus);
-      window.removeEventListener("focus", onFocus);
-    };
-  }, [data, error, expired, isError, isFetching, refresh, retryAt]);
-}
-
 export function AuditExportStatus() {
   const { exportId } = useParams();
   const handle = useAdmin();
@@ -435,6 +394,8 @@ export function AuditExportStatus() {
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState(null);
   const [authorized, setAuthorized] = useState(false);
+  const downloadFlight = useRef(false);
+  const online = useOnline();
   const data = query.data;
   const deadline = data?.deadline;
   const clock = useClock(deadline?.mono, deadline?.wall, 1000);
@@ -444,12 +405,29 @@ export function AuditExportStatus() {
   const expired = Boolean(
     deadline &&
     (remaining <= 0 ||
-      (clock.mono >= deadline.startedMono && clock.wall < deadline.started)),
+      clock.wall < deadline.started ||
+      clock.mono < deadline.startedMono),
   );
   const retryAt = handle.exportRetryAt();
   const retryReady = useRetryReady(retryAt);
-  useStatusRefresh(query, retryAt, expired);
+  const downloadReady = useRetryReady(handle.exportDownloadRetryAt());
+  const busy = query.isFetching || downloading;
+  const disabled = busy || !online || !retryReady;
+  const canContactBank = () =>
+    !query.isFetching &&
+    !downloadFlight.current &&
+    navigator.onLine &&
+    !(handle.exportRetryAt() > Date.now());
+
   async function download() {
+    if (
+      !canContactBank() ||
+      !downloadReady ||
+      expired ||
+      data?.status !== "READY"
+    )
+      return;
+    downloadFlight.current = true;
     setDownloading(true);
     setError(null);
     setAuthorized(false);
@@ -457,32 +435,31 @@ export function AuditExportStatus() {
       const result = await handle.download();
       setError(result.error ?? null);
       setAuthorized(Boolean(result.data));
-      if (result.error && [404, 409, 410, 422].includes(result.error.status))
-        query.refresh();
     } finally {
+      downloadFlight.current = false;
       setDownloading(false);
     }
   }
   const refresh = () => {
-    if (retryReady && !downloading) query.refresh();
+    if (!canContactBank()) return;
+    setError(null);
+    setAuthorized(false);
+    void query.refresh();
   };
   return (
     <div className="admin-flow admin-finance">
       <div className="admin-links">
         <Link to={auditHome}>Back to audit search</Link>
-        <Button
-          variant="secondary"
-          disabled={query.isFetching || downloading || !retryReady}
-          onClick={refresh}
-        >
+        <Button variant="secondary" disabled={disabled} onClick={refresh}>
           Refresh export status
         </Button>
       </div>
+      {!online && <p role="status">Reconnect to refresh export status.</p>}
       {!retryReady && (
         <p role="status">The bank requests a pause before refreshing.</p>
       )}
       <ReadView
-        query={{ ...query, refresh }}
+        query={{ ...query, refresh, retryDisabled: disabled }}
         heading="Export status unconfirmed"
       >
         {(job) => (
@@ -503,7 +480,10 @@ export function AuditExportStatus() {
               ]}
             />
             {!expired && job.status === "PENDING" && (
-              <p role="status">The bank is preparing the sealed selection.</p>
+              <p role="status">
+                The bank is preparing the sealed selection. Select Refresh
+                export status to check progress.
+              </p>
             )}
             {job.status === "FAILED" && (
               <p role="status">
@@ -515,21 +495,23 @@ export function AuditExportStatus() {
             {(job.status === "EXPIRED" || expired) && (
               <p role="status">The download access window has ended.</p>
             )}
-            {job.status === "READY" && !expired && (
-              <>
-                <p>
-                  {Math.ceil(remaining / 1000)} seconds of access remaining.
-                </p>
-                <div>
-                  <Button
-                    disabled={query.isFetching || downloading || !retryReady}
-                    onClick={download}
-                  >
-                    Download audit CSV
-                  </Button>
-                </div>
-              </>
-            )}
+            {job.status === "READY" &&
+              !expired &&
+              ![401, 403, 404, 409, 410, 422].includes(error?.status) && (
+                <>
+                  <p>
+                    {Math.ceil(remaining / 1000)} seconds of access remaining.
+                  </p>
+                  <div>
+                    <Button
+                      disabled={disabled || !downloadReady}
+                      onClick={download}
+                    >
+                      Download audit CSV
+                    </Button>
+                  </div>
+                </>
+              )}
           </section>
         )}
       </ReadView>

@@ -50,12 +50,13 @@ const decisionPath = detail + "/decision";
 const policyPath = "/admin/configuration/settings/branchFundingPolicy";
 const ledgerPath = "/admin/finance/central-ledger";
 const injectPath = ledgerPath + "/inject";
-const reply = (route, data, status = 200) =>
+const reply = (route, data, status = 200, headers = {}) =>
   route.fulfill({
     status,
     headers: {
       "cache-control": "no-store",
       "content-type": "application/json",
+      ...headers,
     },
     body: JSON.stringify(data),
   });
@@ -347,7 +348,9 @@ test("opens retained funding notice, handles a committed shortfall and reviews a
   const state = setup(backend);
   const keys = [];
   bind(backend, "/notifications/" + note, (route) =>
-    reply(route, { ...notice, deepLink: noticeLink }),
+    reply(route, { ...notice, deepLink: noticeLink }, 200, {
+      date: "Sun, 05 Jul 2026 12:00:00 GMT",
+    }),
   );
   bind(backend, decisionPath, (route) => {
     keys.push(

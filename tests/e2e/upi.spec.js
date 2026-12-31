@@ -789,7 +789,7 @@ test("reconciles a lost removal without attributing it to this browser", async (
 const readsOf = (backend, path) =>
   backend.calls.filter((call) => call.method === "GET" && call.path === path);
 
-test("reconciles a loaded non-default custom UPI at its closure deadline", async ({
+test("quarantines a non-default custom UPI at its closure deadline and reconciles on demand", async ({
   page,
   backend,
 }) => {
@@ -828,6 +828,13 @@ test("reconciles a loaded non-default custom UPI at its closure deadline", async
   await page.evaluate(() =>
     document.dispatchEvent(new Event("visibilitychange")),
   );
+  await expect(group.getByText(/Account deadline reached/)).toBeVisible();
+  await expect(
+    button(group, "Copy UPI address " + target.upiAddress),
+  ).toBeDisabled();
+  expect(readsOf(backend, detailPath)).toHaveLength(detailReads);
+  expect(readsOf(backend, upisApiPath)).toHaveLength(1);
+  await button(page, "Check again").click();
   await expect(address).toHaveCount(0);
   expect(detailReads).toBe(1);
   await expect.poll(() => readsOf(backend, detailPath).length).toBe(2);
@@ -948,6 +955,9 @@ test("quarantines an elapsed custom address through a delayed and failed bank re
     page.getByRole("heading", { name: "UPI management" }),
   ).toBeFocused();
   await page.clock.runFor(100);
+  expect(upiRequest).toBe(1);
+  expect(readsOf(backend, path)).toHaveLength(1);
+  await button(page, "Check again").click();
   await expect.poll(() => upiRequest).toBe(2);
   await page.clock.resume();
   refresh.resolve();
@@ -1050,6 +1060,10 @@ test("reconciles suspension after a related group is loaded on a later page", as
   bankTime = windowEnd;
   windowEnd += 15_000;
   await page.clock.fastForward(15_000);
+  await expect(copy).toBeDisabled();
+  expect(pages()).toEqual(["0", "1"]);
+  expect(readsOf(backend, detail)).toHaveLength(1);
+  await button(page, "Check again").click();
   await expect.poll(pages).toEqual(["0", "1", "0", "1"]);
   await expect(group.getByText("Unavailable for payments")).toBeVisible();
   await expect(copy).toBeEnabled();
@@ -1058,6 +1072,9 @@ test("reconciles suspension after a related group is loaded on a later page", as
   bankTime = windowEnd;
   state.status[n] = "ACTIVE";
   await page.clock.fastForward(15_000);
+  await expect(copy).toBeDisabled();
+  expect(readsOf(backend, detail)).toHaveLength(2);
+  await button(page, "Check again").click();
   await expect(
     group.getByText("Available for payments", { exact: true }),
   ).toBeVisible();
@@ -1107,6 +1124,12 @@ test("keeps the default phone address reserved after its mapped account closes",
   state.items = [phone(null)];
   state.status[1] = "CLOSED";
   await page.clock.fastForward(11_000);
+  await expect(
+    button(page, "Copy UPI address " + target.upiAddress),
+  ).toBeDisabled();
+  expect(readsOf(backend, detail)).toHaveLength(1);
+  expect(readsOf(backend, upisApiPath)).toHaveLength(1);
+  await button(page, "Check again").click();
   await expect(page.getByText("Reserved without a destination")).toBeVisible();
   await expect(
     button(page, "Copy UPI address " + phone().upiAddress),
@@ -1217,7 +1240,7 @@ for (const header of [undefined, "2035-01-01"]) {
   );
 }
 
-test("account detail and UPI controls share one closure deadline reconciliation", async ({
+test("account detail and UPI controls share a deliberate closure reconciliation", async ({
   page,
   backend,
 }) => {
@@ -1251,6 +1274,12 @@ test("account detail and UPI controls share one closure deadline reconciliation"
   state.status[2] = "CLOSED";
   state.items = [phone()];
   await page.clock.fastForward(11_000);
+  await expect(
+    button(panel, "Copy UPI address " + target.upiAddress),
+  ).toBeDisabled();
+  expect(readsOf(backend, path)).toHaveLength(1);
+  expect(readsOf(backend, upisApiPath)).toHaveLength(1);
+  await button(page, "Refresh account details").click();
   await expect(panel.getByText(target.upiAddress, { exact: true })).toHaveCount(
     0,
   );

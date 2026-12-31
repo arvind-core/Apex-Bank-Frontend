@@ -45,12 +45,12 @@ export function AccountGuidance({
   );
   const checkOwnership =
     !payment ||
-    (fresh(active) && active.currentData?.pages?.[0]?.totalElements === 0);
+    (!active.error && active.currentData?.pages?.[0]?.totalElements === 0);
   const owned = useCustomerAccountsInfiniteQuery(
     { userId },
     { ...options, skip: !checkOwnership },
   );
-  const first = fresh(owned) ? owned.currentData?.pages?.[0] : undefined;
+  const first = !owned.error ? owned.currentData?.pages?.[0] : undefined;
   const hasActive = first?.items.some(({ status }) => status === "ACTIVE");
   // A stored suspension may have expired. The dashboard applies the bank's
   // effective status rules and covers accounts beyond the first page.
@@ -69,7 +69,13 @@ export function AccountGuidance({
   useReadRefresh(count, Boolean(needsCount));
 
   const checking =
-    payment && !checkOwnership ? active : needsCount ? count : owned;
+    payment && (!checkOwnership || !fresh(active))
+      ? active
+      : !fresh(owned)
+        ? owned
+        : needsCount
+          ? count
+          : owned;
   if (!fresh(checking)) {
     if (
       checking === owned &&

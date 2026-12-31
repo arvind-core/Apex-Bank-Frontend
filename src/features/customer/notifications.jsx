@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState } from "react";
 import { Link, useLocation, useParams } from "react-router";
 import { skipToken } from "@reduxjs/toolkit/query";
 import { Bell } from "lucide-react";
@@ -138,12 +138,16 @@ function Preview({ close }) {
     options,
   );
   const rows = query.currentData?.items;
-  const expired = useExpiry(query, rows, "validUntil");
+  const expired = useExpiry(query.currentData, rows, "validUntil");
   return (
     <>
       <Status />
       <ReadState query={query} keep label="Refresh preview">
-        {rows?.length ? (
+        {expired ? (
+          <p role="status">
+            Use Refresh preview to check current notifications.
+          </p>
+        ) : rows?.length ? (
           <ul className="customer-rows">
             {rows.map((item) => (
               <li key={item.id}>
@@ -154,7 +158,6 @@ function Preview({ close }) {
         ) : (
           <p>No notifications yet.</p>
         )}
-        {expired && <p role="status">Checking current notifications…</p>}
       </ReadState>
       <Link className="text-link" onClick={close} to={notificationsPath}>
         View all notifications
@@ -166,27 +169,15 @@ export function NotificationBell() {
   const { userId } = useCustomer();
   const query = useUnreadCountQuery({ userId }, options);
   const [open, setOpen] = useState(false);
-  const last = useRef(0);
   const refresh = () => {
-    if (query.isFetching || query.error?.retryAt > Date.now()) return;
-    last.current = performance.now();
+    if (
+      !navigator.onLine ||
+      query.isFetching ||
+      query.error?.retryAt > Date.now()
+    )
+      return;
     void query.refetch();
   };
-  useEffect(() => {
-    const onFocus = () => {
-      if (
-        document.visibilityState === "visible" &&
-        performance.now() - last.current > 30000
-      )
-        refresh();
-    };
-    window.addEventListener("focus", onFocus);
-    window.addEventListener("online", onFocus);
-    return () => {
-      window.removeEventListener("focus", onFocus);
-      window.removeEventListener("online", onFocus);
-    };
-  });
   const num = query.error ? null : query.currentData?.count;
   const label =
     num == null
@@ -299,7 +290,7 @@ export function Notifications() {
   const [params, setParams] = useState(initial);
   const query = useNotificationsQuery({ userId, params }, options);
   const data = query.currentData;
-  const expired = useExpiry(query, data?.items, "validUntil");
+  const expired = useExpiry(data, data?.items, "validUntil");
   return (
     <div className="customer-page opening-page">
       <header className="customer-page-header">
@@ -308,7 +299,12 @@ export function Notifications() {
       </header>
       <Filters apply={setParams} />
       <Status />
-      <ReadState query={query} keep>
+      <ReadState query={query} keep label="Refresh notifications">
+        {expired && (
+          <p role="status">
+            Use Refresh notifications to check current records.
+          </p>
+        )}
         {data && !expired && (
           <>
             {data.items.length ? (
@@ -345,7 +341,7 @@ export function Notification() {
     options,
   );
   const expired = useExpiry(
-    query,
+    query.currentData,
     query.currentData ? [query.currentData] : [],
     "validUntil",
   );
@@ -358,7 +354,10 @@ export function Notification() {
       {query.isUninitialized ? (
         <p>Notification unavailable.</p>
       ) : (
-        <ReadState query={query} keep>
+        <ReadState query={query} keep label="Refresh notification">
+          {expired && (
+            <p role="status">The notification’s access window has ended.</p>
+          )}
           {query.currentData && !expired && (
             <section className="customer-panel">
               <Notice item={query.currentData} detail />
