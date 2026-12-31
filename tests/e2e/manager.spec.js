@@ -541,6 +541,52 @@ test("removes review controls when branch assignment is lost during confirmation
   await expect(page.getByRole("heading", { name: "Test South" })).toBeVisible();
 });
 
+test("a Manager branch stays idle on restore and rechecks assignment after a denied deliberate read", async ({
+  page,
+  backend,
+}) => {
+  setup(backend);
+  const dashboard = scoped(north, "dashboard");
+  mounted(backend, north, "dashboard", snapshot(north));
+  await page.clock.install();
+  await page.goto(ui(north, "dashboard"));
+  const refresh = page.getByRole("button", {
+    name: "Refresh dashboard",
+    exact: true,
+  });
+  await expect(refresh).toBeEnabled();
+  await expect(
+    page.getByRole("button", { name: "Notifications, 0 unread" }),
+  ).toBeVisible();
+  const count = (path) =>
+    backend.calls.filter((call) => call.path === path).length;
+  const initial = backend.calls.length;
+  backend.handlers.set(assignedPath, (route) =>
+    reply(route, { branches: [branches[1]] }),
+  );
+  backend.handlers.set(dashboard, (route) =>
+    reply(route, { code: "ACCESS_DENIED" }, 403),
+  );
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(
+      new PageTransitionEvent("pageshow", { persisted: true }),
+    );
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.context().setOffline(true);
+  await page.context().setOffline(false);
+  await page.clock.runFor(1000);
+  expect(backend.calls).toHaveLength(initial);
+  await refresh.click();
+  await expect(
+    page.getByRole("heading", { name: "Branch access denied" }),
+  ).toBeVisible();
+  await expect.poll(() => count(assignedPath)).toBe(2);
+  expect(count(dashboard)).toBe(2);
+  await expect(refresh).toHaveCount(0);
+});
+
 test("keeps a closure decision locked across a branch switch and recovers its exact request by keyboard", async ({
   page,
   backend,
@@ -1055,6 +1101,46 @@ test("recovers funding creation with the original key and opens the approved amo
   await expect(page.getByText("₹1,50,000.00")).toBeVisible();
   await expect(page.getByText("₹1,00,000.01")).toBeVisible();
   await assertNarrow(page);
+});
+
+test("Manager notification expiry hides the record until an explicit inbox refresh", async ({
+  page,
+  backend,
+}) => {
+  setup(backend, []);
+  const now = Math.floor(Date.now() / 1000) * 1000;
+  await page.clock.install({ time: now });
+  const path = "/api/v1/notifications";
+  const row = {
+    ...notice,
+    createdAt: new Date(now - 60_000).toISOString(),
+    validUntil: new Date(now + 10_000).toISOString(),
+  };
+  let inbox = [row];
+  backend.handlers.set(path, (route) =>
+    route.fulfill({
+      headers: { ...headers, date: new Date(now).toUTCString() },
+      json: records(inbox),
+    }),
+  );
+  await page.goto("/manager/notifications");
+  const record = page.getByRole("link", { name: row.title, exact: true });
+  await expect(record).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Notifications, 0 unread" }),
+  ).toBeVisible();
+  const initial = backend.calls.length;
+  inbox = [];
+  await page.clock.runFor(11_000);
+  await expect(record).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "Mark read", exact: true }),
+  ).toHaveCount(0);
+  await expect(page.getByText(/Refresh notifications to check/)).toBeVisible();
+  expect(backend.calls).toHaveLength(initial);
+  await page.getByRole("button", { name: "Refresh notifications" }).click();
+  await expect(page.getByText("No matching notifications.")).toBeVisible();
+  expect(backend.calls.filter((call) => call.path === path)).toHaveLength(2);
 });
 
 test("opens a global Manager inbox without a branch and marks notifications read", async ({

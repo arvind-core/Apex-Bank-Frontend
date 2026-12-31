@@ -613,7 +613,7 @@ function IssuedDetail({ id }) {
   const asOf = data?.summary.earlyClosure.asOf;
   const midnight =
     asOf && asOf !== "9999-12-31" ? istStart(nextDay(asOf)) : null;
-  const expired = useLoanDeadline(data, midnight, query.refetch);
+  const expired = useLoanDeadline(data, midnight);
   return (
     <>
       <LoanLinks id={id} section="detail" />

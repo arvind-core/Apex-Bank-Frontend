@@ -653,7 +653,7 @@ for (const role of ["MANAGER", "ADMIN"]) {
   });
 }
 
-test("expires a pending request once after waking and keeps an old bank snapshot from restoring cancellation", async ({
+test("quarantines an expired closure after waking and rechecks only on demand", async ({
   page,
   backend,
 }) => {
@@ -676,7 +676,7 @@ test("expires a pending request once after waking and keeps an old bank snapshot
   await expect(
     dialog.getByRole("button", { name: "Cancel closure request", exact: true }),
   ).toBeDisabled();
-  await expect.poll(checks).toBe(before + 1);
+  expect(checks()).toBe(before);
   await page.evaluate(() => {
     window.dispatchEvent(new Event("pageshow"));
     window.dispatchEvent(new Event("focus"));
@@ -684,10 +684,11 @@ test("expires a pending request once after waking and keeps an old bank snapshot
   });
   await dialog.getByRole("button", { name: "Keep request" }).press("Enter");
   await expect(action(page, "Withdraw pending request")).toHaveCount(0);
-  expect(checks()).toBe(before + 1);
+  expect(checks()).toBe(before);
   bank.now = Date.parse(row.validTill);
   await action(page, "Refresh closure requests").click();
   await expect(action(page, "Request account closure")).toBeVisible();
+  expect(checks()).toBe(before + 1);
   expect(writes(backend)).toEqual([]);
 });
 

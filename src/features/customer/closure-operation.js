@@ -359,7 +359,6 @@ export function createCustomerClosure({
     if (keys.every((key) => seen.has(key))) return;
     for (const key of keys) seen.add(key);
     expiries.set(accountId, seen);
-    return refreshVisible(accountId);
   }
 
   function startCancellation(accountId, row) {

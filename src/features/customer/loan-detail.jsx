@@ -171,9 +171,9 @@ function BankReview({ application: a }) {
     </section>
   );
 }
-function Application({ application: a, actions, query }) {
+function Application({ application: a, actions }) {
   const open = openStatus(a.status);
-  const expired = useLoanDeadline(a, open ? a.validTill : null, query.refetch);
+  const expired = useLoanDeadline(a, open ? a.validTill : null);
   const permitted = open && !expired && a.clock && !actions.blocked;
   const offer = a.status === "OFFER_PENDING";
   const awaiting = a.status === "ACCEPTED_AWAITING_FUNDS";
@@ -336,7 +336,7 @@ export function LoanDetail({ id, products }) {
       ) : products ? (
         <LoanProduct product={data} {...{ actions, query }} />
       ) : (
-        <Application application={data} {...{ actions, query }} />
+        <Application application={data} actions={actions} />
       )}
       {actions.dialog}
     </>

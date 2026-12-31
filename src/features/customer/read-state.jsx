@@ -1,4 +1,5 @@
 import { useRetryReady } from "@/shared/http/use-retry-ready";
+import { useOnline } from "@/shared/http/use-online";
 import { RefreshCw } from "lucide-react";
 import { formatBankDate } from "@/shared/format";
 import { Button } from "@/shared/ui/button";
@@ -8,13 +9,15 @@ import { useCustomer } from "./workspace-context";
 
 export function ReadButton({ onClick, busy, retryAt, label, children }) {
   const ready = useRetryReady(retryAt);
+  const online = useOnline();
   return (
     <Button
       variant="secondary"
       aria-label={label}
-      aria-disabled={busy || !ready}
+      aria-disabled={busy || !ready || !online}
       onClick={() => {
-        if (!busy && ready) onClick();
+        if (!busy && ready && !(retryAt > Date.now()) && navigator.onLine)
+          onClick();
       }}
     >
       {children}
@@ -22,16 +25,21 @@ export function ReadButton({ onClick, busy, retryAt, label, children }) {
   );
 }
 
-export function Refresh({ query, label }) {
+export function Refresh({
+  query,
+  label,
+  retryAt = query.error?.retryAt,
+  showLabel = false,
+}) {
   return (
     <ReadButton
       onClick={query.refetch}
       busy={query.isFetching}
-      retryAt={query.error?.retryAt}
+      retryAt={retryAt}
       label={label}
     >
       <RefreshCw size={17} aria-hidden="true" />
-      Refresh
+      {showLabel ? label : "Refresh"}
     </ReadButton>
   );
 }

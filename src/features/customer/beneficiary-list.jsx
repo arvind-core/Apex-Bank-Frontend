@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from "react";
+import { useState } from "react";
 import { Link } from "react-router";
 import { beneficiariesPath } from "@/shared/navigation/customer-paths";
 import { formatBankDate } from "@/shared/format";
@@ -22,7 +22,6 @@ export function BeneficiaryList({ choose, open, disabled, checked }) {
   const data =
     query.currentData?.items && !query.error ? query.currentData : null;
   const fresh = query.isSuccess && !query.isFetching && !query.error;
-  const observed = useRef(new Set());
   const deadlines =
     data?.items
       .filter((item) => item.status === "COOLING")
@@ -39,14 +38,6 @@ export function BeneficiaryList({ choose, open, disabled, checked }) {
       }) ?? [];
   const now = useClosureClock(deadlines);
   const due = deadlines.filter((end) => !beforeEnd(end, now));
-  const dueKey = due.map((end) => end.id + end.expiry).join(",");
-  useEffect(() => {
-    if (!fresh || !dueKey || disabled) return;
-    const ids = dueKey.split(",").filter((id) => !observed.current.has(id));
-    if (!ids.length) return;
-    ids.forEach((id) => observed.current.add(id));
-    void query.refetch();
-  }, [dueKey, fresh, query, disabled]);
   if (fresh && page && !data?.items.length) setPage(0);
   return (
     <div className="payment-form" aria-busy={query.isFetching}>
@@ -106,6 +97,9 @@ export function BeneficiaryList({ choose, open, disabled, checked }) {
                         : "Usable from"}{" "}
                     {formatBankDate(usableAt, { seconds: true })} IST
                   </p>
+                  {pending && (
+                    <p>Use Refresh beneficiaries to check availability.</p>
+                  )}
                   <div className="customer-actions">
                     {open && (
                       <Button

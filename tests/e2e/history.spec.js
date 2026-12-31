@@ -15,6 +15,7 @@ import {
   accessibility,
   theme,
   refresh,
+  observeIdleRequests,
   authHandlers,
   fillForm,
   syntheticId,
@@ -118,14 +119,14 @@ function setup(backend) {
     (route) => route.fulfill({ json: event }),
   );
 }
-function list(backend, items = []) {
+function list(backend, items = [], date = serverDate) {
   backend.handlers.set(requests, (route) => {
     const params = new URL(route.request().url()).searchParams;
     const status = params.get("status");
     const filtered = items.filter((item) => !status || item.status === status);
     const pageSize = Number(params.get("pageSize"));
     return route.fulfill({
-      headers: { date: serverDate },
+      headers: { date },
       json: {
         ...accountPage(filtered.slice(0, pageSize)),
         pageSize,
@@ -367,12 +368,91 @@ test("pending and cooldown checks are independent of the filtered list", async (
   await button(page, "Apply").click();
   await expect(page.getByText("No matching statements")).toBeVisible();
   await expect(button(page, "Review request")).toHaveCount(0);
-  list(backend, [ready]);
-  await button(page, "Refresh statements").click();
+  // Start inside the 23-hour window, away from the hour boundary.
+  list(backend, [ready], "Fri, 01 Mar 2024 01:59:30 GMT");
+  const first = calls(backend, requests).length;
+  await button(page, "Refresh statements").evaluate((control) => {
+    control.click();
+    control.click();
+  });
   await expect(page.getByText("New request on hold")).toBeVisible();
-  await expect(page.getByText(/Time remaining 23h/)).toBeVisible();
+  await expect(page.getByText(/Time remaining 23h 0m/)).toBeVisible();
+  expect(
+    calls(backend, requests)
+      .slice(first)
+      .map((call) => query(call).status)
+      .sort(),
+  ).toEqual(["FAILED", "PROCESSING", "READY", "REQUESTED"]);
   await expect(button(page, "Submit request")).toHaveCount(0);
 });
+
+test("statement cooldown ends locally and needs a fresh bank read before another request", async ({
+  page,
+  backend,
+}) => {
+  setup(backend);
+  await page.clock.install({ time: Date.now() });
+  list(backend, [ready], "Sat, 02 Mar 2024 00:59:50 GMT");
+  await page.goto(statements);
+  const hold = page.getByRole("heading", { name: "New request on hold" });
+  await expect(hold).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: /PDF statement Ready/ }),
+  ).toBeVisible();
+  await expect(button(page, "Notifications, 0 unread")).toBeVisible();
+  const initial = backend.calls.length;
+  list(backend, [ready], "Sat, 02 Mar 2024 01:00:01 GMT");
+  await page.clock.runFor(11_000);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(page.getByText("File expired", { exact: true })).toBeVisible();
+  await expect(page.getByText(/Time remaining 0h 0m 0s/)).toBeVisible();
+  await expect(button(page, "Review request")).toHaveCount(0);
+  expect(backend.calls).toHaveLength(initial);
+  await button(page, "Refresh statements").click();
+  await expect(button(page, "Review request")).toBeVisible();
+  await expect(hold).toHaveCount(0);
+  expect(
+    backend.calls.slice(initial).filter((call) => call.path === requests),
+  ).toHaveLength(4);
+});
+
+for (const view of ["list", "detail"]) {
+  test(`idle request counts for pending statement ${view}`, async ({
+    page,
+    backend,
+  }, testInfo) => {
+    setup(backend);
+    const checkIdle = await observeIdleRequests(page, backend);
+    const item = { ...accepted, status: "PROCESSING" };
+    list(backend, [item]);
+    backend.handlers.set(detail, (route) =>
+      route.fulfill({ headers: { date: serverDate }, json: item }),
+    );
+    const inList = view === "list";
+    const refreshButton = button(
+      page,
+      inList ? "Refresh statements" : "Refresh statement",
+    );
+    const processing = (
+      inList
+        ? page.getByRole("link", { name: /PDF statement Processing/ })
+        : page
+    ).getByText("Processing", { exact: true });
+    await page.goto(inList ? statements : statements + "/" + id);
+    await expect(processing).toBeVisible();
+    if (inList)
+      await expect(
+        page.getByRole("heading", { name: "Statement pending" }),
+      ).toBeVisible();
+    await expect(refreshButton).toBeEnabled();
+    await checkIdle(
+      `${testInfo.project.name} statement ${view}`,
+      inList ? requests : detail,
+    );
+    await expect(processing).toBeVisible();
+    await expect(refreshButton).toBeEnabled();
+  });
+}
 for (const format of ["PDF", "CSV"])
   test(
     "download original " + format + " bytes and queue a resend",
@@ -967,18 +1047,12 @@ test("file renewal rechecks ownership and suppresses a newly unavailable attachm
   expect(calls(backend, refresh)).toHaveLength(2);
   expect(calls(backend, file)).toHaveLength(1);
 });
-test("pending detail polls only while visible and stops once ready", async ({
+test("pending detail refreshes once on demand after reconnect", async ({
   page,
   backend,
 }) => {
   setup(backend);
   await page.clock.install({ time: Date.now() });
-  await page.addInitScript(() =>
-    Object.defineProperty(document, "hidden", {
-      value: true,
-      configurable: true,
-    }),
-  );
   backend.handlers.set(detail, (route) =>
     route.fulfill({
       headers: { date: serverDate },
@@ -988,19 +1062,183 @@ test("pending detail polls only while visible and stops once ready", async ({
   await page.goto(statements + "/" + id);
   await expect(
     page.getByText(
-      "Generation normally runs overnight. Refresh for current status.",
+      "Generation normally runs overnight. Select Refresh statement to check progress.",
     ),
   ).toBeVisible();
-  await page.clock.fastForward(50000);
+  await page.context().setOffline(true);
+  await expect(button(page, "Refresh statement")).toBeDisabled();
+  await page.clock.runFor(50_000);
   expect(calls(backend, detail)).toHaveLength(1);
+  await page.context().setOffline(false);
+  await expect(button(page, "Refresh statement")).toBeEnabled();
+  expect(calls(backend, detail)).toHaveLength(1);
+  await button(page, "Refresh statement").evaluate((control) => {
+    control.click();
+    control.click();
+  });
+  await expect(button(page, "Download PDF")).toBeVisible();
+  await page.clock.runFor(50_000);
+  expect(calls(backend, detail)).toHaveLength(2);
+});
+
+test("statement resend closes before download at the bank cutoff", async ({
+  page,
+  backend,
+}) => {
+  setup(backend);
+  await page.clock.install({ time: Date.now() });
+  const date = new Date(Date.parse(ready.expiresAt) - 110_000).toUTCString();
+  backend.handlers.set(detail, (route) =>
+    route.fulfill({ headers: { date }, json: ready }),
+  );
+  await page.goto(statements + "/" + id);
+  await button(page, "Resend by email").click();
+  await expect(button(page, "Confirm resend")).toBeVisible();
+  const initial = backend.calls.length;
+  await page.clock.runFor(6_000);
   await page.evaluate(() => {
-    Object.defineProperty(document, "hidden", {
-      value: false,
-      configurable: true,
+    window.dispatchEvent(new Event("focus"));
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(button(page, "Confirm resend")).toHaveCount(0);
+  await expect(button(page, "Resend by email")).toHaveCount(0);
+  await expect(button(page, "Download PDF")).toBeEnabled();
+  expect(backend.calls).toHaveLength(initial);
+});
+
+test("statement expiry withholds download and resend before a suspended tab repaints", async ({
+  page,
+  backend,
+}) => {
+  setup(backend);
+  const now = Math.floor(Date.now() / 1000) * 1000;
+  await page.clock.install({ time: now });
+  const shortWindow = new Date(
+    Date.parse(ready.expiresAt) - 120_000,
+  ).toUTCString();
+  backend.handlers.set(detail, (route) =>
+    route.fulfill({ headers: { date: shortWindow }, json: ready }),
+  );
+  await page.goto(statements + "/" + id);
+  const download = button(page, "Download PDF");
+  await expect(download).toBeEnabled();
+  await button(page, "Resend by email").click();
+  await expect(button(page, "Confirm resend")).toBeVisible();
+  const initial = backend.calls.length;
+  // A wall-clock jump can precede the next animation frame or clock callback.
+  await page.clock.setSystemTime(now + 121_000);
+  await page.evaluate(() => {
+    for (const control of document.querySelectorAll("button")) {
+      if (
+        ["Download PDF", "Confirm resend"].includes(control.textContent.trim())
+      )
+        control.click();
+    }
+    window.dispatchEvent(
+      new PageTransitionEvent("pageshow", { persisted: true }),
+    );
+  });
+  await expect(page.getByText("File expired", { exact: true })).toBeVisible();
+  await expect(page.getByRole("main").locator(".status-badge")).toHaveText(
+    "Ready",
+  );
+  await expect(download).toHaveCount(0);
+  await expect(button(page, "Confirm resend")).toHaveCount(0);
+  expect(backend.calls).toHaveLength(initial);
+});
+
+test("a scheduling 503 leaves statement creation unconfirmed without passive retries", async ({
+  page,
+  backend,
+}) => {
+  setup(backend);
+  list(backend);
+  await page.clock.install({ time: Date.now() });
+  const read = backend.handlers.get(requests);
+  backend.handlers.set(requests, (route) => {
+    if (route.request().method() === "GET") return read(route);
+    return route.fulfill({
+      status: 503,
+      headers: { "retry-after": "20" },
+      json: { code: "WORK_SCHEDULING_UNAVAILABLE" },
     });
   });
-  await page.clock.fastForward(50000);
-  await expect(button(page, "Download PDF")).toBeVisible();
-  await page.clock.fastForward(50000);
+  await page.goto(statements);
+  await page.getByRole("checkbox", { name: /0001/ }).check();
+  await fillForm(page, {
+    "Start date (IST)": "2024-02-29",
+    "End date (IST)": "2024-03-01",
+  });
+  await button(page, "Review request").click();
+  await button(page, "Submit request").click();
+  await expect(page.getByText("Outcome unknown")).toBeVisible();
+  const retry = button(page, "Retry original request");
+  await expect(retry).toBeDisabled();
+  // Four entry reads, three eligibility checks, one POST and four
+  // reconciliation reads. Only the explicit retry may send another POST.
+  await expect.poll(() => calls(backend, requests).length).toBe(12);
+  const initial = backend.calls.length;
+  await page.clock.runFor(50_000);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect(retry).toBeEnabled();
+  expect(backend.calls).toHaveLength(initial);
+  const writes = calls(backend, requests).filter((c) => c.method === "POST");
+  expect(writes).toHaveLength(1);
+  await retry.click();
+  await expect
+    .poll(
+      () => calls(backend, requests).filter((c) => c.method === "POST").length,
+    )
+    .toBe(2);
+  await expect(retry).toBeDisabled();
+  const replay = calls(backend, requests).filter((c) => c.method === "POST");
+  expect(replay).toHaveLength(2);
+  expect(replay[1].body).toBe(writes[0].body);
+  expect(replay[1].headers["idempotency-key"]).toBe(
+    writes[0].headers["idempotency-key"],
+  );
+});
+
+test("statement detail keeps Retry-After across navigation and retries only on demand", async ({
+  page,
+  backend,
+}) => {
+  setup(backend);
+  list(backend, [accepted]);
+  const now = Math.floor(Date.now() / 1000) * 1000;
+  await page.clock.install({ time: now });
+  let limited = true;
+  backend.handlers.set(detail, (route) =>
+    limited
+      ? route.fulfill({
+          status: 503,
+          headers: {
+            date: new Date(now).toUTCString(),
+            "retry-after": new Date(now + 20_000).toUTCString(),
+          },
+          json: { code: "STATEMENT_SERVICE_UNAVAILABLE" },
+        })
+      : route.fulfill({ headers: { date: serverDate }, json: accepted }),
+  );
+  await page.goto(statements + "/" + id);
+  const refreshDetail = button(page, "Refresh statement");
+  const wait = page
+    .getByRole("alert")
+    .filter({ hasText: "Retry becomes available" });
+  await expect(wait).toBeVisible();
+  await expect(refreshDetail).toBeDisabled();
+  await link(page, "← Back to statements").click();
+  await page.getByRole("link", { name: /PDF statement Requested/ }).click();
+  await expect(wait).toBeVisible();
+  await expect(refreshDetail).toBeDisabled();
+  expect(calls(backend, detail)).toHaveLength(1);
+  limited = false;
+  await page.clock.fastForward(21_000);
+  await expect(refreshDetail).toBeEnabled();
+  expect(calls(backend, detail)).toHaveLength(1);
+  await refreshDetail.click();
+  await expect(page.getByRole("main").locator(".status-badge")).toHaveText(
+    "Requested",
+  );
   expect(calls(backend, detail)).toHaveLength(2);
 });

@@ -454,8 +454,10 @@ export function AccountControls({ accountId, account, fresh, snapshot }) {
     ),
     view.kind === "idle" ? 1000 : 250,
   );
-  const remaining = millisecondsLeft(account, clock);
-  const operation = fresh ? availableOperation(account, clock) : null;
+  const observed = Boolean(deadline && lifecycle.deadlineObserved(account));
+  const remaining = observed ? 0 : millisecondsLeft(account, clock);
+  const operation =
+    fresh && !observed ? availableOperation(account, clock) : null;
   const retryReady = clock.wall >= snapshot.retryAt;
   const disabled = busy || !operation || !retryReady;
   const outcome = ["unknown", "rejected", "confirmed", "reconciled"].includes(

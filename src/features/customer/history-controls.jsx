@@ -376,7 +376,13 @@ export function Results({ query, refresh, children, statement = false }) {
     pathname,
   ]);
   useEffect(() => {
-    if (!canLoad || !sentinel.current || !window.IntersectionObserver) return;
+    if (
+      statement ||
+      !canLoad ||
+      !sentinel.current ||
+      !window.IntersectionObserver
+    )
+      return;
     let active = true;
     const observer = new IntersectionObserver((entries) => {
       if (!active) return;
@@ -392,7 +398,7 @@ export function Results({ query, refresh, children, statement = false }) {
       active = false;
       observer.disconnect();
     };
-  }, [canLoad, fetchNextPage]);
+  }, [statement, canLoad, fetchNextPage]);
   const label = statement ? "statements" : "transactions";
   const more = query.isFetchNextPageError && items?.length;
   const invalid = query.error?.status === "INVALID_RESPONSE";
@@ -446,9 +452,9 @@ export function Results({ query, refresh, children, statement = false }) {
           {items.length > 0 && children(items)}
           {query.hasNextPage && !query.error && (
             <div ref={sentinel} className="customer-actions">
-              <Button variant="secondary" disabled={!canLoad} onClick={next}>
+              <ReadButton busy={!canLoad} onClick={next}>
                 Load more
-              </Button>
+              </ReadButton>
             </div>
           )}
           {items.length > 0 && !query.hasNextPage && !query.error && (

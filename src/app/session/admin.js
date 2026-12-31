@@ -189,7 +189,28 @@ export function createAdminSession({
   let period = Object.freeze({});
   let appliedAudit = Object.freeze({});
   const exportEvidence = new Map();
+  const exportWaits = new Map();
   const close = () => active?.close();
+
+  function exportWait(path) {
+    const wait = exportWaits.get(path);
+    if (!wait) return null;
+    const retryAt = Math.max(
+      wait.wall,
+      now() + Math.ceil(wait.mono - performance.now()),
+    );
+    return retryAt > now() ? { ...wait.error, retryAt } : null;
+  }
+
+  function rememberExportWait(path, { error, retryAt }) {
+    const delay = retryAt - now();
+    if (delay > 0 && [429, 503].includes(error?.status))
+      exportWaits.set(path, {
+        wall: retryAt,
+        mono: performance.now() + delay,
+        error,
+      });
+  }
 
   function reset() {
     close();
@@ -198,6 +219,7 @@ export function createAdminSession({
     period = Object.freeze({});
     appliedAudit = Object.freeze({});
     exportEvidence.clear();
+    exportWaits.clear();
     journal = new Map();
   }
 
@@ -223,7 +245,6 @@ export function createAdminSession({
     let downloading = false;
     let exportWindow;
     let checkingExport = false;
-    let exportRetryAt;
     const noticed = new Set();
     let snapshot = [];
     const fresh = () => {
@@ -329,6 +350,19 @@ export function createAdminSession({
           : failure("INVALID_RESPONSE");
       const data = adminResponse(spec, args, result, context);
       if (!data) return failure("INVALID_RESPONSE");
+      if (spec.kind === "notice" && spec.read && (data.items || data.id)) {
+        const server = Date.parse(result.serverDate ?? "");
+        return {
+          data: {
+            ...data,
+            clock: {
+              serverAt: Number.isFinite(server) ? server : sent.wall,
+              observedAt: sent.mono,
+              observedWall: sent.wall,
+            },
+          },
+        };
+      }
       if (spec.kind === "auditExportStatus") {
         const server = Date.parse(result.serverDate ?? "");
         const remaining = data.expiresAt
@@ -368,12 +402,16 @@ export function createAdminSession({
       )
         return { ...failure(403), notDispatched: true };
       if (spec.kind === "auditExportStatus") {
-        if (checkingExport || (exportRetryAt ?? 0) > now()) return cancelled();
+        if (checkingExport) return cancelled();
+        const waiting = exportWait(scopedArgs.path);
+        if (waiting) return { error: waiting };
+        if (navigator.onLine === false) return failure("NETWORK");
+        exportWaits.delete(scopedArgs.path);
         checkingExport = true;
         try {
           const result = await call(scopedArgs, { signal });
           if (!live()) return cancelled();
-          exportRetryAt = result.retryAt;
+          rememberExportWait(scopedArgs.path, result);
           if (result.error) {
             exportWindow = undefined;
             return result;
@@ -439,6 +477,7 @@ export function createAdminSession({
         status?.status === "READY" &&
         now() >= status.deadline.started &&
         now() < status.deadline.wall &&
+        performance.now() >= status.deadline.startedMono &&
         performance.now() < status.deadline.mono
       );
     }
@@ -446,12 +485,17 @@ export function createAdminSession({
     async function download() {
       if (
         downloading ||
+        navigator.onLine === false ||
         pathname !== auditExportStatus(route.id) ||
         !live() ||
         exportWindow?.exportId !== route.id ||
         !ready(exportWindow)
       )
         return cancelled();
+      const file = pathname + "/download";
+      const waiting = exportWait(file);
+      if (waiting) return { error: waiting };
+      exportWaits.delete(file);
       downloading = true;
       try {
         const current = await read({ path: pathname });
@@ -463,12 +507,19 @@ export function createAdminSession({
             : failure(410, "AUDIT_EXPORT_EXPIRED");
         const result = await call(
           {
-            path: pathname + "/download",
+            path: file,
             responseMedia: "audit-csv",
           },
           { guard: () => current.data === exportWindow && ready(exportWindow) },
         );
-        if (result.error) return result;
+        if (result.error) {
+          if (live()) {
+            rememberExportWait(file, result);
+            if ([401, 403, 404, 409, 410, 422].includes(result.error.status))
+              exportWindow = undefined;
+          }
+          return result;
+        }
         if (!live() || current.data !== exportWindow || !ready(exportWindow))
           return cancelled();
         const url = URL.createObjectURL(result.data);
@@ -1000,7 +1051,8 @@ export function createAdminSession({
       },
       read,
       download,
-      exportRetryAt: () => exportRetryAt,
+      exportRetryAt: () => exportWait(pathname)?.retryAt,
+      exportDownloadRetryAt: () => exportWait(pathname + "/download")?.retryAt,
       appliedAudit,
       rememberAudit(filters) {
         const result = auditSearch.safeParse(filters);

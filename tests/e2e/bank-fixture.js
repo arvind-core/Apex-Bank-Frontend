@@ -86,6 +86,126 @@ function verified(backend, role, path = refresh) {
   staffDashboard(backend, role);
 }
 
+async function observeIdleRequests(page, backend, authPath = refresh) {
+  const now = Date.now();
+  await page.clock.install({ time: now });
+  backend.handlers.set(authPath, async (route) => {
+    await route.fulfill({
+      json: {
+        ...sessionToken(1),
+        expiresAt: new Date(now + 12 * 60 * 60 * 1000).toISOString(),
+      },
+    });
+  });
+
+  const phases = {};
+  const attempts = [];
+  const pending = new Map();
+  page.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (!pathname.startsWith("/api/")) return;
+    attempts.push(`${request.method()} ${pathname}`);
+    pending.set(request, deferred());
+  });
+  const done = (request) => {
+    pending.get(request)?.resolve();
+    pending.delete(request);
+  };
+  page.on("requestfinished", done);
+  page.on("requestfailed", done);
+
+  let cursor = 0;
+  const settle = async () => {
+    await page.clock.runFor(20);
+    await Promise.all([...pending.values()].map(({ promise }) => promise));
+  };
+  async function record(name) {
+    await settle();
+    const current = attempts.slice(cursor);
+    phases[name] = {
+      total: current.length,
+      endpoints: Object.fromEntries(
+        [...new Set(current)]
+          .sort()
+          .map((key) => [
+            key,
+            current.filter((attempt) => attempt === key).length,
+          ]),
+      ),
+    };
+    cursor = attempts.length;
+  }
+
+  return async (label, statusPath) => {
+    await record("entry");
+    for (const event of ["focus", "visibilitychange", "pageshow", "bfcache"]) {
+      await page.evaluate((name) => {
+        if (name === "visibilitychange") {
+          document.dispatchEvent(new Event(name));
+        } else if (name === "pageshow" || name === "bfcache") {
+          window.dispatchEvent(
+            new PageTransitionEvent("pageshow", {
+              persisted: name === "bfcache",
+            }),
+          );
+        } else window.dispatchEvent(new Event(name));
+      }, event);
+      await record(event);
+    }
+    await page.context().setOffline(true);
+    await record("offline");
+    await page.context().setOffline(false);
+    await record("online");
+
+    await page.evaluate(() => {
+      Object.defineProperty(document, "hidden", {
+        value: true,
+        configurable: true,
+      });
+      Object.defineProperty(document, "visibilityState", {
+        value: "hidden",
+        configurable: true,
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await page.clock.runFor(60_000);
+    await record("hidden");
+    await page.evaluate(() => {
+      Reflect.deleteProperty(document, "hidden");
+      Reflect.deleteProperty(document, "visibilityState");
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await record("visible");
+    const other = await page.context().newPage();
+    try {
+      await other.bringToFront();
+      await page.bringToFront();
+      await record("tabSwitch");
+    } finally {
+      await other.close();
+    }
+
+    // Yield to intercepted transport between slices shorter than its timeout.
+    for (let elapsed = 0; elapsed < 30 * 60_000; elapsed += 4_000) {
+      await page.clock.runFor(4_000);
+      await settle();
+    }
+    await record("visible30m");
+    for (let step = 0; step < 16; step++) {
+      await page.clock.fastForward(30 * 60 * 1000);
+      await settle();
+    }
+    await record("overnight");
+
+    console.log(`${label} ${JSON.stringify(phases)}`);
+    const status = `GET ${statusPath}`;
+    expect(phases.entry.endpoints[status]).toBeGreaterThan(0);
+    for (const [phase, counts] of Object.entries(phases)) {
+      if (phase !== "entry") expect(counts.total, phase).toBe(0);
+    }
+  };
+}
+
 const test = base.extend({
   backend: async ({ context }, runTest) => {
     const deletes = new Map();
@@ -574,6 +694,7 @@ export {
   login,
   logout,
   me,
+  observeIdleRequests,
   openSignOut,
   origin,
   originalPassword,

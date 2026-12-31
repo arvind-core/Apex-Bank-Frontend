@@ -425,7 +425,7 @@ test("reactivates an account early and explains stopping scheduled closure", asy
   );
 });
 
-test("reads a suspended account after automatic expiry, then provides early reactivation on a new suspension", async ({
+test("checks a suspended account on demand after expiry and supports early reactivation on a new suspension", async ({
   page,
   backend,
 }) => {
@@ -441,12 +441,17 @@ test("reads a suspended account after automatic expiry, then provides early reac
   await showDetail(page);
   await expect(button(page, "Reactivate account")).toBeVisible();
   await expect(button(page, "Suspend account")).toHaveCount(0);
+  const before = backend.calls.length;
   mock.status("ACTIVE");
   mock.advance(10_000);
   await page.clock.fastForward(10_000);
   await page.evaluate(() =>
     document.dispatchEvent(new Event("visibilitychange")),
   );
+  await expect(controls(page).getByText(/Deadline reached/)).toBeVisible();
+  await expect(button(page, "Reactivate account")).toHaveCount(0);
+  expect(backend.calls).toHaveLength(before);
+  await button(page, "Refresh account details").click();
   await expect(button(page, "Suspend account")).toBeVisible();
   expect(writes(backend)).toHaveLength(0);
   mock.status("SUSPENDED");
@@ -493,15 +498,24 @@ for (const stage of ["review", "verification"]) {
         await entry(page).press("Enter");
         await reached.promise;
       }
+      const detailReads = () =>
+        backend.calls.filter(
+          ({ method, path }) => path === detail() && method === "GET",
+        ).length;
+      const beforeExpiry = detailReads();
       mock.advance(45_000);
       mock.status("CLOSED");
       await page.clock.fastForward(45_000);
       late.resolve();
-      await expect(
-        page.getByText("Closed", { exact: true }).first(),
-      ).toBeVisible();
+      await expect(step(page, "Review the current account")).toBeVisible();
+      await expect(controls(page).getByText(/Deadline reached/)).toBeVisible();
+      await expect(currentStatus(page)).toHaveText("Closure in progress");
       await expect(button(page, "Confirm reactivation")).toHaveCount(0);
       await expect(button(page, "Send verification code")).toHaveCount(0);
+      expect(detailReads()).toBe(beforeExpiry);
+      await button(page, "Refresh account details").click();
+      await expect(currentStatus(page)).toHaveText("Closed");
+      expect(detailReads()).toBe(beforeExpiry + 1);
       expect(writes(backend)).toHaveLength(stage === "review" ? 0 : 2);
       await showDetail(page, 3);
       await expect(
@@ -535,13 +549,13 @@ test("does not poll or post when an expired stored status persists", async ({
   mock.advance(20_000);
   await page.clock.fastForward(20_000);
   await expect(controls(page).getByText(/Deadline reached/)).toBeVisible();
-  await expect.poll(count).toBe(first + 1);
+  expect(count()).toBe(first);
   mock.advance(60_000);
   await page.clock.fastForward(60_000);
   await expect(button(page, "Reactivate account")).toHaveCount(0);
-  expect(count()).toBe(first + 1);
+  expect(count()).toBe(first);
   await button(page, "Refresh account details").click();
-  await expect.poll(count).toBe(first + 2);
+  await expect.poll(count).toBe(first + 1);
   expect(writes(backend)).toHaveLength(0);
 });
 
@@ -580,6 +594,9 @@ test("updates the current account after a confirmed suspension expires", async (
   mock.advance(hour + 1000);
   mock.status("ACTIVE");
   await page.clock.fastForward(hour + 1000);
+  await expect(controls(page).getByText(/Deadline reached/)).toBeVisible();
+  expect(detailReadCount()).toBe(beforeExpiry);
+  await button(page, "Refresh account details").click();
   await expect(
     currentStatus(page).getByText("Active", { exact: true }),
   ).toBeVisible();
@@ -707,6 +724,9 @@ test("keeps a changed deadline and later cooling or closure separate from the ba
   mock.advance(45_000);
   mock.status("CLOSED");
   await page.clock.fastForward(45_000);
+  await expect(controls(page).getByText(/Deadline reached/)).toBeVisible();
+  await expect(currentStatus(page)).toHaveText("Closure in progress");
+  await button(page, "Refresh account details").click();
   await expect(currentStatus(page)).toHaveText("Closed");
   await expect(controls(page).locator(".lifecycle-deadline")).toHaveCount(0);
   await expect(earlierResponse(page).locator("time")).toHaveAttribute(

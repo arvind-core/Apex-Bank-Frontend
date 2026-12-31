@@ -541,6 +541,7 @@ test("shows retained Admin funding notices and marks the entire inbox as read", 
   backend,
 }) => {
   admin(backend);
+  const bankDate = { date: "Sun, 05 Jul 2026 12:00:00 GMT" };
   let inbox = [
     notice,
     {
@@ -567,9 +568,13 @@ test("shows retained Admin funding notices and marks the entire inbox as read", 
     return reply(
       route,
       records(items, 0, Number(filters.get("pageSize") ?? 20)),
+      200,
+      bankDate,
     );
   });
-  put(backend, notifications + "/" + note, (route) => reply(route, inbox[0]));
+  put(backend, notifications + "/" + note, (route) =>
+    reply(route, inbox[0], 200, bankDate),
+  );
   put(backend, notifications + "/" + note + "/read", (route) => {
     const marked = { ...inbox[0], read: true };
     inbox = [marked, inbox[1]];
@@ -609,6 +614,65 @@ test("shows retained Admin funding notices and marks the entire inbox as read", 
   await expect(button(page, "Notifications, 0 unread")).toBeVisible();
   await expect(dialog).toBeHidden();
   expect(writeCalls(backend, notifications + "/read-all")).toHaveLength(1);
+});
+
+test("Admin notification expiry preserves bank-retained notices while ordinary notices expire locally", async ({
+  page,
+  backend,
+}) => {
+  admin(backend);
+  const now = Math.floor(Date.now() / 1000) * 1000;
+  await page.clock.install({ time: now });
+  const retained = {
+    ...notice,
+    createdAt: new Date(now - 2 * 86_400_000).toISOString(),
+    validUntil: new Date(now - 86_400_000).toISOString(),
+  };
+  const resolved = {
+    ...notice,
+    id: reference,
+    title: "Earlier funding decision",
+    type: "FUNDING_REQUEST_RESOLVED",
+    createdAt: new Date(now - 3 * 86_400_000).toISOString(),
+    validUntil: new Date(now + 10_000).toISOString(),
+    deepLink: null,
+  };
+  let inbox = [retained, resolved];
+  put(backend, notifications, (route) =>
+    reply(route, records(inbox, 0, 20), 200, {
+      date: new Date(now).toUTCString(),
+    }),
+  );
+  await page.goto("/admin/notifications");
+  const noticeLink = (item) =>
+    page.getByRole("link", { name: item.title, exact: true });
+  await expect(noticeLink(resolved)).toBeVisible();
+  await expect(noticeLink(retained)).toBeVisible();
+  await expect(button(page, "Notifications, 0 unread")).toBeVisible();
+  const initial = backend.calls.length;
+  inbox = [retained];
+  await page.clock.fastForward(11_000);
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("focus"));
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(noticeLink(resolved)).toHaveCount(0);
+  await expect(noticeLink(retained)).toBeVisible();
+  expect(backend.calls).toHaveLength(initial);
+  const reads = () =>
+    backend.calls.filter((call) => call.path === api + notifications).length;
+  const before = reads();
+  await button(page, "Refresh notifications").click();
+  await expect.poll(reads).toBe(before + 1);
+  await expect(
+    page.getByText(/Refresh notifications to check current records/),
+  ).toHaveCount(0);
+  await expect(noticeLink(retained)).toBeVisible();
+  inbox = [];
+  await button(page, "Refresh notifications").click();
+  await expect(page.getByText("No matching notifications.")).toBeVisible();
+  await expect(noticeLink(retained)).toHaveCount(0);
+  expect(reads()).toBe(before + 2);
 });
 
 test("blocks private requests from malformed or foreign Admin routes", async ({

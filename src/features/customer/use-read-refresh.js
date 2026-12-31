@@ -18,24 +18,10 @@ export function useReadRefresh(query, enabled = true) {
       return;
     }
     const cancelled =
-      renewedDuringRead.current && error?.status === "CANCELLED";
+      (renewed || renewedDuringRead.current) && error?.status === "CANCELLED";
     renewedDuringRead.current = false;
-    const refresh = () => {
-      if (document.visibilityState !== "hidden" && !(retryAt > Date.now()))
-        void refetch();
-    };
-    if (renewed || cancelled) refresh();
-    const restore = (event) => {
-      if (event.persisted) refresh();
-    };
-    window.addEventListener("focus", refresh);
-    window.addEventListener("pageshow", restore);
-    document.addEventListener("visibilitychange", refresh);
-    return () => {
-      window.removeEventListener("focus", refresh);
-      window.removeEventListener("pageshow", restore);
-      document.removeEventListener("visibilitychange", refresh);
-    };
+    if (cancelled && navigator.onLine && !(retryAt > Date.now()))
+      void refetch();
   }, [
     revision,
     enabled,

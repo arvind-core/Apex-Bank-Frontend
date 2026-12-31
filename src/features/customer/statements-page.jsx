@@ -31,7 +31,12 @@ import {
   useCustomerStatementStatusQuery,
   useCustomerStatementsInfiniteQuery,
 } from "./history-queries";
-import { eligibility, statementError } from "./statement-operation";
+import {
+  available,
+  canResend,
+  eligibility,
+  statementError,
+} from "./statement-operation";
 import { StatementForm } from "./statement-form";
 import {
   BackLink,
@@ -159,37 +164,14 @@ function Operation({ actions }) {
 }
 
 const pending = (item) => ["REQUESTED", "PROCESSING"].includes(item?.status);
-function useUpdates(refresh, poll, wait) {
-  useEffect(() => {
-    function update() {
-      if (!document.hidden && navigator.onLine && Date.now() >= wait) refresh();
-    }
-    const timer = poll ? setInterval(update, 45000) : null;
-    window.addEventListener("focus", update);
-    window.addEventListener("pageshow", update);
-    window.addEventListener("online", update);
-    document.addEventListener("visibilitychange", update);
-    return () => {
-      clearInterval(timer);
-      window.removeEventListener("focus", update);
-      window.removeEventListener("pageshow", update);
-      window.removeEventListener("online", update);
-      document.removeEventListener("visibilitychange", update);
-    };
-  }, [refresh, poll, wait]);
-}
-function useExpiry(item) {
+function useFileClock(item) {
   const delay = item?.expiresAt
     ? Math.max(0, Date.parse(item.expiresAt) - item.clock.server)
     : 0;
-  const now = useClock(
+  return useClock(
     delay ? item.clock.mono + delay : 0,
     delay ? item.clock.wall + delay : 0,
     1000,
-  );
-  return (
-    item?.status === "READY" &&
-    bankNow(item.clock, now) < Date.parse(item.expiresAt)
   );
 }
 function Metadata({ item, expired }) {
@@ -249,7 +231,7 @@ function StatementRows({ items, clock }) {
     </ul>
   );
 }
-function Cooldown({ policy, refresh }) {
+function Cooldown({ policy }) {
   const { clock, expiry } = policy;
   const delay = instantMs(expiry) - clock.server;
   const now = useClock(clock.mono + delay, clock.wall + delay, 1000);
@@ -257,9 +239,6 @@ function Cooldown({ policy, refresh }) {
     0,
     Math.ceil((instantMs(expiry) - bankNow(clock, now)) / 1000),
   );
-  useEffect(() => {
-    if (!seconds) refresh();
-  }, [seconds, refresh]);
   return (
     <section className="customer-panel">
       <h2>New request on hold</h2>
@@ -270,25 +249,12 @@ function Cooldown({ policy, refresh }) {
         Time remaining {Math.floor(seconds / 3600)}h{" "}
         {Math.floor(seconds / 60) % 60}m {seconds % 60}s
       </p>
+      {seconds === 0 && <p>Select Refresh statements to check availability.</p>}
     </section>
   );
 }
-function Request({ actions, preselect }) {
-  const { userId } = useCustomer();
+function Request({ actions, preselect, queries, checkAvailability }) {
   const { view, service, submit } = actions;
-  const requested = useCustomerStatementStatusQuery(
-    { userId, status: "REQUESTED" },
-    { refetchOnMountOrArgChange: true },
-  );
-  const processing = useCustomerStatementStatusQuery(
-    { userId, status: "PROCESSING" },
-    { refetchOnMountOrArgChange: true },
-  );
-  const ready = useCustomerStatementStatusQuery(
-    { userId, status: "READY" },
-    { refetchOnMountOrArgChange: true },
-  );
-  const queries = [requested, processing, ready];
   const policy = eligibility(
     queries.map((q) => (q.isSuccess && !q.isFetching ? q.currentData : null)),
   );
@@ -296,7 +262,6 @@ function Request({ actions, preselect }) {
   const retryAt = Math.max(...queries.map((q) => q.error?.retryAt ?? 0));
   const writeWait = service.wait(statements);
   const canWrite = useRetryReady(writeWait);
-  useUpdates(service.refresh, Boolean(policy?.pending), retryAt);
   if (["unknown", "submitting"].includes(view.stage)) return null;
   if (error)
     return (
@@ -304,7 +269,11 @@ function Request({ actions, preselect }) {
         <p role="alert">
           Unable to check request availability. {statementError(error)}
         </p>
-        <ReadButton retryAt={retryAt} onClick={service.refresh}>
+        <ReadButton
+          busy={queries.some((q) => q.isFetching)}
+          retryAt={retryAt}
+          onClick={checkAvailability}
+        >
           Check availability
         </ReadButton>
       </section>
@@ -314,7 +283,10 @@ function Request({ actions, preselect }) {
     return (
       <section className="customer-panel">
         <h2>Statement pending</h2>
-        <p>Wait for the bank to finish this request before creating another.</p>
+        <p>
+          Generation normally runs overnight. Select Refresh statements to check
+          progress.
+        </p>
         <RecordLink
           to={statementPath(policy.pending.statementRequestId)}
           className="customer-link"
@@ -323,13 +295,12 @@ function Request({ actions, preselect }) {
         </RecordLink>
       </section>
     );
-  if (!policy.allowed)
-    return <Cooldown policy={policy} refresh={service.refresh} />;
+  if (!policy.allowed) return <Cooldown policy={policy} />;
   if (!canWrite)
     return (
       <section className="customer-panel">
         <p>Wait before submitting another statement request.</p>
-        <ReadButton retryAt={writeWait} onClick={service.refresh}>
+        <ReadButton retryAt={writeWait} onClick={checkAvailability}>
           Check availability
         </ReadButton>
       </section>
@@ -351,9 +322,30 @@ function StatementList() {
     { userId, filters: list.filters, version: list.version },
     { refetchOnMountOrArgChange: true },
   );
+  const requested = useCustomerStatementStatusQuery(
+    { userId, status: "REQUESTED" },
+    { refetchOnMountOrArgChange: true },
+  );
+  const processing = useCustomerStatementStatusQuery(
+    { userId, status: "PROCESSING" },
+    { refetchOnMountOrArgChange: true },
+  );
+  const ready = useCustomerStatementStatusQuery(
+    { userId, status: "READY" },
+    { refetchOnMountOrArgChange: true },
+  );
+  const queries = [requested, processing, ready];
+  const retryAt = Math.max(
+    ...[query, ...queries].map((q) => q.error?.retryAt ?? 0),
+  );
+  const checking = queries.some((q) => q.isFetching);
+  const checkAvailability = () => {
+    if (!checking && retryAt <= Date.now())
+      queries.forEach((status) => status.refetch());
+  };
   const refresh = () => {
-    list.refresh();
-    actions.service.refresh();
+    query.refetch();
+    checkAvailability();
   };
   const [preselect] = useState(() => historyMemory.selection.get("account"));
   useLayoutEffect(() => {
@@ -369,15 +361,26 @@ function StatementList() {
           <h1>Statements</h1>
           <Refresh
             label="Refresh statements"
-            query={{ ...query, refetch: refresh }}
+            showLabel
+            query={{
+              ...query,
+              isFetching: query.isFetching || checking,
+              refetch: refresh,
+            }}
+            retryAt={retryAt}
           />
         </div>
       </header>
       <Operation actions={actions} />
-      <Request actions={actions} preselect={preselect} />
+      <Request
+        actions={actions}
+        preselect={preselect}
+        queries={queries}
+        checkAvailability={checkAvailability}
+      />
       <h2>Statement requests</h2>
       <Filters statement list={list} />
-      <Results statement query={query} refresh={list.refresh}>
+      <Results statement query={query} refresh={query.refetch}>
         {(items) => (
           <StatementRows
             items={items}
@@ -406,19 +409,20 @@ function StatementDetail({ id }) {
     { refetchOnMountOrArgChange: true },
   );
   const item = query.isSuccess && !query.isFetching ? query.currentData : null;
-  const ready = useExpiry(item);
+  const clock = useFileClock(item);
+  const ready = available(item, clock);
+  const resendAllowed = canResend(item, clock);
   const [review, setReview] = useState(false);
   const [file, setFile] = useState(null);
   const { service, view, controller, submit } = actions;
   const heading = useRef(null);
   const inFlight = useRef(false);
-  useUpdates(query.refetch, pending(item), query.error?.retryAt ?? 0);
   useLayoutEffect(() => {
     if (review) heading.current?.focus();
   }, [review]);
-  if (!ready && review) setReview(false);
+  if (!resendAllowed && review) setReview(false);
   async function download() {
-    if (inFlight.current) return;
+    if (inFlight.current || !available(item)) return;
     inFlight.current = true;
     setFile({ busy: true });
     const signal = controller.current.signal;
@@ -433,7 +437,7 @@ function StatementDetail({ id }) {
         <BackLink statement />
         <div className="customer-page-header">
           <h1>Statement details</h1>
-          <Refresh label="Refresh statement" query={query} />
+          <Refresh label="Refresh statement" query={query} showLabel />
         </div>
       </header>
       <Operation actions={actions} />
@@ -450,7 +454,8 @@ function StatementDetail({ id }) {
           <Metadata item={item} expired={item.status === "READY" && !ready} />
           {pending(item) && (
             <p>
-              Generation normally runs overnight. Refresh for current status.
+              Generation normally runs overnight. Select Refresh statement to
+              check progress.
             </p>
           )}
           {ready && service.unavailable(id) && (
@@ -470,16 +475,23 @@ function StatementDetail({ id }) {
                   <Download size={16} aria-hidden="true" />
                   Download {item.format}
                 </ReadButton>
-                {!["unknown", "submitting"].includes(view.stage) && !review && (
-                  <ReadButton
-                    retryAt={service.wait(resendPath(id))}
-                    onClick={() => setReview(true)}
-                  >
-                    <Mail size={16} aria-hidden="true" />
-                    Resend by email
-                  </ReadButton>
-                )}
+                {resendAllowed &&
+                  !["unknown", "submitting"].includes(view.stage) &&
+                  !review && (
+                    <ReadButton
+                      retryAt={service.wait(resendPath(id))}
+                      onClick={() => {
+                        if (canResend(item)) setReview(true);
+                      }}
+                    >
+                      <Mail size={16} aria-hidden="true" />
+                      Resend by email
+                    </ReadButton>
+                  )}
               </div>
+              {!resendAllowed && (
+                <p>Resending requires more than 105 seconds of file access.</p>
+              )}
             </>
           )}
         </section>
@@ -487,7 +499,7 @@ function StatementDetail({ id }) {
       {file?.busy && <p role="status">Checking the file…</p>}
       {file?.error && <p role="alert">{file.error} No file saved.</p>}
       {file?.saved && <p role="status">Download started.</p>}
-      {ready && review && (
+      {resendAllowed && review && (
         <section
           ref={heading}
           tabIndex={-1}
@@ -502,6 +514,7 @@ function StatementDetail({ id }) {
             <Button
               onClick={() => {
                 setReview(false);
+                if (!canResend(item) || !navigator.onLine) return;
                 submit({ id, format: item.format, expiresAt: item.expiresAt });
               }}
             >

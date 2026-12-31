@@ -36,6 +36,7 @@ const managerApi = bankApi.injectEndpoints({
                   value: result.data,
                   serverAt: result.serverAt,
                   observedAt: result.observedAt,
+                  observedWall: result.observedWall,
                 },
               };
         } catch {
@@ -103,6 +104,7 @@ export function useManagerQuery(key, path, params, noticeScope) {
     data: result.data?.value,
     serverAt: result.data?.serverAt,
     observedAt: result.data?.observedAt,
+    observedWall: result.data?.observedWall,
     refresh,
   };
 }

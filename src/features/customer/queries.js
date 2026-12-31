@@ -368,8 +368,8 @@ export function refreshCustomerReads(
     accountIds = accountId ? [accountId] : [],
     branches,
     upiWrite = false,
-    lifecycleExpirySignal,
     paymentSignal,
+    upiCheckSignal,
   } = {},
 ) {
   const { dispatch, getState } = store;
@@ -415,6 +415,7 @@ export function refreshCustomerReads(
     );
   if (
     !paymentSignal &&
+    !upiCheckSignal &&
     customerApi.endpoints.customerUpis &&
     !coolingDown(cachedError(getState, "customerUpis", { userId }))
   )
@@ -436,7 +437,7 @@ export function refreshCustomerReads(
       "customerAccountDetails",
       detailTag({ userId, accountId: id }),
     ]);
-  const pageSignal = paymentSignal ?? lifecycleExpirySignal;
+  const pageSignal = paymentSignal ?? upiCheckSignal;
   const tags = targets.flatMap(([endpoint, target]) =>
     pageSignal && endpoint === "customerAccounts" ? [] : [target],
   );
@@ -485,7 +486,7 @@ export function refreshCustomerReads(
           aborted.push(pending);
         }
         const refreshed = pending ? pending.then(refreshPages) : refreshPages();
-        if (paymentSignal) pageReads.push(refreshed);
+        pageReads.push(refreshed);
         continue;
       }
       if (!pending) continue;
@@ -504,7 +505,6 @@ export function refreshCustomerReads(
           if (
             auth.status === "verified" &&
             auth.identity.userId === userId &&
-            !lifecycleExpirySignal?.aborted &&
             !customerApi.endpoints[endpoint].select(arg)(getState())
               .isUninitialized
           )
@@ -513,7 +513,7 @@ export function refreshCustomerReads(
     }
   }
   dispatch(customerApi.util.invalidateTags(tags));
-  return paymentSignal ? Promise.all(pageReads) : Promise.all(aborted);
+  return Promise.all(paymentSignal ? pageReads : [...aborted, ...pageReads]);
 }
 
 export { customerApi };

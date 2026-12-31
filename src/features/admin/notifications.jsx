@@ -1,11 +1,12 @@
 import { choices, label } from "./labels";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { useParams, Link } from "react-router";
 import { useDispatch } from "react-redux";
 import { Popover } from "radix-ui";
 import { Bell } from "lucide-react";
 import { Button } from "@/shared/ui/button";
 import { ConfirmDialog } from "@/shared/ui/overlay";
+import { useNoticeTime } from "@/shared/http/use-notice-expiry";
 import { istStart, nextDay } from "@/shared/http/history-paths";
 import {
   notifications,
@@ -45,6 +46,18 @@ const filters = [
   },
 ];
 
+// The bank retains pending funding notices according to the request's state.
+const retainedByBank = (item) => item.type === "FUNDING_REQUEST_PENDING";
+
+function useVisibleNotices(clock, items = []) {
+  const timed = items.filter((item) => !retainedByBank(item));
+  const time = useNoticeTime(clock, timed, Math.max);
+  const visible = items.filter(
+    (item) => retainedByBank(item) || Date.parse(item.validUntil) > time,
+  );
+  return { visible, expired: visible.length < items.length };
+}
+
 function Notice({ item, detail, close }) {
   return (
     <article className="manager-card admin-flow">
@@ -70,18 +83,30 @@ function Notice({ item, detail, close }) {
 
 function Preview({ close }) {
   const query = useAdminRead(notifications, { page: 0, pageSize: 4 });
+  const { visible, expired } = useVisibleNotices(
+    query.data?.clock,
+    query.data?.items,
+  );
   return (
     <>
       <ReadView query={query} heading="Notifications unavailable">
-        {(data) =>
-          data.items.length ? (
-            data.items.map((item) => (
+        {() => (
+          <>
+            {visible.map((item) => (
               <Notice key={item.id} item={item} close={close} />
-            ))
-          ) : (
-            <p>No notifications yet.</p>
-          )
-        }
+            ))}
+            {expired ? (
+              <>
+                <p role="status">The preview contains expired notifications.</p>
+                <Button variant="secondary" onClick={query.refresh}>
+                  Refresh preview
+                </Button>
+              </>
+            ) : (
+              !visible.length && <p>No notifications yet.</p>
+            )}
+          </>
+        )}
       </ReadView>
       <Link onClick={close} to={adminInbox}>
         View all notifications
@@ -144,14 +169,11 @@ export function AdminInbox() {
   const inFlight = useRef(false);
   const path = id ? notifications + "/" + id : notifications;
   const query = useAdminRead(path, id ? undefined : params);
-  useEffect(() => {
-    const refresh = () => refreshAdminInbox(dispatch, key);
-    window.addEventListener("focus", refresh);
-    return () => window.removeEventListener("focus", refresh);
-  }, [dispatch, key]);
+  const items = id && query.data ? [query.data] : query.data?.items;
+  const { visible, expired } = useVisibleNotices(query.data?.clock, items);
 
   async function mark(item) {
-    if (inFlight.current) return;
+    if (inFlight.current || (item && !visible.includes(item))) return;
     inFlight.current = true;
     setError(null);
     setBusy(true);
@@ -204,37 +226,39 @@ export function AdminInbox() {
       )}
       <ErrorText error={error} />
       <ReadView query={query} heading="Notification unavailable">
-        {(data) => {
-          const items = id ? [data] : data.items;
-          return (
-            <>
-              {!items.length && <p>No matching notifications.</p>}
-              {items.map((item) => (
-                <section key={item.id} className="admin-flow">
-                  <Notice item={item} detail={Boolean(id)} />
-                  {!item.read && (
-                    <div>
-                      <Button
-                        variant="secondary"
-                        disabled={busy}
-                        onClick={() => mark(item)}
-                      >
-                        Mark read
-                      </Button>
-                    </div>
-                  )}
-                </section>
-              ))}
-              {!id && (
-                <Pager
-                  data={data}
-                  maxPage={1000}
-                  change={(page) => setParams({ ...params, page })}
-                />
-              )}
-            </>
-          );
-        }}
+        {(data) => (
+          <>
+            {expired && (
+              <p role="status">
+                Use Refresh notifications to check current records.
+              </p>
+            )}
+            {!expired && !visible.length && <p>No matching notifications.</p>}
+            {visible.map((item) => (
+              <section key={item.id} className="admin-flow">
+                <Notice item={item} detail={Boolean(id)} />
+                {!item.read && (
+                  <div>
+                    <Button
+                      variant="secondary"
+                      disabled={busy}
+                      onClick={() => mark(item)}
+                    >
+                      Mark read
+                    </Button>
+                  </div>
+                )}
+              </section>
+            ))}
+            {!id && (
+              <Pager
+                data={data}
+                maxPage={1000}
+                change={(page) => setParams({ ...params, page })}
+              />
+            )}
+          </>
+        )}
       </ReadView>
     </section>
   );

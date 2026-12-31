@@ -436,7 +436,7 @@ test("moved account invalidates a verified acceptance", async ({
   expect(bank.writes).toHaveLength(2);
 });
 
-test("a waiting offer at the exclusive deadline cannot change account", async ({
+test("a waiting offer at the exclusive deadline stays locked until a deliberate status check", async ({
   page,
   backend,
 }) => {
@@ -444,14 +444,27 @@ test("a waiting offer at the exclusive deadline cannot change account", async ({
     backend,
     answered("ACCEPTED_AWAITING_FUNDS", {
       replacementRequired: true,
-      validTill: "2024-01-31T00:00:01Z",
+      validTill: "2024-01-31T00:00:10Z",
     }),
   );
-  bank.date = "Wed, 31 Jan 2024 00:00:01 GMT";
+  await page.clock.install();
   await page.goto(detailRoute);
+  await expect(button(page, "Review account change")).toBeVisible();
+  const reads = () =>
+    backend.calls.filter((call) => call.path === detail).length;
+  const first = reads();
+  bank.date = "Wed, 31 Jan 2024 00:00:10 GMT";
+  await page.clock.fastForward(10_000);
+  await page.evaluate(() =>
+    document.dispatchEvent(new Event("visibilitychange")),
+  );
   await expect(page.getByText(/deadline has passed/)).toBeVisible();
   await expect(button(page, "Review account change")).toHaveCount(0);
   await expect(button(page, "Decline offer")).toHaveCount(0);
+  expect(reads()).toBe(first);
+  await click(page, "Refresh application");
+  await expect.poll(reads).toBe(first + 1);
+  await expect(page.getByText(/deadline has passed/)).toBeVisible();
   expect(bank.writes).toHaveLength(0);
 });
 

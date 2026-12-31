@@ -34,8 +34,8 @@ export function useScope() {
   }, []);
   return scope;
 }
-export function useExpiry(query, items, field) {
-  const { clock } = query.currentData ?? {};
+export function useExpiry(data, items, field) {
+  const { clock } = data ?? {};
   const deadline =
     clock?.confirmed && items?.length
       ? Math.min(
@@ -52,18 +52,5 @@ export function useExpiry(query, items, field) {
     ? { mono: clock.mono + delay, wall: clock.wall + delay }
     : null;
   const now = useClock(end?.mono, end?.wall, 1000);
-  const expired = end && !live(end, now);
-  const last = useRef();
-  useEffect(() => {
-    if (
-      expired &&
-      !query.isFetching &&
-      !query.error &&
-      last.current !== deadline
-    ) {
-      last.current = deadline;
-      void query.refetch();
-    }
-  }, [expired, deadline, query]);
-  return Boolean(expired);
+  return Boolean(end && !live(end, now));
 }

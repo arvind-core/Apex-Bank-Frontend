@@ -1,11 +1,11 @@
-import { useState, useEffect, useRef } from "react";
+import { useState } from "react";
 import { useDispatch } from "react-redux";
 import { Link, useLocation, useParams } from "react-router";
 import { Popover } from "radix-ui";
 import { Bell } from "lucide-react";
 import { Button } from "@/shared/ui/button";
 import { ConfirmDialog } from "@/shared/ui/overlay";
-import { useClock } from "@/shared/verification/clock";
+import { useNoticeExpiry } from "@/shared/http/use-notice-expiry";
 import { managerInbox, managerNotice } from "@/shared/navigation/manager-paths";
 import {
   notifications,
@@ -47,28 +47,6 @@ const filters = [
   },
 ];
 
-function useNoticeExpiry(query, items) {
-  const { handle } = useBranch();
-  const dispatch = useDispatch();
-  const last = useRef();
-  const deadline =
-    items?.length && query.serverAt
-      ? query.observedAt +
-        Math.min(...items.map((item) => Date.parse(item.validUntil))) -
-        query.serverAt -
-        1000
-      : 0;
-  const { mono } = useClock(deadline, 0, 30000);
-  const expired = deadline !== 0 && mono >= deadline;
-  useEffect(() => {
-    if (expired && last.current !== deadline) {
-      last.current = deadline;
-      refreshInbox(dispatch, handle.key);
-    }
-  }, [deadline, expired, handle, dispatch]);
-  return expired;
-}
-
 function Notice({ item, detail, close }) {
   return (
     <article className="manager-card manager-flow">
@@ -105,7 +83,12 @@ function Preview({ close }) {
       <ReadView inbox query={query} busy="Loading notifications…">
         {(data) =>
           expired ? (
-            <p role="status">Checking current notifications…</p>
+            <>
+              <p role="status">The preview contains expired notifications.</p>
+              <Button variant="secondary" onClick={query.refresh}>
+                Refresh preview
+              </Button>
+            </>
           ) : data.items.length ? (
             data.items.map((item) => (
               <Notice key={item.id} item={item} close={close} />
@@ -179,7 +162,7 @@ function Inbox({ id }) {
   const items = id && query.data ? [query.data] : query.data?.items;
   const expired = useNoticeExpiry(query, items);
   async function mark(item) {
-    if (busy) return;
+    if (busy || (item && expired)) return;
     setBusy(true);
     setError("");
     try {
@@ -241,7 +224,9 @@ function Inbox({ id }) {
       <ReadView inbox query={query} busy="Loading notifications…">
         {(data) =>
           expired ? (
-            <p role="status">Checking current notifications…</p>
+            <p role="status">
+              Use Refresh notifications to check current records.
+            </p>
           ) : (
             <>
               {items.length ? (

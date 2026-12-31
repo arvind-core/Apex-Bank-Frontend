@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { Link } from "react-router";
 import { skipToken } from "@reduxjs/toolkit/query";
 import {
@@ -378,12 +378,9 @@ function useCreditDeadline(query, items) {
     delta ? bank.wall + delta : 0,
     1000,
   );
-  const reached =
-    deadline && bank?.serverConfirmed && bankNow(bank, time) >= deadline;
-  const { refetch } = query;
-  useEffect(() => {
-    if (reached && delta > 0) refetch();
-  }, [reached, delta, refetch]);
+  return Boolean(
+    deadline && bank?.serverConfirmed && bankNow(bank, time) >= deadline,
+  );
 }
 export function CreditHistory({ route, customerId }) {
   const { userId } = useCustomer();
@@ -403,7 +400,7 @@ export function CreditHistory({ route, customerId }) {
       ? [detail.currentData]
       : []
     : (history.currentData?.pages.flatMap((page) => page.items) ?? []);
-  useCreditDeadline(query, items);
+  const reached = useCreditDeadline(query, items);
   return (
     <>
       {!id && <Filters kind={kind} apply={setFilters} />}
@@ -425,6 +422,12 @@ export function CreditHistory({ route, customerId }) {
             )}
             <Refresh query={query} label="Refresh records" />
           </div>
+          {reached && (
+            <p role="status">
+              A deadline passed. Use Refresh records to check the bank’s current
+              status.
+            </p>
+          )}
           {!items.length && <p>No records found.</p>}
           {items.map((item) => (
             <Row

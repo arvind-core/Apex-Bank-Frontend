@@ -59,7 +59,11 @@ export function ReadView({
         heading={heading}
         error
         action={
-          <Button variant="secondary" onClick={query.refresh}>
+          <Button
+            variant="secondary"
+            disabled={query.retryDisabled}
+            onClick={query.refresh}
+          >
             Check again
           </Button>
         }

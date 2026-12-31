@@ -20,9 +20,21 @@ import { createView } from "./payment-session";
 import { beforeEnd, waitingUntil } from "./upi-operation";
 
 export const pendingStatuses = ["REQUESTED", "PROCESSING", "READY"];
-export function available(item) {
+export function available(
+  item,
+  now = { wall: Date.now(), mono: performance.now() },
+) {
   return (
-    item?.status === "READY" && bankNow(item.clock) < Date.parse(item.expiresAt)
+    item?.status === "READY" &&
+    now.wall >= item.clock.wall &&
+    now.mono >= item.clock.mono &&
+    bankNow(item.clock, now) < Date.parse(item.expiresAt)
+  );
+}
+export function canResend(item, now) {
+  return (
+    available(item, now) &&
+    Date.parse(item.expiresAt) - bankNow(item.clock, now) > 105_000
   );
 }
 export function eligibility(pages) {
@@ -36,7 +48,7 @@ export function eligibility(pages) {
     remaining,
     expiry,
     clock: ready.clock,
-    allowed: !pending && remaining <= 0,
+    allowed: !pending && (!expiry || ready.clock.server >= instantMs(expiry)),
   };
 }
 const problems = {
@@ -164,6 +176,7 @@ export function createCustomerStatements() {
     const target = body ? statementsPath : statementPath(id);
     if (
       !path ||
+      !navigator.onLine ||
       (body && !criteria.safeParse(body).success) ||
       (unavailable.has(id) && !replay)
     )
@@ -205,6 +218,7 @@ export function createCustomerStatements() {
       active === scope &&
       job === current &&
       !signal.aborted &&
+      navigator.onLine &&
       !wait(path) &&
       (!replay || beforeEnd(intent?.end));
     const checks = [];
@@ -261,7 +275,7 @@ export function createCustomerStatements() {
       } else if (!replay) {
         const item = await read("customerStatement", { id });
         guard = () =>
-          available(item) &&
+          canResend(item) &&
           item.format === input.format &&
           item.expiresAt === input.expiresAt &&
           !unavailable.has(id);
@@ -362,6 +376,7 @@ export function createCustomerStatements() {
       download ||
       !path ||
       routeSignal.aborted ||
+      !navigator.onLine ||
       !available(item) ||
       unavailable.has(id) ||
       wait(path)
@@ -377,6 +392,7 @@ export function createCustomerStatements() {
       const guard = () =>
         !signal.aborted &&
         active === scope &&
+        available(item) &&
         available(detail.data) &&
         detail.data.format === item.format &&
         detail.data.expiresAt === item.expiresAt &&

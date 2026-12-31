@@ -1,4 +1,3 @@
-import { useEffect, useRef } from "react";
 import { formatBankDate } from "@/shared/format";
 import { useClock } from "@/shared/verification/clock";
 import { instantMs } from "@/shared/http/history-paths";
@@ -20,9 +19,8 @@ export const openStatus = (status) =>
   );
 export const dateTime = (value) =>
   formatBankDate(value, { seconds: true }) + " IST";
-// Use the bank's upper time bound and an elapsed clock. A refresh at a
-// boundary is a read, even when the bank still reports an open state.
-export function useLoanDeadline(data, deadline, refetch) {
+// Use the bank's upper time bound and elapsed clocks to withhold stale actions.
+export function useLoanDeadline(data, deadline) {
   const clock = data?.clock;
   const end = clock && deadline ? instantMs(deadline) - clock.server : 0;
   const time = useClock(
@@ -30,21 +28,5 @@ export function useLoanDeadline(data, deadline, refetch) {
     end > 0 ? clock.wall + end : 0,
     30000,
   );
-  const expired =
-    !!clock && !!deadline && bankNow(clock, time) >= instantMs(deadline);
-  const refreshed = useRef(null);
-  useEffect(() => {
-    if (expired && end > 0 && refreshed.current !== deadline) {
-      refreshed.current = deadline;
-      refetch();
-    }
-  }, [expired, deadline, end, refetch]);
-  useEffect(() => {
-    const refresh = () => {
-      if (document.visibilityState === "visible") refetch();
-    };
-    document.addEventListener("visibilitychange", refresh);
-    return () => document.removeEventListener("visibilitychange", refresh);
-  }, [refetch]);
-  return expired;
+  return !!clock && !!deadline && bankNow(clock, time) >= instantMs(deadline);
 }

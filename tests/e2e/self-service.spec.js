@@ -581,6 +581,97 @@ test("notification preview and detail use explicit read actions and safe links",
   ).toBeVisible();
   expect(writes).toHaveLength(1);
 });
+test("an expired notification is hidden locally until the inbox is refreshed", async ({
+  page,
+  backend,
+}) => {
+  const { endpoint, writes } = setup(backend);
+  const now = Math.floor(Date.now() / 1000) * 1000;
+  await page.clock.install({ time: now });
+  let current = [
+    {
+      id,
+      title: "Email updated",
+      message: "Synthetic security notice",
+      read: false,
+      priority: "HIGH",
+      type: "EMAIL_CHANGED",
+      createdAt,
+      validUntil: new Date(now + 10_000).toISOString(),
+      deepLink: null,
+    },
+  ];
+  endpoint(notices, (route) => reply(route, pageData(current)));
+  await page.goto("/customer/notifications");
+  await expect(link(page, "Email updated")).toBeVisible();
+  await expect(button(page, "Notifications, 0 unread")).toBeVisible();
+  const initial = backend.calls.length;
+  current = [];
+  await page.clock.fastForward(35_000);
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(
+      new PageTransitionEvent("pageshow", { persisted: true }),
+    );
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(link(page, "Email updated")).toHaveCount(0);
+  await expect(
+    page.getByText(/Refresh notifications to check current/),
+  ).toBeVisible();
+  expect(backend.calls).toHaveLength(initial);
+  await button(page, "Refresh notifications").click();
+  await expect(page.getByText("No notifications to show.")).toBeVisible();
+  expect(backend.calls).toHaveLength(initial + 1);
+  expect(writes).toHaveLength(0);
+});
+
+test("a pending request deadline hides stale links until the customer refreshes", async ({
+  page,
+  backend,
+}) => {
+  const { endpoint, writes } = setup(backend);
+  const now = Math.floor(Date.now() / 1000) * 1000;
+  await page.clock.install({ time: now });
+  let items = [
+    {
+      requestType: "PROFILE_CHANGE",
+      requestId: id,
+      status: "PENDING",
+      summary: "Profile change request",
+      createdAt: new Date(now - 60_000).toISOString(),
+      validTill: new Date(now + 10_000).toISOString(),
+      cancellationAllowed: true,
+      navigation: { detailPath: changes + "/" + id, cardId: null },
+    },
+  ];
+  endpoint(pending, (route) =>
+    route.fulfill({
+      headers: {
+        "cache-control": "no-store",
+        date: new Date(now).toUTCString(),
+      },
+      json: pageData(items),
+    }),
+  );
+  await page.goto("/customer/pending-requests");
+  const request = link(page, "Profile change request");
+  await expect(request).toBeVisible();
+  await expect(button(page, "Notifications, 0 unread")).toBeVisible();
+  const initial = backend.calls.length;
+  items = [];
+  await page.clock.runFor(11_000);
+  await expect(request).toHaveCount(0);
+  await expect(
+    page.getByText(/Refresh pending requests to check/),
+  ).toBeVisible();
+  expect(backend.calls).toHaveLength(initial);
+  await button(page, "Refresh pending requests").click();
+  await expect(page.getByText("No pending requests to show.")).toBeVisible();
+  expect(backend.calls.filter((call) => call.path === pending)).toHaveLength(2);
+  expect(writes).toHaveLength(0);
+});
+
 test("direct pending instruction routes read the requested record before offering an action", async ({
   page,
   backend,

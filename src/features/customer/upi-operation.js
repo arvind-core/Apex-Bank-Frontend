@@ -372,13 +372,21 @@ export function createCustomerUpi({ acquireWrite }) {
     );
   }
 
-  async function check(accountIds = []) {
+  function check(accountIds = []) {
     const active = scope;
     if (!active) return;
+    active.checking ??= refreshUpi(active, accountIds).finally(() => {
+      active.checking = null;
+    });
+    return active.checking;
+  }
+
+  async function refreshUpi(active, accountIds) {
     const { store, signal, identity } = active;
-    await refreshCustomerReads(store, identity.userId, {
+    const refreshed = refreshCustomerReads(store, identity.userId, {
       accountIds,
       upiWrite: true,
+      upiCheckSignal: signal,
     });
     const pendingRetry = retry;
     if (pendingRetry) publish({ retryReady: false });
@@ -398,6 +406,7 @@ export function createCustomerUpi({ acquireWrite }) {
           ),
         ]),
       ),
+      refreshed,
     ]);
     if (scope !== active || signal.aborted) return;
     for (const [accountId, result] of examined)

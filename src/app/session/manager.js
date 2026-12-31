@@ -261,6 +261,8 @@ export function createManagerSession({
       const writing = args.method === "POST";
       if (writing) marking = true;
       try {
+        const observedAt = performance.now();
+        const observedWall = now();
         const result = await call(args, combine([root.signal, owner, signal]), {
           inbox: true,
           writing,
@@ -272,9 +274,7 @@ export function createManagerSession({
         const data =
           result.status === 200 &&
           managerNotification(args, result.data, snapshot.branches, serverAt);
-        return data
-          ? { data, serverAt, observedAt: performance.now() }
-          : invalid();
+        return data ? { data, serverAt, observedAt, observedWall } : invalid();
       } finally {
         if (writing) marking = false;
       }

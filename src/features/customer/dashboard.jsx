@@ -53,7 +53,11 @@ export function Dashboard() {
     { userId },
     { refetchOnMountOrArgChange: true },
   );
-  useExpiry(query, query.currentData?.pendingRequests?.items, "validTill");
+  const pendingExpired = useExpiry(
+    query.currentData,
+    query.currentData?.pendingRequests?.items,
+    "validTill",
+  );
   useReadRefresh(query);
   const snapshot =
     query.currentData?.asOf && (!query.error || isTransient(query.error.status))
@@ -128,7 +132,10 @@ export function Dashboard() {
             accounts={[snapshot.savings, snapshot.current].filter(Boolean)}
           />
           <Shortcuts upi={snapshot.upi} />
-          <RequestsAndDues snapshot={snapshot} />
+          <RequestsAndDues
+            snapshot={snapshot}
+            pendingExpired={pendingExpired}
+          />
           <RecentActivity items={snapshot.recentActivity} />
           <CreditAndLoans snapshot={snapshot} />
         </>
